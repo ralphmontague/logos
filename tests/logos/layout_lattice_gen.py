@@ -66,6 +66,11 @@ def composition_axes():
     # sema's niche answers never matched a key the verifier had. Measured: the
     # `sema_abi_layout × niche` cell of the ENGINE × SHAPE matrix was at ZERO.
     axes.append(("e_niche", "ORef", "ORef::S(&NINE)"))
+    # An EMPTY enum (no variant, no value): its size is the empty discriminant.
+    # The stdlib's `enum Infallible {}` was the census's only one, and Rust 1.100
+    # made `Infallible` an alias of `!` (ADR 0067 R4b), so the shape is authored
+    # here. It has no value, so `Option<Empty>::None` is what makes it reachable.
+    axes.append(("e_empty", "Option<Empty>", "Option::None"))
     # C-LIKE AT EVERY BACKING WIDTH — the axis whose absence hid the bug.
     for w in BACKINGS:
         axes.append((f"eb_{w}", f"EB_{w}", f"EB_{w}::Y"))
@@ -120,6 +125,7 @@ PRELUDE = """struct Zst {}
 enum E2 { A(i32), B(i64) }
 enum EC { X, Y, Z }
 enum ORef { N, S(&'static i64) }
+enum Empty {}
 """ + "".join(f"enum EB_{w} : {w} {{ X, Y, Z }}\n" for w in BACKINGS) \
     + "".join(f"enum GB_{w}<T> : {w} {{ X, Y, Z(PhantomData<T>) }}\n" for w in BACKINGS) + """
 union UBig { bytes: [u8; 12], big: i64 }

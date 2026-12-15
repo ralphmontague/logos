@@ -1631,6 +1631,9 @@ void MLIRGenImpl::gen_let_inner(lir_view::SLetView v) {
     if (val_code == lir_schema::expr::Code::StructLit) {
         lir_view::EStructLitView lit{s.value};
         auto alloca = gen_struct_lit(lit);
+        // A field / element of type `!` ended the block (ADR 0067 R4): the `let` is
+        // dead, like everything after the diverging read, and emits nothing.
+        if (!alloca && is_terminated(builder_.getBlock())) return;
         if (!alloca) return bug("`let {}` struct literal lowered to no value in '{}' at line {} — "
                                 "the `let` would be silently dropped", s.name, cur_fn_name_, cur_stmt_line_);
         evict_var_shapes(s.name);
@@ -1663,6 +1666,9 @@ void MLIRGenImpl::gen_let_inner(lir_view::SLetView v) {
         if (!elem_type) elem_type = builder_.getI32Type();
         auto alloca = gen_arr_lit(lit, elem_type,
                                   s.type ? TypeRef(s.type).elem() : TypeRef(nullptr));
+        // A field / element of type `!` ended the block (ADR 0067 R4): the `let` is
+        // dead, like everything after the diverging read, and emits nothing.
+        if (!alloca && is_terminated(builder_.getBlock())) return;
         if (!alloca) return bug("`let {}` array literal lowered to no value in '{}' at line {} — "
                                 "the `let` would be silently dropped", s.name, cur_fn_name_, cur_stmt_line_);
         evict_var_shapes(s.name);
@@ -2180,6 +2186,12 @@ void MLIRGenImpl::gen_assign(lir_view::SAssignView v) {
     TypeRef val_ty = v.value().type(pool_impl());
     auto val = gen_expr(v.value());
     if (!val) return;
+    // `!` is zero-size: assigning one stores nothing. Such a place exists only
+    // in code that cannot run (`prev = v` in `iter_is_sorted` at Item = `!`,
+    // instantiated for `ResultIter<!>` once `Infallible` is `!`, ADR 0067 R4b),
+    // and its local is the zero-size convention's placeholder, not an address:
+    // a store into it failed module verification.
+    if (val_ty && TypeRef(val_ty).kind() == LogosType::Kind::Never) return;
     std::string name(v.name());
     auto it = scope_.find(name);
     if (it == scope_.end()) {

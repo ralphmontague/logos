@@ -659,19 +659,13 @@ impl<'a> FusedIterator for EncodeUtf16<'a> {}
 
 // ── escapes ──────────────────────────────────────────────────────────────
 //
-// Rust's `str::EscapeDebug` is `Chain<Flatten<option::IntoIter<char::EscapeDebug>>, FlatMap<Chars,
-// char::EscapeDebug, _>>` (the first char escapes a grapheme extender, the rest do not), `EscapeDefault` /
-// `EscapeUnicode` a `FlatMap<Chars, char::Escape.., _>`. The fields hold those adapters' state (a frontiter
-// is dropped once spent, a Chain's first half once exhausted) so that Debug shows it as Rust's does.
+// Rust's `str::EscapeDebug`, `EscapeDefault` and `EscapeUnicode` are each a `FlatMap<Chars, char::Escape.., _>`
+// (since Rust 1.100 `EscapeDebug` too: before it was a Chain whose first half escaped the first char apart,
+// a grapheme extender only there). The fields hold the FlatMap's state (its frontiter is dropped once spent)
+// so that Debug shows it as Rust's does.
 
-/// `str::escape_debug`: the string's chars through `char::escape_debug` (a grapheme extender escaped only first).
+/// `str::escape_debug`: the string's chars through `char::escape_debug`.
 pub struct EscapeDebug<'a> {
-    // The Chain's first half (the first char's escape) is still live.
-    first_live: bool,
-    // Its `option::IntoIter`'s item, and its Flatten's frontiter.
-    first: Option<CharEscapeDebug>,
-    first_front: Option<CharEscapeDebug>,
-    // The second half: the rest of the chars and the FlatMap's frontiter.
     chars: Chars<'a>,
     front: Option<CharEscapeDebug>,
 }
@@ -686,12 +680,6 @@ pub struct EscapeUnicode<'a> {
     front: Option<CharEscapeUnicode>,
 }
 
-// The escape of a char after the first: quotes escaped, a grapheme extender not.
-fn escape_debug_rest(c: char) -> CharEscapeDebug {
-    return c.escape_debug_ext(EscapeDebugExtArgs { escape_grapheme_extended: false, escape_single_quote: true,
-                                                   escape_double_quote: true });
-}
-
 // `FlattenCompat::size_hint` over chars (`n` bytes left) with a frontiter of `front` chars left.
 fn flat_hint(front: usize, n: usize) -> (usize, Option<usize>) {
     if n == 0 { return (front, Option::Some(front)); }
@@ -699,41 +687,14 @@ fn flat_hint(front: usize, n: usize) -> (usize, Option<usize>) {
 }
 
 impl<'a> EscapeDebug<'a> {
-    fn new(s: &'a str) -> EscapeDebug<'a> {
-        let mut chars: Chars<'a> = s.chars();
-        let first: Option<CharEscapeDebug> = match chars.next() {
-            Option::Some(c) => Option::Some(c.escape_debug_ext(EscapeDebugExtArgs::ESCAPE_ALL)),
-            Option::None => Option::None,
-        };
-        return EscapeDebug { first_live: true, first: first, first_front: Option::None, chars: chars, front: Option::None };
-    }
+    fn new(s: &'a str) -> EscapeDebug<'a> { return EscapeDebug { chars: s.chars(), front: Option::None }; }
 }
 impl<'a> Clone for EscapeDebug<'a> {
-    fn clone(&self) -> EscapeDebug<'a> {
-        return EscapeDebug { first_live: self.first_live, first: self.first.clone(), first_front: self.first_front.clone(),
-                             chars: self.chars.clone(), front: self.front.clone() };
-    }
+    fn clone(&self) -> EscapeDebug<'a> { return EscapeDebug { chars: self.chars.clone(), front: self.front.clone() }; }
 }
 impl<'a> Iterator for EscapeDebug<'a> {
     type Item = char;
     fn next(&mut self) -> Option<char> {
-        if self.first_live {
-            loop {
-                let mut spent: bool = false;
-                match &mut self.first_front {
-                    Option::Some(e) => {
-                        match e.next() { Option::Some(c) => { return Option::Some(c); } Option::None => { spent = true; } }
-                    }
-                    Option::None => {}
-                }
-                if spent { self.first_front = Option::None; }
-                match self.first.take() {
-                    Option::Some(e) => { self.first_front = Option::Some(e); }
-                    Option::None => { break; }
-                }
-            }
-            self.first_live = false;
-        }
         loop {
             let mut spent: bool = false;
             match &mut self.front {
@@ -744,23 +705,14 @@ impl<'a> Iterator for EscapeDebug<'a> {
             }
             if spent { self.front = Option::None; }
             match self.chars.next() {
-                Option::Some(c) => { self.front = Option::Some(escape_debug_rest(c)); }
+                Option::Some(c) => { self.front = Option::Some(c.escape_debug()); }
                 Option::None => { return Option::None; }
             }
         }
     }
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let bf: usize = match &self.front { Option::Some(e) => e.len(), Option::None => 0 };
-        let (blo, bhi) = flat_hint(bf, self.chars.as_str().len());
-        if !self.first_live { return (blo, bhi); }
-        let af: usize = match &self.first_front { Option::Some(e) => e.len(), Option::None => 0 };
-        let mut alo: usize = af;
-        let mut ahi: Option<usize> = Option::Some(af);
-        if self.first.is_some() { ahi = Option::None; }
-        match (ahi, bhi) {
-            (Option::Some(x), Option::Some(y)) => { return (alo + blo, Option::Some(x + y)); }
-            _ => { alo = alo + blo; return (alo, Option::None); }
-        }
+        let f: usize = match &self.front { Option::Some(e) => e.len(), Option::None => 0 };
+        return flat_hint(f, self.chars.as_str().len());
     }
 }
 impl<'a> FusedIterator for EscapeDebug<'a> {}
@@ -840,9 +792,7 @@ impl<'a> LinesAny<'a> { pub fn debug_inner(&self) -> &Lines<'a> { return &self.0
 impl<'a> SplitWhitespace<'a> { pub fn debug_inner(&self) -> &Split<'a, fn(char) -> bool> { return &self.inner; } }
 impl<'a> SplitAsciiWhitespace<'a> { pub fn debug_parts(&self) -> (&'a str, bool) { return (self.v, self.finished); } }
 impl<'a> EscapeDebug<'a> {
-    pub fn debug_parts(&self) -> (bool, &Option<CharEscapeDebug>, &Option<CharEscapeDebug>, &Chars<'a>, &Option<CharEscapeDebug>) {
-        return (self.first_live, &self.first, &self.first_front, &self.chars, &self.front);
-    }
+    pub fn debug_parts(&self) -> (&Chars<'a>, &Option<CharEscapeDebug>) { return (&self.chars, &self.front); }
 }
 impl<'a> EscapeDefault<'a> {
     pub fn debug_parts(&self) -> (&Chars<'a>, &Option<CharEscapeDefault>) { return (&self.chars, &self.front); }

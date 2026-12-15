@@ -29,6 +29,7 @@ use logos.mem.sync;
 use logos.lang.cell;
 use logos.lang.ops;
 use logos.lang.num.error;
+use logos.lang.panic;       // panic — TryFromIntError Display
 use logos.lang.num.float;   // FpCategory
 use logos.lang.marker;      // Infallible
 use logos.lang.convert;
@@ -681,11 +682,11 @@ impl Display for char {
         return f.pad(s.as_str(), "");
     }
 }
-// Rust's: `'` + the char through `escape_debug_ext` (a grapheme extender and `'` escaped, `"` not) + `'`.
+// Rust's: `'` + the char through `escape_debug_ext` (`'` escaped, `"` not) + `'`.
 impl Debug for char {
     fn fmt(&self, f: &mut Formatter) -> Result<(), Error> {
         f.write_char(39u8)?;
-        let args = EscapeDebugExtArgs { escape_grapheme_extended: true, escape_single_quote: true, escape_double_quote: false };
+        let args = EscapeDebugExtArgs { escape_single_quote: true, escape_double_quote: false };
         for c in self.escape_debug_ext(args) { write_cp(f, c)?; }
         return f.write_char(39u8);
     }
@@ -707,11 +708,11 @@ impl Display for str {
         return f.pad(*self, "");
     }
 }
-// Rust's `Debug for str`, shared by `String`: `"` + each char through `escape_debug_ext` (a grapheme extender and
-// `"` escaped, `'` not) + `"`; a run of chars that need no escape is written as one slice.
+// Rust's `Debug for str`, shared by `String`: `"` + each char through `escape_debug_ext` (`"` escaped, `'` not)
+// + `"`; a run of chars that need no escape is written as one slice.
 fn debug_write_escaped(s: &str, f: &mut Formatter) -> Result<(), Error> {
     f.write_char(34u8)?;
-    let args = EscapeDebugExtArgs { escape_grapheme_extended: true, escape_single_quote: false, escape_double_quote: true };
+    let args = EscapeDebugExtArgs { escape_single_quote: false, escape_double_quote: true };
     let mut from: usize = 0;
     for (i, c) in s.char_indices() {
         let e = c.escape_debug_ext(args);
@@ -1290,7 +1291,14 @@ impl Debug for StrSearcherImpl {
         match self {
             StrSearcherImpl::Empty(e) => { return f.debug_tuple("Empty").field(e).finish(); }
             StrSearcherImpl::TwoWay(t) => { return f.debug_tuple("TwoWay").field(t).finish(); }
+            StrSearcherImpl::Byte(b) => { return f.debug_tuple("Byte").field(b).finish(); }
         }
+    }
+}
+impl Debug for ByteNeedle {
+    fn fmt(&self, f: &mut Formatter) -> Result<(), Error> {
+        let (b, position, end) = self.debug_parts();
+        return f.debug_struct("ByteNeedle").field("b", &b).field("position", &position).field("end", &end).finish();
     }
 }
 impl Debug for EmptyNeedle {
@@ -1461,33 +1469,10 @@ impl<'a, 'c, E: Debug> Debug for EscFlatMapDbg<'a, 'c, E> {
         return f.debug_struct("FlatMap").field("inner", &FlattenCompatDbg { iter: &fuse, front: self.front, back: &back }).finish();
     }
 }
-// str::EscapeDebug's Chain's first half: `Flatten { inner: FlattenCompat { iter: Fuse { iter: Some(IntoIter { inner:
-// Item { opt } }) }, frontiter, backiter: None } }`.
-struct EscFirstDbg<'c> { first: &'c Option<CharEscapeDebug>, front: &'c Option<CharEscapeDebug> }
-impl<'c> Debug for EscFirstDbg<'c> {
-    fn fmt(&self, f: &mut Formatter) -> Result<(), Error> {
-        let item = DbgShell { name: "Item", field: "opt", v: self.first };
-        let into = DbgShell { name: "IntoIter", field: "inner", v: &item };
-        let some: Option<&DbgShell<'_, DbgShell<'_, Option<CharEscapeDebug>>>> = Option::Some(&into);
-        let fuse = DbgShell { name: "Fuse", field: "iter", v: &some };
-        let back: Option<&CharEscapeDebug> = Option::None;
-        return f.debug_struct("Flatten").field("inner", &FlattenCompatDbg { iter: &fuse, front: self.front, back: &back }).finish();
-    }
-}
-struct EscChainDbg<'a, 'c> { e: &'c StrEscapeDebug<'a> }
-impl<'a, 'c> Debug for EscChainDbg<'a, 'c> {
-    fn fmt(&self, f: &mut Formatter) -> Result<(), Error> {
-        let (first_live, first_item, first_front, chars, front) = self.e.debug_parts();
-        let first = EscFirstDbg { first: first_item, front: first_front };
-        let a: Option<&EscFirstDbg<'_>> = if first_live { Option::Some(&first) } else { Option::None };
-        let rest = EscFlatMapDbg { chars: chars, front: front };
-        let b: Option<&EscFlatMapDbg<'_, '_, CharEscapeDebug>> = Option::Some(&rest);
-        return f.debug_struct("Chain").field("a", &a).field("b", &b).finish();
-    }
-}
 impl<'a> Debug for StrEscapeDebug<'a> {
     fn fmt(&self, f: &mut Formatter) -> Result<(), Error> {
-        return f.debug_struct("EscapeDebug").field("inner", &EscChainDbg { e: self }).finish();
+        let (chars, front) = self.debug_parts();
+        return f.debug_struct("EscapeDebug").field("inner", &EscFlatMapDbg { chars: chars, front: front }).finish();
     }
 }
 impl<'a> Debug for StrEscapeDefault<'a> {
@@ -1799,10 +1784,10 @@ impl Debug for FpCategory {
         }
     }
 }
-impl Debug for Infallible {
+impl Debug for ! {
     fn fmt(&self, _f: &mut Formatter) -> Result<(), Error> { match *self {} }
 }
-impl Display for Infallible {
+impl Display for ! {
     fn fmt(&self, _f: &mut Formatter) -> Result<(), Error> { match *self {} }
 }
 
@@ -1847,9 +1832,17 @@ impl Debug for TryFromIntError {
         return dt.finish();
     }
 }
+// Rust 1.100's: the message names the kind (1.98 printed "out of range integral type conversion attempted"
+// for every kind). A conversion never fails as Empty or InvalidDigit.
 impl Display for TryFromIntError {
     fn fmt(&self, f: &mut Formatter) -> Result<(), Error> {
-        return f.pad("out of range integral type conversion attempted", "");
+        let msg: &str = match &self.kind {
+            IntErrorKind::PosOverflow => "number too large to fit in target type",
+            IntErrorKind::NegOverflow => "number too small to fit in target type",
+            IntErrorKind::Zero        => "number would be zero for non-zero type",
+            _ => panic("internal error: entered unreachable code"),
+        };
+        return f.pad(msg, "");
     }
 }
 impl Debug for CharTryFromError {

@@ -1,9 +1,9 @@
-// Debug of str's iterators in Rust's format, one probe per shape: every searcher (CharSearcher, StrSearcher's Two-Way and
-// EmptyNeedle, the MultiCharEq searchers over `[char; N]`, `&[char; N]`, `&[char]`, a char predicate), the split family,
+// Debug of str's iterators in Rust's format, one probe per shape: every searcher (CharSearcher, StrSearcher's Two-Way,
+// one-byte and EmptyNeedle, the MultiCharEq searchers over `[char; N]`, `&[char; N]`, `&[char]`, a char predicate), the split family,
 // SplitN / RSplitN, Matches / MatchIndices and their r-twins, Lines / LinesAny / SplitWhitespace / SplitAsciiWhitespace /
 // EncodeUtf16, and char's and str's escape iterators (consumed part-way: the state Rust prints). With the
-// grapheme-extend / printable rules of `escape_debug` (`\u{301}` escaped only first).
-// rustc 1.98.1 --edition 2021: the lines below, exit 0.
+// printable rules of `escape_debug` (since Rust 1.100 a grapheme extender such as `\u{301}` is escaped wherever it
+// stands, and str's EscapeDebug is a FlatMap). rustc 1.100.1 --edition 2021: the lines below, exit 0.
 package str_searcher_and_escape_debug;
 use logos.std.fmt;
 use logos.mem.collections.vec;

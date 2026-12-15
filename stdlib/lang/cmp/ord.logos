@@ -131,13 +131,13 @@ impl PartialOrd for Ordering {
     #[inline] fn partial_cmp(&self, other: &Self) -> Option<Ordering> { return Option::Some(self.cmp(other)); }
 }
 
-// Rust derives PartialEq, Eq, PartialOrd, Ord, Hash, Debug for Infallible (Hash in
-// logos.lang.hash, Debug and Display in logos.mem.fmt). No value exists: each body
-// matches on the empty enum.
-impl PartialEq for Infallible { fn eq(&self, _other: &Infallible) -> bool { match *self {} } }
-impl Eq for Infallible {}
-impl PartialOrd for Infallible { fn partial_cmp(&self, _other: &Infallible) -> Option<Ordering> { match *self {} } }
-impl Ord for Infallible { fn cmp(&self, _other: &Infallible) -> Ordering { match *self {} } }
+// Rust implements PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Display for `!` (Hash in
+// logos.lang.hash, Debug and Display in logos.mem.fmt); `Infallible` is `!`. No value
+// exists: each body matches on it.
+impl PartialEq for ! { fn eq(&self, _other: &!) -> bool { match *self {} } }
+impl Eq for ! {}
+impl PartialOrd for ! { fn partial_cmp(&self, _other: &!) -> Option<Ordering> { match *self {} } }
+impl Ord for ! { fn cmp(&self, _other: &!) -> Ordering { match *self {} } }
 /// Trait for types that form a total order.
 /// Float types are intentionally excluded: `NaN` breaks totality.
 #[lang = "ord"]

@@ -572,6 +572,17 @@ sym	logos_lang..logos.lang.clone$$usize__clone__f__ref_usize
 sym	logos_lang..logos.lang.clone$$usize__clone_from__f__refmut_usize__ref_usize
 sym	logos_lang..logos.lang.clone$$void__clone__f__ref_void
 sym	logos_lang..logos.lang.clone$$void__clone_from__f__refmut_void__ref_void
+sym	logos_lang..logos.lang.cmp$$$_21__clamp__f__never__never__never
+sym	logos_lang..logos.lang.cmp$$$_21__cmp__f__ref_never__ref_never
+sym	logos_lang..logos.lang.cmp$$$_21__eq__f__ref_never__ref_never
+sym	logos_lang..logos.lang.cmp$$$_21__ge__f__ref_never__ref_never
+sym	logos_lang..logos.lang.cmp$$$_21__gt__f__ref_never__ref_never
+sym	logos_lang..logos.lang.cmp$$$_21__le__f__ref_never__ref_never
+sym	logos_lang..logos.lang.cmp$$$_21__lt__f__ref_never__ref_never
+sym	logos_lang..logos.lang.cmp$$$_21__max__f__never__never
+sym	logos_lang..logos.lang.cmp$$$_21__min__f__never__never
+sym	logos_lang..logos.lang.cmp$$$_21__ne__f__ref_never__ref_never
+sym	logos_lang..logos.lang.cmp$$$_21__partial_cmp__f__ref_never__ref_never
 sym	logos_lang..logos.lang.cmp$$$_2amut$_20T__eq__g__ref_pmut_T__ref_pmut_T__u8
 sym	logos_lang..logos.lang.cmp$$$_2amut$_20T__partial_cmp__g__ref_pmut_T__ref_pmut_T__u8
 sym	logos_lang..logos.lang.cmp$$$ref_$T__cmp__g__ref_ref_T__ref_ref_T__i32
@@ -646,17 +657,6 @@ sym	logos_lang..logos.lang.cmp$$$tuple$variadic__eq__g__ref_tup$1$A__ref_tup$1$A
 sym	logos_lang..logos.lang.cmp$$$tuple$variadic__eq__g__ref_tup$1$A__ref_tup$1$A__u64__slice_str__u64
 sym	logos_lang..logos.lang.cmp$$$tuple$variadic__eq__g__ref_tup$1$A__ref_tup$1$A__u64__u64
 sym	logos_lang..logos.lang.cmp$$$tuple$variadic__eq__g__ref_tup$1$A__ref_tup$1$A__u64__u64__i64
-sym	logos_lang..logos.lang.cmp$$Infallible__clamp__f__Infallible$M31ea931f8312bdc7__Infallible$M31ea931f8312bdc7__Infallible$M31ea931f8312bdc7
-sym	logos_lang..logos.lang.cmp$$Infallible__cmp__f__ref_Infallible$M31ea931f8312bdc7__ref_Infallible$M31ea931f8312bdc7
-sym	logos_lang..logos.lang.cmp$$Infallible__eq__f__ref_Infallible$M31ea931f8312bdc7__ref_Infallible$M31ea931f8312bdc7
-sym	logos_lang..logos.lang.cmp$$Infallible__ge__f__ref_Infallible$M31ea931f8312bdc7__ref_Infallible$M31ea931f8312bdc7
-sym	logos_lang..logos.lang.cmp$$Infallible__gt__f__ref_Infallible$M31ea931f8312bdc7__ref_Infallible$M31ea931f8312bdc7
-sym	logos_lang..logos.lang.cmp$$Infallible__le__f__ref_Infallible$M31ea931f8312bdc7__ref_Infallible$M31ea931f8312bdc7
-sym	logos_lang..logos.lang.cmp$$Infallible__lt__f__ref_Infallible$M31ea931f8312bdc7__ref_Infallible$M31ea931f8312bdc7
-sym	logos_lang..logos.lang.cmp$$Infallible__max__f__Infallible$M31ea931f8312bdc7__Infallible$M31ea931f8312bdc7
-sym	logos_lang..logos.lang.cmp$$Infallible__min__f__Infallible$M31ea931f8312bdc7__Infallible$M31ea931f8312bdc7
-sym	logos_lang..logos.lang.cmp$$Infallible__ne__f__ref_Infallible$M31ea931f8312bdc7__ref_Infallible$M31ea931f8312bdc7
-sym	logos_lang..logos.lang.cmp$$Infallible__partial_cmp__f__ref_Infallible$M31ea931f8312bdc7__ref_Infallible$M31ea931f8312bdc7
 sym	logos_lang..logos.lang.cmp$$Option__eq__g__ref_Option$M31ed4a4d45af85e4$G1$T__ref_Option$M31ed4a4d45af85e4$G1$T__usize
 sym	logos_lang..logos.lang.cmp$$Ordering$Mdf8dc4b1c48621d7__to_string__g__ref_T
 sym	logos_lang..logos.lang.cmp$$Ordering__clamp__f__Ordering$Mdf8dc4b1c48621d7__Ordering$Mdf8dc4b1c48621d7__Ordering$Mdf8dc4b1c48621d7
@@ -1322,6 +1322,7 @@ sym	logos_lang..logos.lang.default$$u8__default__f__void
 sym	logos_lang..logos.lang.default$$usize__default__f__void
 sym	logos_lang..logos.lang.default$$void__default__f__void
 sym	logos_lang..logos.lang.drop$drop__g__T__HashMap$Mecdf5396b4028aed$G2$u64$Exported$M6535d210e5919967
+sym	logos_lang..logos.lang.error$$$_21__source__f__ref_never
 sym	logos_lang..logos.lang.error$error_chain_len__f__refdyn_Error
 sym	logos_lang..logos.lang.fabric$$PrimVec$M20a6d5936e80944c$G1$WAny$Mbca990539d695b8c__clear__g__refmut_PrimVec$M20a6d5936e80944c$G1$T
 sym	logos_lang..logos.lang.fabric$$PrimVec$M20a6d5936e80944c$G1$WAny$Mbca990539d695b8c__drop__g__refmut_PrimVec$M20a6d5936e80944c$G1$T
@@ -6855,9 +6856,8 @@ sym	logos_lang..logos.lang.iter$iter_pick_by__g__T__T__bool__Option$M31ed4a4d45a
 sym	logos_lang..logos.lang.iter$iter_pick_by__g__T__T__bool__Option$M31ed4a4d45af85e4$G1$u16
 sym	logos_lang..logos.lang.iter$iter_pick_by__g__T__T__bool__Option$M31ed4a4d45af85e4$G1$u8
 sym	logos_lang..logos.lang.iter$iter_step_by_zero__f__void
-sym	logos_lang..logos.lang.marker$$Infallible$M31ea931f8312bdc7__to_string__g__ref_T
-sym	logos_lang..logos.lang.marker$$Infallible__clone__f__ref_Infallible$M31ea931f8312bdc7
-sym	logos_lang..logos.lang.marker$$Infallible__clone_from__f__refmut_Infallible$M31ea931f8312bdc7__ref_Infallible$M31ea931f8312bdc7
+sym	logos_lang..logos.lang.marker$$$_21__clone__f__ref_never
+sym	logos_lang..logos.lang.marker$$$_21__clone_from__f__refmut_never__ref_never
 sym	logos_lang..logos.lang.marker$$PhantomData$M31ea931f8312bdc7$G1$CowProfile$Mfcc1e45e1da9b5c8__clone__g__ref_PhantomData$M31ea931f8312bdc7$G1$T
 sym	logos_lang..logos.lang.marker$$PhantomData$M31ea931f8312bdc7$G1$CowProfile$Mfcc1e45e1da9b5c8__clone_from__g__refmut_PhantomData$M31ea931f8312bdc7$G1$T__ref_PhantomData$M31ea931f8312bdc7$G1$T
 sym	logos_lang..logos.lang.marker$$PhantomData$M31ea931f8312bdc7$G1$DirEntry$M4b9a63a8d8750da1__clone__g__ref_PhantomData$M31ea931f8312bdc7$G1$T
@@ -7083,7 +7083,6 @@ sym	logos_lang..logos.lang.mem$forget__g__T__Vec$M4edea24aa4768b45$G1$u8
 sym	logos_lang..logos.lang.mem$move_bytes__f__pmut_u8__pcst_u8__usize
 sym	logos_lang..logos.lang.mem$replace__g__refmut_T__T__Box$Mb9204406b5d67dbc$G2$udyn_BlockDevice$Global$Mc9d420a05dd76106
 sym	logos_lang..logos.lang.mem$replace__g__refmut_T__T__HashMap$Mecdf5396b4028aed$G2$u64$Exported$M6535d210e5919967
-sym	logos_lang..logos.lang.mem$replace__g__refmut_T__T__Option$M31ed4a4d45af85e4$G1$EscapeDebug$M38f12210d794182d
 sym	logos_lang..logos.lang.mem$replace__g__refmut_T__T__Vec$M4edea24aa4768b45$G1$u64
 sym	logos_lang..logos.lang.mem$replace_raw__g__pmut_T__T__Option$M31ed4a4d45af85e4$G1$DirEntry$M4b9a63a8d8750da1
 sym	logos_lang..logos.lang.mem$replace_raw__g__pmut_T__T__Option$M31ed4a4d45af85e4$G1$String$M5ca39a0a178b867d
@@ -7096,7 +7095,6 @@ sym	logos_lang..logos.lang.mem$replace_raw__g__pmut_T__T__Option$M31ed4a4d45af85
 sym	logos_lang..logos.lang.mem$replace_raw__g__pmut_T__T__Option$M31ed4a4d45af85e4$G1$u16
 sym	logos_lang..logos.lang.mem$replace_raw__g__pmut_T__T__Option$M31ed4a4d45af85e4$G1$u8
 sym	logos_lang..logos.lang.mem$replace_ref__g__refmut_T__T__Box$Mb9204406b5d67dbc$G2$udyn_BlockDevice$Global$Mc9d420a05dd76106
-sym	logos_lang..logos.lang.mem$replace_ref__g__refmut_T__T__Option$M31ed4a4d45af85e4$G1$EscapeDebug$M38f12210d794182d
 sym	logos_lang..logos.lang.mem$replace_ref__g__refmut_T__T__Vec$M4edea24aa4768b45$G1$u64
 sym	logos_lang..logos.lang.mem$size_of_val__g__ref_T__ArcInner$M682c15861bb226ff$G1$MemoryStore$M56fcb7879b553d46
 sym	logos_lang..logos.lang.mem$size_of_val__g__ref_T__DevSpace$M56fcb7879b553d46
@@ -7235,6 +7233,7 @@ sym	logos_lang..logos.lang.num.parse$u32_from_str__f__slice_str
 sym	logos_lang..logos.lang.num.parse$u32_from_str_radix__f__slice_str__u32
 sym	logos_lang..logos.lang.num.parse$u64_from_str__f__slice_str
 sym	logos_lang..logos.lang.num.parse$u64_from_str_radix__f__slice_str__u32
+sym	logos_lang..logos.lang.ops$$$_21__not__f__never
 sym	logos_lang..logos.lang.ops$$$ref_$_26bool__bitand__f__ref_bool__bool
 sym	logos_lang..logos.lang.ops$$$ref_$_26bool__bitand__f__ref_bool__ref_bool
 sym	logos_lang..logos.lang.ops$$$ref_$_26bool__bitor__f__ref_bool__bool
@@ -7955,7 +7954,6 @@ sym	logos_lang..logos.lang.option$$Option__is_none__g__ref_Option$M31ed4a4d45af8
 sym	logos_lang..logos.lang.option$$Option__is_none__g__ref_Option$M31ed4a4d45af85e4$G1$T__ref_Level$M72f27ee98ae575e8
 sym	logos_lang..logos.lang.option$$Option__is_none__g__ref_Option$M31ed4a4d45af85e4$G1$T__usize
 sym	logos_lang..logos.lang.option$$Option__is_some__g__ref_Option$M31ed4a4d45af85e4$G1$T__DirEntry$M4b9a63a8d8750da1
-sym	logos_lang..logos.lang.option$$Option__is_some__g__ref_Option$M31ed4a4d45af85e4$G1$T__EscapeDebug$M38f12210d794182d
 sym	logos_lang..logos.lang.option$$Option__is_some__g__ref_Option$M31ed4a4d45af85e4$G1$T__String$M5ca39a0a178b867d
 sym	logos_lang..logos.lang.option$$Option__is_some__g__ref_Option$M31ed4a4d45af85e4$G1$T__Utf8Chunk$M52ee1cb1744c7040
 sym	logos_lang..logos.lang.option$$Option__is_some__g__ref_Option$M31ed4a4d45af85e4$G1$T__WAny$Mbca990539d695b8c
@@ -7969,7 +7967,6 @@ sym	logos_lang..logos.lang.option$$Option__is_some__g__ref_Option$M31ed4a4d45af8
 sym	logos_lang..logos.lang.option$$Option__is_some__g__ref_Option$M31ed4a4d45af85e4$G1$T__u16
 sym	logos_lang..logos.lang.option$$Option__is_some__g__ref_Option$M31ed4a4d45af85e4$G1$T__u8
 sym	logos_lang..logos.lang.option$$Option__is_some__g__ref_Option$M31ed4a4d45af85e4$G1$T__usize
-sym	logos_lang..logos.lang.option$$Option__take__g__refmut_Option$M31ed4a4d45af85e4$G1$T__EscapeDebug$M38f12210d794182d
 sym	logos_lang..logos.lang.option$$Option__unwrap__g__Option$M31ed4a4d45af85e4$G1$T__Exported$M6535d210e5919967
 sym	logos_lang..logos.lang.option$$Option__unwrap__g__Option$M31ed4a4d45af85e4$G1$T__String$M5ca39a0a178b867d
 sym	logos_lang..logos.lang.option$$Option__unwrap__g__Option$M31ed4a4d45af85e4$G1$T__WSeq$Ma633687c9ba1a658$G1$i64
@@ -8474,6 +8471,9 @@ sym	logos_lang..logos.lang.str$$$slice$str__is_prefix_of__f__slice_str__slice_st
 sym	logos_lang..logos.lang.str$$$slice$str__is_suffix_of__f__slice_str__slice_str
 sym	logos_lang..logos.lang.str$$$slice$str__strip_prefix_of__f__slice_str__slice_str
 sym	logos_lang..logos.lang.str$$$slice$str__strip_suffix_of__f__slice_str__slice_str
+sym	logos_lang..logos.lang.str$$ByteNeedle$M52ee1cb1744c7040__clone__f__ref_ByteNeedle$M52ee1cb1744c7040
+sym	logos_lang..logos.lang.str$$ByteNeedle$M52ee1cb1744c7040__clone_from__f__refmut_ByteNeedle$M52ee1cb1744c7040__ref_ByteNeedle$M52ee1cb1744c7040
+sym	logos_lang..logos.lang.str$$ByteNeedle$M52ee1cb1744c7040__debug_parts__f__ref_ByteNeedle$M52ee1cb1744c7040
 sym	logos_lang..logos.lang.str$$ByteSplitter$M52ee1cb1744c7040__by_ref__f__refmut_ByteSplitter$M52ee1cb1744c7040
 sym	logos_lang..logos.lang.str$$ByteSplitter$M52ee1cb1744c7040__clone__f__ref_ByteSplitter$M52ee1cb1744c7040
 sym	logos_lang..logos.lang.str$$ByteSplitter$M52ee1cb1744c7040__clone_from__f__refmut_ByteSplitter$M52ee1cb1744c7040__ref_ByteSplitter$M52ee1cb1744c7040
@@ -9086,36 +9086,36 @@ sym	logos_lang..logos.lang.try_trait$$Result__branch__g__Result$M8a69b661b53db3d
 sym	logos_lang..logos.lang.try_trait$$Result__branch__g__Result$M8a69b661b53db3d4$G2$T$E__void__PkdError$M19266910bb066e1b
 sym	logos_lang..logos.lang.try_trait$$Result__branch__g__Result$M8a69b661b53db3d4$G2$T$E__void__StoreError$M329763b8f1068b96
 sym	logos_lang..logos.lang.try_trait$$Result__branch__g__Result$M8a69b661b53db3d4$G2$T$E__void__TableError$M28e40b4cc267fb3a
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__Addressing$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__Agents$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__Bandwidth$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__Coherence$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__Edge$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__Granularity$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__Guarantee$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__Latency$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__Level$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__MemoryModel$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__Movement$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__Option$M31ed4a4d45af85e4$G1$WAny$Mbca990539d695b8c__i64__i64
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__PdtBuf$Mf0be1d770e9c2a9a__PkdError$M19266910bb066e1b__PkdError$M19266910bb066e1b
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__PkdSsrle$Mc24f90f3f2e09cc3__PkdError$M19266910bb066e1b__PkdError$M19266910bb066e1b
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__String$M5ca39a0a178b867d__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__String$M5ca39a0a178b867d__TableError$M28e40b4cc267fb3a__TableError$M28e40b4cc267fb3a
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__TableMetadata$M28e40b4cc267fb3a__TableError$M28e40b4cc267fb3a__TableError$M28e40b4cc267fb3a
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__Visibility$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__bool__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__bool__StoreError$M329763b8f1068b96__StoreError$M329763b8f1068b96
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__bool__TableError$M28e40b4cc267fb3a__TableError$M28e40b4cc267fb3a
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__i64__TableError$M28e40b4cc267fb3a__TableError$M28e40b4cc267fb3a
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__pmut_PkdAlloc$M19266910bb066e1b__PkdError$M19266910bb066e1b__PkdError$M19266910bb066e1b
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__pmut_SsrleMeta$Mc24f90f3f2e09cc3__PkdError$M19266910bb066e1b__PkdError$M19266910bb066e1b
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__pmut_u8__PkdError$M19266910bb066e1b__PkdError$M19266910bb066e1b
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__u32__PkdError$M19266910bb066e1b__PkdError$M19266910bb066e1b
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__void__Error$M906c9710fe03ed97__Error$M906c9710fe03ed97
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__void__PkdError$M19266910bb066e1b__PkdError$M19266910bb066e1b
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__void__StoreError$M329763b8f1068b96__StoreError$M329763b8f1068b96
-sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$Infallible$M31ea931f8312bdc7$E__void__TableError$M28e40b4cc267fb3a__TableError$M28e40b4cc267fb3a
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__Addressing$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__Agents$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__Bandwidth$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__Coherence$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__Edge$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__Granularity$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__Guarantee$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__Latency$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__Level$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__MemoryModel$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__Movement$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__Option$M31ed4a4d45af85e4$G1$WAny$Mbca990539d695b8c__i64__i64
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__PdtBuf$Mf0be1d770e9c2a9a__PkdError$M19266910bb066e1b__PkdError$M19266910bb066e1b
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__PkdSsrle$Mc24f90f3f2e09cc3__PkdError$M19266910bb066e1b__PkdError$M19266910bb066e1b
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__String$M5ca39a0a178b867d__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__String$M5ca39a0a178b867d__TableError$M28e40b4cc267fb3a__TableError$M28e40b4cc267fb3a
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__TableMetadata$M28e40b4cc267fb3a__TableError$M28e40b4cc267fb3a__TableError$M28e40b4cc267fb3a
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__Visibility$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__bool__ModelError$M72f27ee98ae575e8__ModelError$M72f27ee98ae575e8
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__bool__StoreError$M329763b8f1068b96__StoreError$M329763b8f1068b96
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__bool__TableError$M28e40b4cc267fb3a__TableError$M28e40b4cc267fb3a
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__i64__TableError$M28e40b4cc267fb3a__TableError$M28e40b4cc267fb3a
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__pmut_PkdAlloc$M19266910bb066e1b__PkdError$M19266910bb066e1b__PkdError$M19266910bb066e1b
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__pmut_SsrleMeta$Mc24f90f3f2e09cc3__PkdError$M19266910bb066e1b__PkdError$M19266910bb066e1b
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__pmut_u8__PkdError$M19266910bb066e1b__PkdError$M19266910bb066e1b
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__u32__PkdError$M19266910bb066e1b__PkdError$M19266910bb066e1b
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__void__Error$M906c9710fe03ed97__Error$M906c9710fe03ed97
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__void__PkdError$M19266910bb066e1b__PkdError$M19266910bb066e1b
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__void__StoreError$M329763b8f1068b96__StoreError$M329763b8f1068b96
+sym	logos_lang..logos.lang.try_trait$$Result__from_residual__g__Result$M8a69b661b53db3d4$G2$never$E__void__TableError$M28e40b4cc267fb3a__TableError$M28e40b4cc267fb3a
 sym	logos_lang..logos.lang.unicode$unicode_general_category__f__u32
 sym	logos_lang..logos.lang.unicode$unicode_is_alphabetic__f__u32
 sym	logos_lang..logos.lang.unicode$unicode_is_control__f__u32
@@ -13816,6 +13816,8 @@ sym	logos_mem_core..logos.mem.encoding.json$json_unescape_string__f__pcst_u8__us
 sym	logos_mem_core..logos.mem.encoding.json$json_validate__f__pcst_u8__usize
 sym	logos_mem_core..logos.mem.encoding.json$json_validate_str__f__slice_str
 sym	logos_mem_core..logos.mem.encoding.json$parse__f__slice_str
+sym	logos_mem_core..logos.mem.fmt$$$_21__Debug__fmt__f__ref_never__refmut_Formatter$M906c9710fe03ed97
+sym	logos_mem_core..logos.mem.fmt$$$_21__Display__fmt__f__ref_never__refmut_Formatter$M906c9710fe03ed97
 sym	logos_mem_core..logos.mem.fmt$$$_2aconst$_20u8__fmt__f__ref_pcst_u8__refmut_Formatter$M906c9710fe03ed97
 sym	logos_mem_core..logos.mem.fmt$$$array$T$N__fmt__g__ref_arrvN_T__refmut_Formatter$M906c9710fe03ed97__u8__ic4
 sym	logos_mem_core..logos.mem.fmt$$$blanket$ToString$Display$T__to_string__g__ref_T__f64
@@ -13848,6 +13850,7 @@ sym	logos_mem_core..logos.mem.fmt$$$tuple$variadic__fmt__g__ref_tup$1$A__refmut_
 sym	logos_mem_core..logos.mem.fmt$$$tuple$variadic__fmt__g__ref_tup$1$A__refmut_Formatter$M906c9710fe03ed97__u64__slice_str__u64
 sym	logos_mem_core..logos.mem.fmt$$$tuple$variadic__fmt__g__ref_tup$1$A__refmut_Formatter$M906c9710fe03ed97__u64__u64
 sym	logos_mem_core..logos.mem.fmt$$$tuple$variadic__fmt__g__ref_tup$1$A__refmut_Formatter$M906c9710fe03ed97__u64__u64__i64
+sym	logos_mem_core..logos.mem.fmt$$ByteNeedle$M52ee1cb1744c7040__fmt__f__ref_ByteNeedle$M52ee1cb1744c7040__refmut_Formatter$M906c9710fe03ed97
 sym	logos_mem_core..logos.mem.fmt$$Bytes$M52ee1cb1744c7040__fmt__f__ref_Bytes$M52ee1cb1744c7040__refmut_Formatter$M906c9710fe03ed97
 sym	logos_mem_core..logos.mem.fmt$$CStr$Mc65350b1b673329c__fmt__f__ref_CStr$Mc65350b1b673329c__refmut_Formatter$M906c9710fe03ed97
 sym	logos_mem_core..logos.mem.fmt$$CharIndices$M52ee1cb1744c7040__fmt__f__ref_CharIndices$M52ee1cb1744c7040__refmut_Formatter$M906c9710fe03ed97
@@ -13955,6 +13958,7 @@ sym	logos_mem_core..logos.mem.fmt$$DebugStruct$M906c9710fe03ed97__field__g__refm
 sym	logos_mem_core..logos.mem.fmt$$DebugStruct$M906c9710fe03ed97__field__g__refmut_DebugStruct$M906c9710fe03ed97__slice_str__ref_T__usize
 sym	logos_mem_core..logos.mem.fmt$$DebugStruct$M906c9710fe03ed97__finish__f__refmut_DebugStruct$M906c9710fe03ed97
 sym	logos_mem_core..logos.mem.fmt$$DebugStruct$M906c9710fe03ed97__finish_non_exhaustive__f__refmut_DebugStruct$M906c9710fe03ed97
+sym	logos_mem_core..logos.mem.fmt$$DebugTuple$M906c9710fe03ed97__field__g__refmut_DebugTuple$M906c9710fe03ed97__ref_T__ByteNeedle$M52ee1cb1744c7040
 sym	logos_mem_core..logos.mem.fmt$$DebugTuple$M906c9710fe03ed97__field__g__refmut_DebugTuple$M906c9710fe03ed97__ref_T__EmptyNeedle$M52ee1cb1744c7040
 sym	logos_mem_core..logos.mem.fmt$$DebugTuple$M906c9710fe03ed97__field__g__refmut_DebugTuple$M906c9710fe03ed97__ref_T__EscapeDebug$M38f12210d794182d
 sym	logos_mem_core..logos.mem.fmt$$DebugTuple$M906c9710fe03ed97__field__g__refmut_DebugTuple$M906c9710fe03ed97__ref_T__EscapeDefault$M38f12210d794182d
@@ -14015,8 +14019,6 @@ sym	logos_mem_core..logos.mem.fmt$$Formatter$M906c9710fe03ed97__write_int_dec_u6
 sym	logos_mem_core..logos.mem.fmt$$Formatter$M906c9710fe03ed97__write_int_radix_u64__f__refmut_Formatter$M906c9710fe03ed97__u64__u64__bool
 sym	logos_mem_core..logos.mem.fmt$$Formatter$M906c9710fe03ed97__write_str__f__refmut_Formatter$M906c9710fe03ed97__slice_str
 sym	logos_mem_core..logos.mem.fmt$$FpCategory__fmt__f__ref_FpCategory$Mdef76cffc36ce613__refmut_Formatter$M906c9710fe03ed97
-sym	logos_mem_core..logos.mem.fmt$$Infallible__Debug__fmt__f__ref_Infallible$M31ea931f8312bdc7__refmut_Formatter$M906c9710fe03ed97
-sym	logos_mem_core..logos.mem.fmt$$Infallible__Display__fmt__f__ref_Infallible$M31ea931f8312bdc7__refmut_Formatter$M906c9710fe03ed97
 sym	logos_mem_core..logos.mem.fmt$$IntErrorKind__fmt__f__ref_IntErrorKind$M2993521b27f09da7__refmut_Formatter$M906c9710fe03ed97
 sym	logos_mem_core..logos.mem.fmt$$Lines$M52ee1cb1744c7040__fmt__f__ref_Lines$M52ee1cb1744c7040__refmut_Formatter$M906c9710fe03ed97
 sym	logos_mem_core..logos.mem.fmt$$LinesAny$M52ee1cb1744c7040__fmt__f__ref_LinesAny$M52ee1cb1744c7040__refmut_Formatter$M906c9710fe03ed97
@@ -14159,7 +14161,6 @@ sym	logos_mem_core..logos.mem.fmt$fmt_display_to_string__g__ref_T__CharTryFromEr
 sym	logos_mem_core..logos.mem.fmt$fmt_display_to_string__g__ref_T__EscapeDebug$M38f12210d794182d
 sym	logos_mem_core..logos.mem.fmt$fmt_display_to_string__g__ref_T__EscapeDefault$M38f12210d794182d
 sym	logos_mem_core..logos.mem.fmt$fmt_display_to_string__g__ref_T__EscapeUnicode$M38f12210d794182d
-sym	logos_mem_core..logos.mem.fmt$fmt_display_to_string__g__ref_T__Infallible$M31ea931f8312bdc7
 sym	logos_mem_core..logos.mem.fmt$fmt_display_to_string__g__ref_T__Ordering$Mdf8dc4b1c48621d7
 sym	logos_mem_core..logos.mem.fmt$fmt_display_to_string__g__ref_T__ParseFloatError$M2993521b27f09da7
 sym	logos_mem_core..logos.mem.fmt$fmt_display_to_string__g__ref_T__ParseIntError$M2993521b27f09da7
@@ -15333,7 +15334,7 @@ type	logos.lang.cell.RefCell	fields=[state:i32,value:T]
 type	logos.lang.cell.RefMut	fields=[value:*mut T,state:*mut i32,_inv:PhantomData<*mut UnsafeCell<T>>]
 type	logos.lang.cell.UnsafeCell	fields=[value:T]
 type	logos.lang.char.EscapeDebug	fields=[0:EscapeIterInner]
-type	logos.lang.char.EscapeDebugExtArgs	fields=[escape_grapheme_extended:bool,escape_single_quote:bool,escape_double_quote:bool]
+type	logos.lang.char.EscapeDebugExtArgs	fields=[escape_single_quote:bool,escape_double_quote:bool]
 type	logos.lang.char.EscapeDefault	fields=[0:EscapeIterInner]
 type	logos.lang.char.EscapeIterInner	fields=[data:[u8; 10],start:u8,end:u8,literal:u32]
 type	logos.lang.char.EscapeUnicode	fields=[0:EscapeIterInner]
@@ -15397,7 +15398,6 @@ type	logos.lang.iter.TakeIter	fields=[inner:I,remaining:usize,_t:PhantomData<T>]
 type	logos.lang.iter.TakeWhileIter	fields=[inner:I,pred:P,done:bool,_t:PhantomData<T>]
 type	logos.lang.iter.ZipIter	fields=[left:A,right:B,_t:PhantomData<(T, U)>]
 type	logos.lang.iter.ZipPair	fields=[first:A,second:B]
-type	logos.lang.marker.Infallible	variants=[]
 type	logos.lang.marker.PhantomData	fields=[]
 type	logos.lang.marker.PhantomPinned	fields=[]
 type	logos.lang.num.error.FloatErrorKind	variants=[Empty,Invalid]
@@ -15444,6 +15444,7 @@ type	logos.lang.slice.Chunks	fields=[data:*const T,len:usize,pos:usize,step:usiz
 type	logos.lang.slice.SliceIterMut	fields=[data:*mut T,idx:usize,back_idx:usize,_inv:PhantomData<&mut T>]
 type	logos.lang.slice.SplitPair	fields=[left_ptr:*const T,left_len:usize,right_ptr:*const T,right_len:usize]
 type	logos.lang.slice.Windows	fields=[data:*const T,len:usize,pos:usize,size:usize,_t:PhantomData<&T>]
+type	logos.lang.str.ByteNeedle	fields=[b:u8,position:usize,end:usize]
 type	logos.lang.str.ByteSplitter	fields=[rest:&str,sep:u8,done:bool]
 type	logos.lang.str.Bytes	fields=[ptr:*const u8,pos:usize,len:usize,_s:PhantomData<&str>]
 type	logos.lang.str.CharArrayRefSearcher	fields=[0:MultiCharEqSearcher<&[char; N]>]
@@ -15455,7 +15456,7 @@ type	logos.lang.str.CharSliceSearcher	fields=[0:MultiCharEqSearcher<&[char]>]
 type	logos.lang.str.Chars	fields=[ptr:*const u8,pos:usize,len:usize,_s:PhantomData<&str>]
 type	logos.lang.str.EmptyNeedle	fields=[position:usize,end:usize,is_match_fw:bool,is_match_bw:bool,is_finished:bool]
 type	logos.lang.str.EncodeUtf16	fields=[chars:Chars,extra:u16]
-type	logos.lang.str.EscapeDebug	fields=[first_live:bool,first:Option,first_front:Option,chars:Chars,front:Option]
+type	logos.lang.str.EscapeDebug	fields=[chars:Chars,front:Option]
 type	logos.lang.str.EscapeDefault	fields=[chars:Chars,front:Option]
 type	logos.lang.str.EscapeUnicode	fields=[chars:Chars,front:Option]
 type	logos.lang.str.Lines	fields=[0:SplitInclusive<char>]
@@ -15482,7 +15483,7 @@ type	logos.lang.str.SplitTerminator	fields=[0:SplitInternal<P>]
 type	logos.lang.str.SplitWhitespace	fields=[inner:Split<fn(char) -> bool>]
 type	logos.lang.str.Splitter	fields=[rest:&str,sep:&str,done:bool]
 type	logos.lang.str.StrSearcher	fields=[haystack:&str,needle:&str,searcher:StrSearcherImpl]
-type	logos.lang.str.StrSearcherImpl	variants=[Empty(EmptyNeedle),TwoWay(TwoWaySearcher)]
+type	logos.lang.str.StrSearcherImpl	variants=[Empty(EmptyNeedle),TwoWay(TwoWaySearcher),Byte(ByteNeedle)]
 type	logos.lang.str.TwoWaySearcher	fields=[crit_pos:usize,crit_pos_back:usize,period:usize,byteset:u64,position:usize,end:usize,memory:usize,memory_back:usize]
 type	logos.lang.str.Utf8Chunk	fields=[valid:&str,invalid_bytes:usize]
 type	logos.lang.str.Utf8Chunks	fields=[ptr:*const u8,pos:usize,len:usize,_t:PhantomData<&u8>]

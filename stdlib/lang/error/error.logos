@@ -26,6 +26,9 @@ pub trait Error {
     fn source(&self) -> Option<&dyn Error>;
 }
 
+// Rust: `impl Error for !` (core/error.rs); `Infallible` is `!` (ADR 0067 R4b).
+impl Error for ! { fn source(&self) -> Option<&dyn Error> { match *self {} } }
+
 /// Counts links in the error chain starting at `e` (1 if `e` has no source, 2 if
 /// it sources one error, ...).
 /// Walks until `source` returns `None`; bounded by the chain's depth — caller's

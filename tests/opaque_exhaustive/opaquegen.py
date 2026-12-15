@@ -400,7 +400,7 @@ def main():
         print("\n".join(t[0] for t in tasks))
         return 0
     ver = subprocess.run([H.LOGOSC, "--version"], capture_output=True, text=True).stdout.strip()
-    rver = subprocess.run([H.RUSTC, "--version"], capture_output=True, text=True).stdout.strip()
+    rver = H.oracle_version()
     workdir = a.workdir or tempfile.mkdtemp(prefix="opx_")
     os.makedirs(workdir, exist_ok=True)
     canary = H.check_one(("canary_" + cid(CANARY), *program(CANARY), "valid"), workdir, False)

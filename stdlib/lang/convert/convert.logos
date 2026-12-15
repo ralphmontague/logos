@@ -703,6 +703,11 @@ pub trait AsMut<T: ?Sized> {
     fn as_mut(&mut self) -> &mut T;
 }
 
+// Rust 1.100: `impl<T: ?Sized> AsRef<T> for !` / `AsMut<T> for !` (stabilized with the never
+// type, core/convert/mod.rs); no value exists to convert.
+impl<T: ?Sized> AsRef<T> for ! { fn as_ref(&self) -> &T { match *self {} } }
+impl<T: ?Sized> AsMut<T> for ! { fn as_mut(&mut self) -> &mut T { match *self {} } }
+
 impl<E> AsRef<[E]> for [E] {
     fn as_ref(&self) -> &[E] { return self; }
 }

@@ -9305,6 +9305,18 @@ void SemaChecker::collect_fn(TinyMapView node, std::string_view struct_ctx,
             error("`main` function is not allowed to have a `where` clause (E0646)");
     }
     if (!info.type_params.empty()) {
+        // A generic fn has one symbol per instance, so it cannot carry one bare
+        // name. rustc 1.100 made `no_mangle_generic_items` a hard error for
+        // `#[no_mangle]` and `#[export_name]` (a lifetime-only generic is fine:
+        // lifetimes are not in `type_params`); Logos ignored both attributes here.
+        // ADR 0067 R5.
+        const bool nm = std::exchange(pending_no_mangle_, false);
+        const bool en = !pending_link_name_.empty() && code_of(node) != la::EXTERN_FN;
+        pending_link_name_.clear();
+        if ((nm || en) && code_of(node) != la::EXTERN_FN)
+            error(std::format("functions generic over types or consts must be mangled: '{}' carries #[{}] "
+                              "(rustc 1.100: no_mangle_generic_items is an error; remove the attribute)",
+                              base_name, nm ? "no_mangle" : "export_name"));
         info.symbol_name = function_symbol_name(base_name, info);
         auto& gen_overloads = generic_overloads_[base_name];
         for (auto& sym : gen_overloads) {

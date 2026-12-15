@@ -208,13 +208,14 @@ impl char {
     // ── Escapes ───────────────────────────────────────────────────────────
 
     /// The chars of `self` escaped as a Rust char literal's contents: `\n` `\r` `\t` `\0` `\\` `\'` `\"`,
-    /// a grapheme extender or a non-printable char as `\u{NNNN}`, any other char as itself.
+    /// a char rustc's `escape_debug` does not print (a control, a grapheme extender, an unassigned char, …)
+    /// as `\u{NNNN}`, any other char as itself.
     pub fn escape_debug(self: char) -> EscapeDebug {
         return self.escape_debug_ext(EscapeDebugExtArgs::ESCAPE_ALL);
     }
 
-    /// `escape_debug` with the choices `str`'s escapes and `Debug` make: whether a grapheme extender
-    /// and either quote are escaped.
+    /// `escape_debug` with the choices `str`'s escapes and `Debug` make: whether either quote is escaped.
+    /// Since Rust 1.100 a grapheme extender is escaped wherever it stands, so there is no choice about it.
     pub fn escape_debug_ext(self: char, args: EscapeDebugExtArgs) -> EscapeDebug {
         let c: u32 = self as u32;
         if c == 0u32 { return EscapeDebug(EscapeIterInner::backslash(48u8)); }
@@ -224,7 +225,6 @@ impl char {
         if c == 92u32 { return EscapeDebug(EscapeIterInner::backslash(92u8)); }
         if c == 34u32 && args.escape_double_quote { return EscapeDebug(EscapeIterInner::backslash(34u8)); }
         if c == 39u32 && args.escape_single_quote { return EscapeDebug(EscapeIterInner::backslash(39u8)); }
-        if args.escape_grapheme_extended && is_grapheme_extended(c) { return EscapeDebug(EscapeIterInner::unicode(c)); }
         if is_printable(c) { return EscapeDebug(EscapeIterInner::printable(self)); }
         return EscapeDebug(EscapeIterInner::unicode(c));
     }
@@ -247,24 +247,16 @@ impl char {
     }
 }
 
-// Rust's `core::unicode::printable::is_printable`: ASCII `0x20..0x7F`, and the chars rustc's `escape_debug`
-// leaves as they are (tables.logos).
+// The chars rustc 1.100's `escape_debug_ext` prints as themselves: ASCII `0x20..0x7F`, and the non-ASCII
+// chars outside NONPRINTABLE (tables.logos: control, private use, whitespace, grapheme extender, default
+// ignorable, format control or unassigned, minus U+FF9E and U+FF9F).
 fn is_printable(c: u32) -> bool {
     if c < 0x80u32 { return c >= 0x20u32 && c < 0x7Fu32; }
     return !in_ranges(&NONPRINTABLE, c);
 }
 
-// Rust's `char::is_grapheme_extended`, as far as escaping sees it: the printable grapheme extenders
-// (a non-printable one is escaped either way).
-fn is_grapheme_extended(c: u32) -> bool {
-    if c < 0x300u32 { return false; }
-    return in_ranges(&GRAPHEME_EXTEND, c);
-}
-
 /// What `char::escape_debug_ext` escapes besides the control chars and `\\` (Rust's `EscapeDebugExtArgs`).
 pub struct EscapeDebugExtArgs {
-    /// Escape a grapheme extender (as `\u{..}`).
-    pub escape_grapheme_extended: bool,
     /// Escape `'`.
     pub escape_single_quote: bool,
     /// Escape `"`.
@@ -277,7 +269,7 @@ impl Copy for EscapeDebugExtArgs {}
 impl EscapeDebugExtArgs {
     /// Escape everything (`char::escape_debug`).
     pub const ESCAPE_ALL: EscapeDebugExtArgs =
-        EscapeDebugExtArgs { escape_grapheme_extended: true, escape_single_quote: true, escape_double_quote: true };
+        EscapeDebugExtArgs { escape_single_quote: true, escape_double_quote: true };
 }
 
 // The scalar value no char has: an escape sequence, not a literal char.

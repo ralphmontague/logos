@@ -1,0 +1,6 @@
+// rustc 1.100.1 --edition 2024: error "functions generic over types or consts
+// must be mangled" for `#[export_name]` too (a warning on 1.98.1). ADR 0067 R5.
+package export_name_generic_rejected;
+#[unsafe(export_name = "gfun_x")]
+pub fn gfun<T>(x: T) -> T { x }
+fn main() -> i32 { let _ = gfun(1i32); return 0i32; }

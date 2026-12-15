@@ -1,0 +1,35 @@
+// Rust 1.100's library changes Logos follows, one probe each (rustc 1.100.1 --edition 2024: the lines below, exit 0):
+//   - a one-byte `&str` needle searches with `StrSearcherImpl::Byte(ByteNeedle { b, position, end })`, one char per
+//     step forward and back (a reject covers the whole multi-byte char);
+//   - `str::escape_debug` is a FlatMap of `char::escape_debug`: a grapheme extender is escaped wherever it stands;
+//   - `TryFromIntError`'s message names the kind ("number too large / too small to fit in target type").
+package rust_1_100_std_surface;
+use logos.std.fmt;
+use logos.mem.collections.vec;
+use logos.mem.string;
+use logos.lang.convert;
+use logos.lang.result;
+use logos.lang.num.error;
+fn main() -> i32 {
+    let h = "aéaxé";
+    let mut m = h.matches("a");
+    println!("{:?}", m);
+    println!("{:?}", m.next());
+    println!("{:?}", m);
+    let mut r = h.rmatch_indices("x");
+    println!("{:?}", r.next());
+    println!("{:?}", r);
+    let parts: Vec<&str> = h.split("a").collect();
+    println!("{:?}", parts);
+    let rparts: Vec<&str> = h.rsplit("é").collect();
+    println!("{:?}", rparts);
+    println!("{:?}", "a\u{301}b\u{301}".escape_debug().to_string());
+    let mut e = "x\u{301}".escape_debug();
+    e.next();
+    println!("{:?}", e);
+    let neg: Result<u8, TryFromIntError> = u8::try_from(-1i32);
+    println!("{}", neg.unwrap_err());
+    let pos: Result<i8, TryFromIntError> = i8::try_from(200i32);
+    println!("{} | {:?}", pos.unwrap_err(), pos);
+    return 0;
+}

@@ -145,6 +145,24 @@ mlir::Value MLIRGenImpl::gen_expr(lir_view::ExprRef er) {
     // Probe `mlirvaluedrop`: a cast's lowered value is lost — the witness's specimen
     // in logos_00_mlir_gen_exit_code (no program fails a lowering by itself).
     if (v && er && er.kind() == lir_schema::expr::Code::Cast && logos::probe::on("mlirvaluedrop")) v = {};
+    // An expression of type `!` never completes (a call to a `-> !` fn, a read
+    // of a `!` variable): what follows it is dead, as after `return`. Terminate
+    // the block so every consumer sees it dead and emits nothing: `id(panic(..))`
+    // and `sink(panic(..))` with `fn sink(x: !)` were "lowered to no value", and
+    // `|x: !| -> i32 { x }` returned no operand (ADR 0067 R4). Only a call or a
+    // variable read: their `!` is the callee's signature or the binding's type.
+    // A compound expression's `!` is sema's join and can be wrong while the
+    // value is live (`c || (return false)` is typed `!`; terminating after it
+    // crashed never_type_bool_operand).
+    using EC = lir_schema::expr::Code;
+    if (er && (er.kind() == EC::Call || er.kind() == EC::MethodCall || er.kind() == EC::VarRef)
+        && !is_terminated(builder_.getBlock())) {
+        TypeRef ty = er.type(pool_impl());
+        if (ty && ty.kind() == LogosType::Kind::Never) {
+            builder_.create<mlir::LLVM::UnreachableOp>(loc_);
+            return nullptr;
+        }
+    }
     if (!v && er) {
         TypeRef ty = er.type(pool_impl());
         if (ty && logos_to_mlir(ty) && !is_terminated(builder_.getBlock()) && !cur_fn_has_residue_)
@@ -3706,6 +3724,7 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::ECallView v, TypeRef ret_logos_
         llvm::SmallVector<mlir::Value> args;
         for (size_t i = 0; i < arg_les.size(); ++i) {
             auto v = gen_expr(arg_les[i]);
+            if (is_terminated(builder_.getBlock())) return nullptr;  // the argument diverged (`!`, ADR 0067 R4)
             if (is_unit_arg_(arg_les[i])) continue;   // zero-width: effect only
             if (!v) return nullptr;
             args.push_back(v);
@@ -3757,6 +3776,7 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::ECallView v, TypeRef ret_logos_
         // A `()` argument is zero-width: its parameter takes no MLIR argument
         // (fn_sig), so it is evaluated for its effects and pushes nothing. The
         // callee's MLIR inputs are indexed by the arguments pushed so far.
+        if (is_terminated(builder_.getBlock())) return nullptr;  // the argument diverged (`!`, ADR 0067 R4)
         if (is_unit_arg_(arg_les[i])) continue;
         if (!v) return nullptr;
     arg_push:
@@ -3971,7 +3991,10 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::EMethodCallView v, TypeRef ret_
             if (pk2 == K::Ref || pk2 == K::MutRef || pk2 == K::Ptr || is_primitive_scalar_kind(pk2) ||
                 pk2 == K::Tuple || pk2 == K::Array || pk2 == K::UnsizedSlice ||
                 pk2 == K::Enum || LogosType::is_fn_value_kind(pk2) || pk2 == K::Closure || pk2 == K::Void ||
-                pk2 == K::UnsizedDyn)
+                pk2 == K::UnsizedDyn ||
+                // `&!` (`impl PartialEq for !`, reached from `Result<T, !>`'s derived
+                // `eq` / `Debug` in the dead `Err` arm; ADR 0067 R4b): a pointer, as `&i32`.
+                pk2 == K::Never)
                 primitive_recv = true;
         }
         // ADR 0043 D1: a trait object whose call names an impl of its form
@@ -4001,6 +4024,7 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::EMethodCallView v, TypeRef ret_
                     all_args.push_back(create_entry_alloca(builder_.getI8Type()));
                 for (auto& le : arg_les) {
                     auto av = gen_expr(le);
+                    if (is_terminated(builder_.getBlock())) return nullptr;  // the argument diverged (`!`, ADR 0067 R4)
                     if (is_unit_arg_(le)) continue;   // zero-width: effect only (see gen_call)
                     if (!av) return nullptr;
                     if (all_args.size() < want)
@@ -4042,6 +4066,7 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::EMethodCallView v, TypeRef ret_
                 all_args.push_back(self_arg);
                 for (auto& le : arg_les) {
                     auto av = gen_expr(le);
+                    if (is_terminated(builder_.getBlock())) return nullptr;  // the argument diverged (`!`, ADR 0067 R4)
                     if (is_unit_arg_(le)) continue;   // zero-width: effect only (see gen_call)
                     if (!av) return nullptr;
                     // Each argument in its parameter's ABI (a by-value aggregate is passed by pointer).
@@ -4128,6 +4153,7 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::EMethodCallView v, TypeRef ret_
         args.clear();                             // a by-value zero-width `self` has no input (see gen_call)
     for (size_t i = 0; i < arg_les.size(); ++i) {
         auto val = gen_expr(arg_les[i]);
+        if (is_terminated(builder_.getBlock())) return nullptr;  // the argument diverged (`!`, ADR 0067 R4)
         if (is_unit_arg_(arg_les[i])) continue;   // zero-width: effect only (see gen_call)
         if (!val) return nullptr;
         size_t pi = i + 1;                        // the Logos param (0 = self)
@@ -5302,7 +5328,12 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::EIfExprView v, TypeRef type) {
     // original `if (!result_type) return nullptr;` short-circuited on.
     mlir::Type result_type = logos_to_mlir(type);
     bool void_if = (type && TypeRef(type).kind() == LogosType::Kind::Void);
-    if (!result_type && !void_if) return nullptr;
+    // A `!`-typed if (every branch diverges: `if c { return 3 } else { return
+    // 4 }`) has no value either, and its branches are the whole point: lowered
+    // like a void if, its merge is dead and terminated below, as the match's
+    // (ADR 0067 R4; was "`let _n` initializer produced no value").
+    bool never_if = (type && TypeRef(type).kind() == LogosType::Kind::Never);
+    if (!result_type && !void_if && !never_if) return nullptr;
 
     // Allocate result slot in the current (entry-reachable) block.
     mlir::Value result_alloca;
@@ -5369,6 +5400,10 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::EIfExprView v, TypeRef type) {
     }
 
     builder_.setInsertionPointToStart(merge_block);
+    if (never_if && merge_block->hasNoPredecessors()) {
+        builder_.create<mlir::LLVM::UnreachableOp>(loc_);
+        return nullptr;
+    }
     if (!result_type) {
         // Void if: synthetic unit value so callers don't deref nullptr.
         return builder_.create<mlir::arith::ConstantIntOp>(loc_, 0, 32);

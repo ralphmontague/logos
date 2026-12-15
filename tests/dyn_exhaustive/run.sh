@@ -6,7 +6,7 @@
 #
 #   LOGOSC        compiler under test   (default: build/bin/logosc of this checkout)
 #   LOGOS_LIB_DIR its stdlib archives   (default: <logosc>/../lib/logos)
-#   RUSTC         the oracle            (default: /home/logos/.cargo/bin/rustc, 1.98.1)
+#   RUSTC         the oracle            (default: ~/.cargo/bin/rustc; must be 1.100.1, RUSTC_PIN in dyngen.py)
 #
 # A run against build/ while someone rebuilds it measures a moving target:
 # copy bin/logosc and lib/logos/*.a somewhere first and point LOGOSC there

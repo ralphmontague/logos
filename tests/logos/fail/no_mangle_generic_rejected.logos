@@ -1,0 +1,8 @@
+// rustc 1.100.1 --edition 2024: error "functions generic over types or consts
+// must be mangled" (no_mangle_generic_items, a warning on 1.98.1, a hard error
+// since 1.99). A generic fn has a symbol per instance, so a bare one cannot be
+// its name. Logos ignored the attribute. ADR 0067 R5.
+package no_mangle_generic_rejected;
+#[unsafe(no_mangle)]
+pub fn gfun<T>(x: T) -> T { x }
+fn main() -> i32 { let _ = gfun(1i32); return 0i32; }

@@ -1,0 +1,8 @@
+// A fn generic only over lifetimes has one instance, so `#[no_mangle]` stays
+// legal on it (rustc 1.100.1 --edition 2024 compiles the twin, exit 7). The
+// counter-shapes are fail/no_mangle_generic_rejected and
+// fail/export_name_generic_rejected. ADR 0067 R5.
+package no_mangle_lifetime_generic;
+#[unsafe(no_mangle)]
+pub fn lt_only_logos_r5<'a>(x: &'a i32) -> &'a i32 { x }
+fn main() -> i32 { let v: i32 = 7i32; return *lt_only_logos_r5(&v); }

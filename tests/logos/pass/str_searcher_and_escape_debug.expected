@@ -4,16 +4,16 @@ EscapeDebug(EscapeIterInner('\n')) EscapeDebug(EscapeIterInner('a')) EscapeDebug
 EscapeDefault(EscapeIterInner('a')) EscapeUnicode(EscapeIterInner('\u{e9}')) EscapeDefault(EscapeIterInner('\u{1}'))
 EscapeUnicode(EscapeIterInner('{e9}')) {e9} 4
 EscapeDebug(EscapeIterInner('n')) 1
-"a\u{301}\u{301}\\u{1}\\'\\\""
+"a\\u{301}\\u{301}\\u{1}\\'\\\""
 "\\u{301}x"
 "a\u{301}\u{1}'\u{200b}" '\u{301}'
 EscapeDefault { inner: FlatMap { inner: FlattenCompat { iter: Fuse { iter: Some(Map { iter: Chars(['a', 'b']) }) }, frontiter: None, backiter: None } } }
 EscapeUnicode { inner: FlatMap { inner: FlattenCompat { iter: Fuse { iter: Some(Map { iter: Chars(['a', 'b']) }) }, frontiter: None, backiter: None } } }
-EscapeDebug { inner: Chain { a: Some(Flatten { inner: FlattenCompat { iter: Fuse { iter: Some(IntoIter { inner: Item { opt: None } }) }, frontiter: Some(EscapeDebug(EscapeIterInner('a'))), backiter: None } }), b: Some(FlatMap { inner: FlattenCompat { iter: Fuse { iter: Some(Map { iter: Chars(['b']) }) }, frontiter: None, backiter: None } }) } }
-EscapeDebug { inner: Chain { a: Some(Flatten { inner: FlattenCompat { iter: Fuse { iter: Some(IntoIter { inner: Item { opt: None } }) }, frontiter: None, backiter: None } }), b: Some(FlatMap { inner: FlattenCompat { iter: Fuse { iter: Some(Map { iter: Chars([]) }) }, frontiter: None, backiter: None } }) } }
+EscapeDebug { inner: FlatMap { inner: FlattenCompat { iter: Fuse { iter: Some(Map { iter: Chars(['b']) }) }, frontiter: Some(EscapeDebug(EscapeIterInner('a'))), backiter: None } } }
+EscapeDebug { inner: FlatMap { inner: FlattenCompat { iter: Fuse { iter: Some(Map { iter: Chars([]) }) }, frontiter: None, backiter: None } } }
 EncodeUtf16 { .. }
 SplitAsciiWhitespace { inner: Map { iter: Filter { iter: Split { v: [97, 32, 98], finished: false } } } }
-Matches(MatchesInternal(StrSearcher { haystack: "a b", needle: "b", searcher: TwoWay(TwoWaySearcher { crit_pos: 0, crit_pos_back: 1, period: 1, byteset: 17179869184, position: 0, end: 3, memory: 0, memory_back: 1 }) }))
+Matches(MatchesInternal(StrSearcher { haystack: "a b", needle: "b", searcher: Byte(ByteNeedle { b: 98, position: 0, end: 3 }) }))
 MatchIndices(MatchIndicesInternal(CharPredicateSearcher { haystack: "a b", char_indices: CharIndices { front_offset: 0, iter: Chars(['a', ' ', 'b']) } }))
 Split(SplitInternal { start: 0, end: 3, matcher: CharArraySearcher(MultiCharEqSearcher { char_eq: ['a', 'b'], haystack: "a b", char_indices: CharIndices { front_offset: 0, iter: Chars(['a', ' ', 'b']) } }), allow_trailing_empty: true, finished: false })
 Split(SplitInternal { start: 0, end: 3, matcher: CharSliceSearcher(MultiCharEqSearcher { char_eq: ['a', 'b'], haystack: "a b", char_indices: CharIndices { front_offset: 0, iter: Chars(['a', ' ', 'b']) } }), allow_trailing_empty: true, finished: false })
