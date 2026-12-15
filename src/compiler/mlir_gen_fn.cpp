@@ -345,6 +345,10 @@ bool MLIRGenImpl::lower_call_args(const std::vector<lir_view::ExprRef>& arg_refs
         if (!ar) return false;
         int slot = i < sig.arg_of_param.size() ? sig.arg_of_param[i] : -1;
         auto v = gen_expr(ar);
+        // The argument diverged (a `!` value, a `-> !` call, `return`): the
+        // call is dead and is not emitted (ADR 0067 R4). A `!` argument has no
+        // slot, so the zero-width `continue` below would have emitted it.
+        if (is_terminated(builder_.getBlock())) return false;
         if (slot < 0) continue;                 // zero-width: effect only
         if (!v) return false;
         TypeRef pt = i < sig.params.size() ? sig.params[i] : TypeRef();

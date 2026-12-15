@@ -1,0 +1,54 @@
+// Rust 1.100 stabilized the never type and made `Infallible` an alias of it
+// (`pub type Infallible = !;`, core/convert/mod.rs), with std's impls on `!`:
+// Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Display, Error, Not,
+// AsRef<T>, AsMut<T>. `impl Trait for !` is legal for a local trait. Logos had
+// `pub enum Infallible {}` and refused `impl Tr for !` and `&!` as syntax
+// errors. ADR 0067 R4b. rustc 1.100.1 --edition 2024, the twin: the lines below,
+// exit 0; rustc 1.98.1 refuses the twin (E0658, the `!` type is experimental).
+package infallible_is_never;
+use logos.std.fmt;
+use logos.lang.convert;
+use logos.lang.result;
+use logos.lang.option;
+use logos.lang.marker;
+use logos.lang.cmp;
+use logos.lang.hash;
+use logos.lang.error.Error as StdError;
+use logos.lang.ops;
+
+trait Tag { fn tag() -> i32; }
+impl Tag for ! { fn tag() -> i32 { 7i32 } }
+
+fn same(x: Infallible) -> ! { x }
+fn back(x: !) -> Infallible { x }
+
+fn std_set<T: Copy + Clone + PartialEq + Eq + PartialOrd + Ord + Hash + Debug + Display + StdError + Not + AsRef<str> + AsMut<str>>() -> i32 { 1i32 }
+
+fn half(n: i32) -> Option<i32> { if n % 2i32 == 0i32 { Option::Some(n / 2i32) } else { Option::None } }
+fn quarter(n: i32) -> Option<i32> { let h = half(n)?; half(h) }
+
+fn unwrap_ok(r: Result<i32, Infallible>) -> i32 {
+    match r { Ok(n) => n, Err(e) => match e {} }
+}
+
+fn main() -> i32 {
+    let a: Result<i32, Infallible> = Ok(3i32);
+    let b: Result<i32, !> = a;
+    let c: Result<i32, Infallible> = b;
+    println!("{:?}", c);
+    println!("{}", unwrap_ok(c));
+    println!("{}", a == Ok(3i32));
+    println!("{:?}", quarter(12i32));
+    println!("{:?}", quarter(6i32));
+    println!("{}", std_set::<Infallible>() + std_set::<!>());
+    println!("{}", <Infallible as Tag>::tag());
+    // Iterators whose Item is `!` (every `?` residual is a `Result<!, E>` now):
+    // fold / is_sorted hold and pass `!` values in code that never runs.
+    let none: Option<!> = Option::None;
+    println!("{}", none.into_iter().count());
+    let err: Result<Infallible, i32> = Err(4i32);
+    println!("{}", err.into_iter().is_sorted());
+    if unwrap_ok(a) == 4i32 { same(panic("dead")); }
+    if unwrap_ok(a) == 5i32 { let _x: Infallible = back(panic("dead")); }
+    return 0i32;
+}

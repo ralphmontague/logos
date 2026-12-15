@@ -121,7 +121,7 @@ impl Hash for bool {
 impl Hash for Ordering {
     fn hash<H: Hasher>(&self, state: &mut H) { state.write_i64(ordering_rank(*self) as i64); }
 }
-impl Hash for Infallible {
+impl Hash for ! {
     fn hash<H: Hasher>(&self, _state: &mut H) { match *self {} }
 }
 // `()` feeds the hasher nothing, as Rust's `impl Hash for ()` does.

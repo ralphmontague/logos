@@ -1784,10 +1784,10 @@ impl Debug for FpCategory {
         }
     }
 }
-impl Debug for Infallible {
+impl Debug for ! {
     fn fmt(&self, _f: &mut Formatter) -> Result<(), Error> { match *self {} }
 }
-impl Display for Infallible {
+impl Display for ! {
     fn fmt(&self, _f: &mut Formatter) -> Result<(), Error> { match *self {} }
 }
 

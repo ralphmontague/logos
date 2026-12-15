@@ -117,13 +117,13 @@ pub struct PhantomData<T: ?Sized> {}
 impl<T: ?Sized> Copy for PhantomData<T> {}
 impl<T: ?Sized> Clone for PhantomData<T> { fn clone(&self) -> PhantomData<T> { return PhantomData::<T>{}; } }
 
-/// An empty (uninhabited) enum: the error type of a `Result` that can never be `Err`.
-/// Not the never type — Logos has a real `!` (type of a divergent `fn … -> !`); use `!`
-/// for divergence and `Infallible` only as a "this variant is impossible" stand-in.
-pub enum Infallible {}
-// Rust derives Clone, Copy for Infallible (no value exists to copy).
-impl Copy for Infallible {}
-impl Clone for Infallible { fn clone(&self) -> Infallible { return *self; } }
+/// The error type of a `Result` that can never be `Err`: the never type itself, as in
+/// Rust 1.100 (`pub type Infallible = !;`, core/convert/mod.rs). It was an empty enum
+/// while `!` was unstable in Rust; `Result<T, Infallible>` is `Result<T, !>` (ADR 0067 R4b).
+pub type Infallible = !;
+// Rust: `impl Copy for !`, `impl Clone for !` (no value exists to copy).
+impl Copy for ! {}
+impl Clone for ! { fn clone(&self) -> ! { return *self; } }
 
 // SelfDescribing — a custom-DST (`struct Foo { hdr…, tail: [T] }`) whose tail
 // length is recoverable from its own in-band header. Marking the struct

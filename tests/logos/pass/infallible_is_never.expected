@@ -1,0 +1,11 @@
+exit: 0
+stdout:
+Ok(3)
+3
+true
+Some(3)
+None
+2
+7
+0
+true

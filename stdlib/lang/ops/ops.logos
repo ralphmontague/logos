@@ -171,6 +171,8 @@ impl BitXor for bool {
     type Output = Self;
     fn bitxor(self: Self, rhs: Self) -> Self { return self ^ rhs; }
 }
+// Rust: `impl Not for !` (since 1.60, core/ops/bit.rs).
+impl Not for ! { type Output = !; fn not(self: !) -> ! { match self {} } }
 impl Not for bool {
     type Output = Self;
     fn not(self: Self) -> Self { return !self; }

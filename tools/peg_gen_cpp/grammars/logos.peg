@@ -1332,6 +1332,18 @@
                 // `dyn Trait` (legacy DYN_TYPE). These alts come BEFORE the
                 // simple_type fallback so bare-bracket/dyn shapes match here
                 // instead of being mis-parsed as IDENTs.
+                // The never type as the impl target: `impl Tr for !`, `impl<T> Tr<T> for !`
+                // (Rust 1.100 stabilized `!`; core's `impl Clone for !`, `impl Debug for !`, ..;
+                // ADR 0067 R4b). Disjoint from the negative impl `impl !Tr for T`: there the
+                // BANG precedes the trait, here it follows KW_FOR.
+                / KW_IMPL type_param_list IDENT trait_qual_seg* LT type_arg_list GT_TYPE KW_FOR never_type where_clause? LBRACE impl_item_or_doc* RBRACE
+               => { CODE: IMPL_BLOCK, IMPL_TYPE_PARAMS: $2, NAME: $3, QUAL_PARTS: $4, TYPE_PARAMS: $6, TYPE: $9, WHERE: $10, ITEMS: $... }
+                / KW_IMPL type_param_list IDENT trait_qual_seg* KW_FOR never_type where_clause? LBRACE impl_item_or_doc* RBRACE
+               => { CODE: IMPL_BLOCK, IMPL_TYPE_PARAMS: $2, NAME: $3, QUAL_PARTS: $4, TYPE: $6, WHERE: $7, ITEMS: $... }
+                / KW_IMPL IDENT trait_qual_seg* LT type_arg_list GT_TYPE KW_FOR never_type where_clause? LBRACE impl_item_or_doc* RBRACE
+               => { CODE: IMPL_BLOCK, NAME: $2, QUAL_PARTS: $3, TYPE_PARAMS: $5, TYPE: $8, WHERE: $9, ITEMS: $... }
+                / KW_IMPL IDENT trait_qual_seg* KW_FOR never_type where_clause? LBRACE impl_item_or_doc* RBRACE
+               => { CODE: IMPL_BLOCK, NAME: $2, QUAL_PARTS: $3, TYPE: $5, WHERE: $6, ITEMS: $... }
                 / KW_IMPL type_param_list IDENT trait_qual_seg* KW_FOR arr_type where_clause? LBRACE impl_item_or_doc* RBRACE
                => { CODE: IMPL_BLOCK, IMPL_TYPE_PARAMS: $2, NAME: $3, QUAL_PARTS: $4, TYPE: $6, WHERE: $7, ITEMS: $... }
                 / KW_IMPL type_param_list IDENT trait_qual_seg* KW_FOR dyn_type where_clause? LBRACE impl_item_or_doc* RBRACE
@@ -2456,7 +2468,8 @@
     // A bare `dyn Trait` pointee (`& &dyn Tr` = `&` over `&dyn Tr`, the inner
     // `&dyn` taken by ref_type then this) and a parenthesised one
     // (`&'a (dyn Tr + 'b)`, Rust's spelling of a region-bounded object).
-    ref_pointee <- ptr_type / ref_type / dyn_type / impl_type / arr_type / tuple_type / paren_type / unit_type / qualified_assoc_type / assoc_type_ref / fn_ptr_type / simple_type
+    // `&!` / `&mut !` (Rust 1.100: `impl PartialEq for ! { fn eq(&self, _: &!) .. }`, ADR 0067 R4b).
+    ref_pointee <- ptr_type / ref_type / dyn_type / impl_type / arr_type / tuple_type / paren_type / unit_type / never_type / qualified_assoc_type / assoc_type_ref / fn_ptr_type / simple_type
 
     // |T1, T2| -> R — closure type (used in function parameter type annotations)
     closure_type_args <- type_ref (COMMA type_ref)*
