@@ -49,7 +49,7 @@ both releases side by side (`rustup` toolchain `1.98.1`, `rust-src` for its libr
 | R5 | The rest of 1.99 / 1.100's language changes, each measured as a probe compiled by rustc 1.98.1, rustc 1.100.1 and logosc (probes are the PRs' own UI tests, reduced): see the R5 table | measured |
 | R5a | A `#[no_mangle]` / `#[export_name]` fn generic over types or consts: 1.98.1 warns (no_mangle_generic_items), 1.100.1 refuses; Logos ignored the attribute. Refused in `collect_fn`; a lifetime-only generic stays legal | landed in this series; `fail/no_mangle_generic_rejected`, `fail/export_name_generic_rejected`, `pass/no_mangle_lifetime_generic` |
 | R5b | `if let PAT = x` in a closure captures only what `PAT` binds (`if let Thing(_a, _) = x` captures `x.0`: closure size 1 `String` on 1.100.1, 2 on 1.98.1). Logos captures the whole place, as 1.98.1 did, and does so for `match` too, where rustc 1.98.1 was already precise (1 `String`); `let Thing(_a, _) = x;` in a closure does not compile in Logos ("undefined 'x'" in mlir_gen). One defect, pattern-precise capture of a destructuring pattern; older than this series except for the `if let` case | open: an issue, with the three probes |
-| R6 | The "rustc 1.98.1" comments: re-stamp where the twin was re-run on 1.100.1 with the same result | open |
+| R6 | The "rustc 1.98.1" comments are not re-stamped: most are dated measurement records ("MEASURED 2026-09-06 vs rustc 1.98.1 …"), true as written, and a new release would make them false. The re-measurement is recorded next to them instead: `scripts/rust_twin_drift.py` builds and runs every pass fixture's Rust twin under both releases, and `docs/rust-twins-1.100.1.tsv` is its output (6024 fixtures, 2853 twins; 2848 same on 1.100.1, 5 differ, the R2 fixtures whose `.expected` follows 1.100.1; of the keyed `.expected`, 2531 state 1.100.1's run and 28 do not, every one a trap or panic fixture: Logos aborts, exit 132 / 134, rustc panics, exit 101, DIVERGENCES A7) | landed in this series |
 
 ### R5 table (rustc 1.98.1 / rustc 1.100.1 / logosc)
 
@@ -78,5 +78,5 @@ The imported corpus, by the same measure: of the 1029 rustc UI tests imported un
 
 - OQ1. Answered by measurement: the fallback half of R4 is a no-op for an edition-2024 reference (R4c); R4 is split
   into R4a and R4b.
-- OQ2. R6: re-stamp mechanically for the 2847 pass twins whose output did not move (re-measured above), and leave
-  the comments whose claim was never a twin (probes, hand measurements) on 1.98.1 until someone re-runs them?
+- OQ2. Answered: no mechanical re-stamp (R6). A comment citing 1.98.1 stays as written; `docs/rust-twins-1.100.1.tsv`
+  says which twins were re-run on 1.100.1 with the same result.
