@@ -27,7 +27,26 @@ LOGOSC = os.path.abspath(os.environ.get("LOGOSC") or os.path.join(REPO, "build",
 LIBDIR = os.path.abspath(os.environ.get("LOGOS_LIB_DIR") or os.path.join(os.path.dirname(os.path.dirname(LOGOSC)), "lib", "logos"))
 if "LOGOS_LIB_DIR" in os.environ:  # logosc reads it too, from the program's directory
     os.environ["LOGOS_LIB_DIR"] = LIBDIR
-RUSTC = os.environ.get("RUSTC") or "/home/logos/.cargo/bin/rustc"
+RUSTC = os.environ.get("RUSTC") or os.path.expanduser("~/.cargo/bin/rustc")
+# ── THE ORACLE IS ONE RUSTC RELEASE ─────────────────────────────────────────
+# Every failures.ledger is a measurement against this release. A different rustc
+# answers differently (1.100.1 compiles ATPIT programs 1.98.1 refused), and a
+# gate run under it would report that drift as Logos's. So a generator refuses
+# to measure with any other release instead of producing a ledger diff that
+# blames the compiler. Moving the pin is a re-measurement of every ledger.
+RUSTC_PIN = "1.100.1"
+
+
+def oracle_version():
+    """`rustc --version` of the oracle; exits 2 unless it is the pinned release."""
+    try:
+        out = subprocess.run([RUSTC, "--version"], capture_output=True, text=True).stdout.strip()
+    except OSError as e:
+        sys.exit(f"FAIL: the rustc oracle {RUSTC} cannot run ({e}); set RUSTC to rustc {RUSTC_PIN}")
+    if not out.startswith(f"rustc {RUSTC_PIN} "):
+        sys.exit(f"FAIL: the rustc oracle {RUSTC} is `{out}`, not rustc {RUSTC_PIN}: the ledgers are "
+                 f"measured against {RUSTC_PIN}; set RUSTC to that release")
+    return out
 
 # ── AXES ────────────────────────────────────────────────────────────────────
 AXES = {
@@ -781,10 +800,11 @@ def cached_rust(fn):
     tag = hashlib.sha256(inspect.getsource(fn).encode()).hexdigest()
 
     def run(d, src):
+        if not _rustc_id:  # the first question to the oracle checks which rustc it is
+            oracle_version()
+            _rustc_id.append(subprocess.run([RUSTC, "-vV"], capture_output=True, text=True).stdout)
         if RUST_CACHE == "off":
             return fn(d, src)
-        if not _rustc_id:
-            _rustc_id.append(subprocess.run([RUSTC, "-vV"], capture_output=True, text=True).stdout)
         key = hashlib.sha256(json.dumps([_rustc_id[0], tag, os.environ.get("RUSTC_BOOTSTRAP", ""), src],
                                         sort_keys=True).encode()).hexdigest()
         path = os.path.join(RUST_CACHE, key[:2], key + ".json")
@@ -1183,7 +1203,7 @@ def main():
     canary_dir = a.workdir or tempfile.mkdtemp(prefix="dynx_")
     if not canary(canary_dir):
         return 4
-    rver = subprocess.run([RUSTC, "--version"], capture_output=True, text=True).stdout.strip()
+    rver = oracle_version()
     workdir = a.workdir or tempfile.mkdtemp(prefix="dynx_")
     os.makedirs(workdir, exist_ok=True)
     print(f"# {ver}\n# {rver}\n# tier {a.tier}: {len(tasks)} programs, workdir {workdir}", flush=True)

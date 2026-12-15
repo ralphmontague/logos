@@ -20,10 +20,16 @@
 # ADR 0058 R2 (D3 positions): ok_fielddef closed. R2 1 -> 0; rows R3 595 = 595.
 #   full unchanged (AGREE 918, BOTH_REFUSE 578, MASKED 221, REFUSES 371); refuse 23: AGREE 11, BOTH_REFUSE 9, MASKED 1,
 #   REFUSES 2. The 116 annot / fieldpos rows left are atpit cells (R3).
+# Oracle moved to rustc 1.100.1 (20ddd0171), RUSTC_PIN in dyngen.py. 16 rows MASKED -> REFUSES:
+#   atpit_{copy,debug}_*_{bmeth,thru}_none, an ATPIT whose only defining body is `panic!()`. rustc 1.98.1 refused
+#   them; 1.100.1 compiles them (presumably the never type, stabilized in 1.100 with `!` fallback on every edition;
+#   not bisected). Logos still refuses at the associated type (R3).
+#   full (logosc 0.197.0-preview, rustc 1.100.1): rustc compiles 1305, refuses 783;
+#   AGREE 918, BOTH_REFUSE 578, MASKED 205, REFUSES 387.
 atpit_copy_clo_annot_letdef REFUSES R3
 atpit_copy_clo_annot_one REFUSES R3
 atpit_copy_clo_bmeth_letdef REFUSES R3
-atpit_copy_clo_bmeth_none MASKED R3
+atpit_copy_clo_bmeth_none REFUSES R3
 atpit_copy_clo_bmeth_one REFUSES R3
 atpit_copy_clo_bmeth_twodiff MASKED R3
 atpit_copy_clo_copy_letdef REFUSES R3
@@ -37,14 +43,14 @@ atpit_copy_clo_gen_one MASKED R3
 atpit_copy_clo_send_letdef REFUSES R3
 atpit_copy_clo_send_one REFUSES R3
 atpit_copy_clo_thru_letdef REFUSES R3
-atpit_copy_clo_thru_none MASKED R3
+atpit_copy_clo_thru_none REFUSES R3
 atpit_copy_clo_thru_one REFUSES R3
 atpit_copy_clo_thru_twodiff MASKED R3
 atpit_copy_i32_annot_letdef REFUSES R3
 atpit_copy_i32_annot_one REFUSES R3
 atpit_copy_i32_annot_two REFUSES R3
 atpit_copy_i32_bmeth_letdef REFUSES R3
-atpit_copy_i32_bmeth_none MASKED R3
+atpit_copy_i32_bmeth_none REFUSES R3
 atpit_copy_i32_bmeth_one REFUSES R3
 atpit_copy_i32_bmeth_two REFUSES R3
 atpit_copy_i32_bmeth_twodiff MASKED R3
@@ -67,7 +73,7 @@ atpit_copy_i32_send_letdef REFUSES R3
 atpit_copy_i32_send_one REFUSES R3
 atpit_copy_i32_send_two REFUSES R3
 atpit_copy_i32_thru_letdef REFUSES R3
-atpit_copy_i32_thru_none MASKED R3
+atpit_copy_i32_thru_none REFUSES R3
 atpit_copy_i32_thru_one REFUSES R3
 atpit_copy_i32_thru_two REFUSES R3
 atpit_copy_i32_thru_twodiff MASKED R3
@@ -75,7 +81,7 @@ atpit_copy_opq_annot_letdef REFUSES R3
 atpit_copy_opq_annot_one REFUSES R3
 atpit_copy_opq_annot_two REFUSES R3
 atpit_copy_opq_bmeth_letdef REFUSES R3
-atpit_copy_opq_bmeth_none MASKED R3
+atpit_copy_opq_bmeth_none REFUSES R3
 atpit_copy_opq_bmeth_one REFUSES R3
 atpit_copy_opq_bmeth_two REFUSES R3
 atpit_copy_opq_bmeth_twodiff MASKED R3
@@ -95,7 +101,7 @@ atpit_copy_opq_send_letdef REFUSES R3
 atpit_copy_opq_send_one REFUSES R3
 atpit_copy_opq_send_two REFUSES R3
 atpit_copy_opq_thru_letdef REFUSES R3
-atpit_copy_opq_thru_none MASKED R3
+atpit_copy_opq_thru_none REFUSES R3
 atpit_copy_opq_thru_one REFUSES R3
 atpit_copy_opq_thru_two REFUSES R3
 atpit_copy_opq_thru_twodiff MASKED R3
@@ -103,7 +109,7 @@ atpit_copy_r_annot_letdef REFUSES R3
 atpit_copy_r_annot_one REFUSES R3
 atpit_copy_r_annot_two REFUSES R3
 atpit_copy_r_bmeth_letdef REFUSES R3
-atpit_copy_r_bmeth_none MASKED R3
+atpit_copy_r_bmeth_none REFUSES R3
 atpit_copy_r_bmeth_one REFUSES R3
 atpit_copy_r_bmeth_two REFUSES R3
 atpit_copy_r_bmeth_twodiff MASKED R3
@@ -132,7 +138,7 @@ atpit_copy_r_send_letdef REFUSES R3
 atpit_copy_r_send_one REFUSES R3
 atpit_copy_r_send_two REFUSES R3
 atpit_copy_r_thru_letdef REFUSES R3
-atpit_copy_r_thru_none MASKED R3
+atpit_copy_r_thru_none REFUSES R3
 atpit_copy_r_thru_one REFUSES R3
 atpit_copy_r_thru_two REFUSES R3
 atpit_copy_r_thru_twodiff MASKED R3
@@ -140,7 +146,7 @@ atpit_debug_i32_annot_letdef REFUSES R3
 atpit_debug_i32_annot_one REFUSES R3
 atpit_debug_i32_annot_two REFUSES R3
 atpit_debug_i32_bmeth_letdef REFUSES R3
-atpit_debug_i32_bmeth_none MASKED R3
+atpit_debug_i32_bmeth_none REFUSES R3
 atpit_debug_i32_bmeth_one REFUSES R3
 atpit_debug_i32_bmeth_two REFUSES R3
 atpit_debug_i32_bmeth_twodiff MASKED R3
@@ -163,7 +169,7 @@ atpit_debug_i32_send_letdef REFUSES R3
 atpit_debug_i32_send_one REFUSES R3
 atpit_debug_i32_send_two REFUSES R3
 atpit_debug_i32_thru_letdef REFUSES R3
-atpit_debug_i32_thru_none MASKED R3
+atpit_debug_i32_thru_none REFUSES R3
 atpit_debug_i32_thru_one REFUSES R3
 atpit_debug_i32_thru_two REFUSES R3
 atpit_debug_i32_thru_twodiff MASKED R3
@@ -171,7 +177,7 @@ atpit_debug_opq_annot_letdef REFUSES R3
 atpit_debug_opq_annot_one REFUSES R3
 atpit_debug_opq_annot_two REFUSES R3
 atpit_debug_opq_bmeth_letdef REFUSES R3
-atpit_debug_opq_bmeth_none MASKED R3
+atpit_debug_opq_bmeth_none REFUSES R3
 atpit_debug_opq_bmeth_one REFUSES R3
 atpit_debug_opq_bmeth_two REFUSES R3
 atpit_debug_opq_bmeth_twodiff MASKED R3
@@ -191,7 +197,7 @@ atpit_debug_opq_send_letdef REFUSES R3
 atpit_debug_opq_send_one REFUSES R3
 atpit_debug_opq_send_two REFUSES R3
 atpit_debug_opq_thru_letdef REFUSES R3
-atpit_debug_opq_thru_none MASKED R3
+atpit_debug_opq_thru_none REFUSES R3
 atpit_debug_opq_thru_one REFUSES R3
 atpit_debug_opq_thru_two REFUSES R3
 atpit_debug_opq_thru_twodiff MASKED R3
@@ -199,7 +205,7 @@ atpit_debug_r_annot_letdef REFUSES R3
 atpit_debug_r_annot_one REFUSES R3
 atpit_debug_r_annot_two REFUSES R3
 atpit_debug_r_bmeth_letdef REFUSES R3
-atpit_debug_r_bmeth_none MASKED R3
+atpit_debug_r_bmeth_none REFUSES R3
 atpit_debug_r_bmeth_one REFUSES R3
 atpit_debug_r_bmeth_two REFUSES R3
 atpit_debug_r_bmeth_twodiff MASKED R3
@@ -228,7 +234,7 @@ atpit_debug_r_send_letdef REFUSES R3
 atpit_debug_r_send_one REFUSES R3
 atpit_debug_r_send_two REFUSES R3
 atpit_debug_r_thru_letdef REFUSES R3
-atpit_debug_r_thru_none MASKED R3
+atpit_debug_r_thru_none REFUSES R3
 atpit_debug_r_thru_one REFUSES R3
 atpit_debug_r_thru_two REFUSES R3
 atpit_debug_r_thru_twodiff MASKED R3
@@ -236,7 +242,7 @@ atpit_debug_viter_annot_letdef REFUSES R3
 atpit_debug_viter_annot_one REFUSES R3
 atpit_debug_viter_annot_two REFUSES R3
 atpit_debug_viter_bmeth_letdef REFUSES R3
-atpit_debug_viter_bmeth_none MASKED R3
+atpit_debug_viter_bmeth_none REFUSES R3
 atpit_debug_viter_bmeth_one REFUSES R3
 atpit_debug_viter_bmeth_two REFUSES R3
 atpit_debug_viter_bmeth_twodiff MASKED R3
@@ -256,7 +262,7 @@ atpit_debug_viter_send_letdef REFUSES R3
 atpit_debug_viter_send_one REFUSES R3
 atpit_debug_viter_send_two REFUSES R3
 atpit_debug_viter_thru_letdef REFUSES R3
-atpit_debug_viter_thru_none MASKED R3
+atpit_debug_viter_thru_none REFUSES R3
 atpit_debug_viter_thru_one REFUSES R3
 atpit_debug_viter_thru_two REFUSES R3
 atpit_debug_viter_thru_twodiff MASKED R3
