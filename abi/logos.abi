@@ -7083,7 +7083,6 @@ sym	logos_lang..logos.lang.mem$forget__g__T__Vec$M4edea24aa4768b45$G1$u8
 sym	logos_lang..logos.lang.mem$move_bytes__f__pmut_u8__pcst_u8__usize
 sym	logos_lang..logos.lang.mem$replace__g__refmut_T__T__Box$Mb9204406b5d67dbc$G2$udyn_BlockDevice$Global$Mc9d420a05dd76106
 sym	logos_lang..logos.lang.mem$replace__g__refmut_T__T__HashMap$Mecdf5396b4028aed$G2$u64$Exported$M6535d210e5919967
-sym	logos_lang..logos.lang.mem$replace__g__refmut_T__T__Option$M31ed4a4d45af85e4$G1$EscapeDebug$M38f12210d794182d
 sym	logos_lang..logos.lang.mem$replace__g__refmut_T__T__Vec$M4edea24aa4768b45$G1$u64
 sym	logos_lang..logos.lang.mem$replace_raw__g__pmut_T__T__Option$M31ed4a4d45af85e4$G1$DirEntry$M4b9a63a8d8750da1
 sym	logos_lang..logos.lang.mem$replace_raw__g__pmut_T__T__Option$M31ed4a4d45af85e4$G1$String$M5ca39a0a178b867d
@@ -7096,7 +7095,6 @@ sym	logos_lang..logos.lang.mem$replace_raw__g__pmut_T__T__Option$M31ed4a4d45af85
 sym	logos_lang..logos.lang.mem$replace_raw__g__pmut_T__T__Option$M31ed4a4d45af85e4$G1$u16
 sym	logos_lang..logos.lang.mem$replace_raw__g__pmut_T__T__Option$M31ed4a4d45af85e4$G1$u8
 sym	logos_lang..logos.lang.mem$replace_ref__g__refmut_T__T__Box$Mb9204406b5d67dbc$G2$udyn_BlockDevice$Global$Mc9d420a05dd76106
-sym	logos_lang..logos.lang.mem$replace_ref__g__refmut_T__T__Option$M31ed4a4d45af85e4$G1$EscapeDebug$M38f12210d794182d
 sym	logos_lang..logos.lang.mem$replace_ref__g__refmut_T__T__Vec$M4edea24aa4768b45$G1$u64
 sym	logos_lang..logos.lang.mem$size_of_val__g__ref_T__ArcInner$M682c15861bb226ff$G1$MemoryStore$M56fcb7879b553d46
 sym	logos_lang..logos.lang.mem$size_of_val__g__ref_T__DevSpace$M56fcb7879b553d46
@@ -7955,7 +7953,6 @@ sym	logos_lang..logos.lang.option$$Option__is_none__g__ref_Option$M31ed4a4d45af8
 sym	logos_lang..logos.lang.option$$Option__is_none__g__ref_Option$M31ed4a4d45af85e4$G1$T__ref_Level$M72f27ee98ae575e8
 sym	logos_lang..logos.lang.option$$Option__is_none__g__ref_Option$M31ed4a4d45af85e4$G1$T__usize
 sym	logos_lang..logos.lang.option$$Option__is_some__g__ref_Option$M31ed4a4d45af85e4$G1$T__DirEntry$M4b9a63a8d8750da1
-sym	logos_lang..logos.lang.option$$Option__is_some__g__ref_Option$M31ed4a4d45af85e4$G1$T__EscapeDebug$M38f12210d794182d
 sym	logos_lang..logos.lang.option$$Option__is_some__g__ref_Option$M31ed4a4d45af85e4$G1$T__String$M5ca39a0a178b867d
 sym	logos_lang..logos.lang.option$$Option__is_some__g__ref_Option$M31ed4a4d45af85e4$G1$T__Utf8Chunk$M52ee1cb1744c7040
 sym	logos_lang..logos.lang.option$$Option__is_some__g__ref_Option$M31ed4a4d45af85e4$G1$T__WAny$Mbca990539d695b8c
@@ -7969,7 +7966,6 @@ sym	logos_lang..logos.lang.option$$Option__is_some__g__ref_Option$M31ed4a4d45af8
 sym	logos_lang..logos.lang.option$$Option__is_some__g__ref_Option$M31ed4a4d45af85e4$G1$T__u16
 sym	logos_lang..logos.lang.option$$Option__is_some__g__ref_Option$M31ed4a4d45af85e4$G1$T__u8
 sym	logos_lang..logos.lang.option$$Option__is_some__g__ref_Option$M31ed4a4d45af85e4$G1$T__usize
-sym	logos_lang..logos.lang.option$$Option__take__g__refmut_Option$M31ed4a4d45af85e4$G1$T__EscapeDebug$M38f12210d794182d
 sym	logos_lang..logos.lang.option$$Option__unwrap__g__Option$M31ed4a4d45af85e4$G1$T__Exported$M6535d210e5919967
 sym	logos_lang..logos.lang.option$$Option__unwrap__g__Option$M31ed4a4d45af85e4$G1$T__String$M5ca39a0a178b867d
 sym	logos_lang..logos.lang.option$$Option__unwrap__g__Option$M31ed4a4d45af85e4$G1$T__WSeq$Ma633687c9ba1a658$G1$i64
@@ -8474,6 +8470,9 @@ sym	logos_lang..logos.lang.str$$$slice$str__is_prefix_of__f__slice_str__slice_st
 sym	logos_lang..logos.lang.str$$$slice$str__is_suffix_of__f__slice_str__slice_str
 sym	logos_lang..logos.lang.str$$$slice$str__strip_prefix_of__f__slice_str__slice_str
 sym	logos_lang..logos.lang.str$$$slice$str__strip_suffix_of__f__slice_str__slice_str
+sym	logos_lang..logos.lang.str$$ByteNeedle$M52ee1cb1744c7040__clone__f__ref_ByteNeedle$M52ee1cb1744c7040
+sym	logos_lang..logos.lang.str$$ByteNeedle$M52ee1cb1744c7040__clone_from__f__refmut_ByteNeedle$M52ee1cb1744c7040__ref_ByteNeedle$M52ee1cb1744c7040
+sym	logos_lang..logos.lang.str$$ByteNeedle$M52ee1cb1744c7040__debug_parts__f__ref_ByteNeedle$M52ee1cb1744c7040
 sym	logos_lang..logos.lang.str$$ByteSplitter$M52ee1cb1744c7040__by_ref__f__refmut_ByteSplitter$M52ee1cb1744c7040
 sym	logos_lang..logos.lang.str$$ByteSplitter$M52ee1cb1744c7040__clone__f__ref_ByteSplitter$M52ee1cb1744c7040
 sym	logos_lang..logos.lang.str$$ByteSplitter$M52ee1cb1744c7040__clone_from__f__refmut_ByteSplitter$M52ee1cb1744c7040__ref_ByteSplitter$M52ee1cb1744c7040
@@ -13848,6 +13847,7 @@ sym	logos_mem_core..logos.mem.fmt$$$tuple$variadic__fmt__g__ref_tup$1$A__refmut_
 sym	logos_mem_core..logos.mem.fmt$$$tuple$variadic__fmt__g__ref_tup$1$A__refmut_Formatter$M906c9710fe03ed97__u64__slice_str__u64
 sym	logos_mem_core..logos.mem.fmt$$$tuple$variadic__fmt__g__ref_tup$1$A__refmut_Formatter$M906c9710fe03ed97__u64__u64
 sym	logos_mem_core..logos.mem.fmt$$$tuple$variadic__fmt__g__ref_tup$1$A__refmut_Formatter$M906c9710fe03ed97__u64__u64__i64
+sym	logos_mem_core..logos.mem.fmt$$ByteNeedle$M52ee1cb1744c7040__fmt__f__ref_ByteNeedle$M52ee1cb1744c7040__refmut_Formatter$M906c9710fe03ed97
 sym	logos_mem_core..logos.mem.fmt$$Bytes$M52ee1cb1744c7040__fmt__f__ref_Bytes$M52ee1cb1744c7040__refmut_Formatter$M906c9710fe03ed97
 sym	logos_mem_core..logos.mem.fmt$$CStr$Mc65350b1b673329c__fmt__f__ref_CStr$Mc65350b1b673329c__refmut_Formatter$M906c9710fe03ed97
 sym	logos_mem_core..logos.mem.fmt$$CharIndices$M52ee1cb1744c7040__fmt__f__ref_CharIndices$M52ee1cb1744c7040__refmut_Formatter$M906c9710fe03ed97
@@ -13955,6 +13955,7 @@ sym	logos_mem_core..logos.mem.fmt$$DebugStruct$M906c9710fe03ed97__field__g__refm
 sym	logos_mem_core..logos.mem.fmt$$DebugStruct$M906c9710fe03ed97__field__g__refmut_DebugStruct$M906c9710fe03ed97__slice_str__ref_T__usize
 sym	logos_mem_core..logos.mem.fmt$$DebugStruct$M906c9710fe03ed97__finish__f__refmut_DebugStruct$M906c9710fe03ed97
 sym	logos_mem_core..logos.mem.fmt$$DebugStruct$M906c9710fe03ed97__finish_non_exhaustive__f__refmut_DebugStruct$M906c9710fe03ed97
+sym	logos_mem_core..logos.mem.fmt$$DebugTuple$M906c9710fe03ed97__field__g__refmut_DebugTuple$M906c9710fe03ed97__ref_T__ByteNeedle$M52ee1cb1744c7040
 sym	logos_mem_core..logos.mem.fmt$$DebugTuple$M906c9710fe03ed97__field__g__refmut_DebugTuple$M906c9710fe03ed97__ref_T__EmptyNeedle$M52ee1cb1744c7040
 sym	logos_mem_core..logos.mem.fmt$$DebugTuple$M906c9710fe03ed97__field__g__refmut_DebugTuple$M906c9710fe03ed97__ref_T__EscapeDebug$M38f12210d794182d
 sym	logos_mem_core..logos.mem.fmt$$DebugTuple$M906c9710fe03ed97__field__g__refmut_DebugTuple$M906c9710fe03ed97__ref_T__EscapeDefault$M38f12210d794182d
@@ -15333,7 +15334,7 @@ type	logos.lang.cell.RefCell	fields=[state:i32,value:T]
 type	logos.lang.cell.RefMut	fields=[value:*mut T,state:*mut i32,_inv:PhantomData<*mut UnsafeCell<T>>]
 type	logos.lang.cell.UnsafeCell	fields=[value:T]
 type	logos.lang.char.EscapeDebug	fields=[0:EscapeIterInner]
-type	logos.lang.char.EscapeDebugExtArgs	fields=[escape_grapheme_extended:bool,escape_single_quote:bool,escape_double_quote:bool]
+type	logos.lang.char.EscapeDebugExtArgs	fields=[escape_single_quote:bool,escape_double_quote:bool]
 type	logos.lang.char.EscapeDefault	fields=[0:EscapeIterInner]
 type	logos.lang.char.EscapeIterInner	fields=[data:[u8; 10],start:u8,end:u8,literal:u32]
 type	logos.lang.char.EscapeUnicode	fields=[0:EscapeIterInner]
@@ -15444,6 +15445,7 @@ type	logos.lang.slice.Chunks	fields=[data:*const T,len:usize,pos:usize,step:usiz
 type	logos.lang.slice.SliceIterMut	fields=[data:*mut T,idx:usize,back_idx:usize,_inv:PhantomData<&mut T>]
 type	logos.lang.slice.SplitPair	fields=[left_ptr:*const T,left_len:usize,right_ptr:*const T,right_len:usize]
 type	logos.lang.slice.Windows	fields=[data:*const T,len:usize,pos:usize,size:usize,_t:PhantomData<&T>]
+type	logos.lang.str.ByteNeedle	fields=[b:u8,position:usize,end:usize]
 type	logos.lang.str.ByteSplitter	fields=[rest:&str,sep:u8,done:bool]
 type	logos.lang.str.Bytes	fields=[ptr:*const u8,pos:usize,len:usize,_s:PhantomData<&str>]
 type	logos.lang.str.CharArrayRefSearcher	fields=[0:MultiCharEqSearcher<&[char; N]>]
@@ -15455,7 +15457,7 @@ type	logos.lang.str.CharSliceSearcher	fields=[0:MultiCharEqSearcher<&[char]>]
 type	logos.lang.str.Chars	fields=[ptr:*const u8,pos:usize,len:usize,_s:PhantomData<&str>]
 type	logos.lang.str.EmptyNeedle	fields=[position:usize,end:usize,is_match_fw:bool,is_match_bw:bool,is_finished:bool]
 type	logos.lang.str.EncodeUtf16	fields=[chars:Chars,extra:u16]
-type	logos.lang.str.EscapeDebug	fields=[first_live:bool,first:Option,first_front:Option,chars:Chars,front:Option]
+type	logos.lang.str.EscapeDebug	fields=[chars:Chars,front:Option]
 type	logos.lang.str.EscapeDefault	fields=[chars:Chars,front:Option]
 type	logos.lang.str.EscapeUnicode	fields=[chars:Chars,front:Option]
 type	logos.lang.str.Lines	fields=[0:SplitInclusive<char>]
@@ -15482,7 +15484,7 @@ type	logos.lang.str.SplitTerminator	fields=[0:SplitInternal<P>]
 type	logos.lang.str.SplitWhitespace	fields=[inner:Split<fn(char) -> bool>]
 type	logos.lang.str.Splitter	fields=[rest:&str,sep:&str,done:bool]
 type	logos.lang.str.StrSearcher	fields=[haystack:&str,needle:&str,searcher:StrSearcherImpl]
-type	logos.lang.str.StrSearcherImpl	variants=[Empty(EmptyNeedle),TwoWay(TwoWaySearcher)]
+type	logos.lang.str.StrSearcherImpl	variants=[Empty(EmptyNeedle),TwoWay(TwoWaySearcher),Byte(ByteNeedle)]
 type	logos.lang.str.TwoWaySearcher	fields=[crit_pos:usize,crit_pos_back:usize,period:usize,byteset:u64,position:usize,end:usize,memory:usize,memory_back:usize]
 type	logos.lang.str.Utf8Chunk	fields=[valid:&str,invalid_bytes:usize]
 type	logos.lang.str.Utf8Chunks	fields=[ptr:*const u8,pos:usize,len:usize,_t:PhantomData<&u8>]

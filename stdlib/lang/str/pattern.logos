@@ -530,7 +530,8 @@ impl<F: FnMut(char) -> bool> Pattern for F {
 
 // ── &str ─────────────────────────────────────────────────────────────────
 
-/// The searcher of a `&str` pattern: Two-Way (Crochemore–Perrin), or the empty needle's walk.
+/// The searcher of a `&str` pattern: Two-Way (Crochemore–Perrin), a one-byte needle's scan, or the empty
+/// needle's walk.
 pub struct StrSearcher<'a, 'b> {
     haystack: &'a str,
     needle: &'b str,
@@ -541,8 +542,17 @@ pub struct StrSearcher<'a, 'b> {
 pub enum StrSearcherImpl {
     /// The empty needle: a match between every two chars and at both ends.
     Empty(EmptyNeedle),
-    /// A non-empty needle.
+    /// A needle of two bytes or more.
     TwoWay(TwoWaySearcher),
+    /// A one-byte needle (Rust 1.100's `memchr` searcher).
+    Byte(ByteNeedle),
+}
+
+/// A one-byte needle's state: `haystack[..position]` and `haystack[end..]` have been reported.
+pub struct ByteNeedle {
+    b: u8,
+    position: usize,
+    end: usize,
 }
 
 /// The empty needle's state: it matches at `position` / `end`, then rejects the char after / before.
@@ -589,11 +599,19 @@ impl Clone for TwoWaySearcher {
                                 memory: self.memory, memory_back: self.memory_back };
     }
 }
+impl Clone for ByteNeedle {
+    fn clone(&self) -> ByteNeedle { return ByteNeedle { b: self.b, position: self.position, end: self.end }; }
+}
+impl ByteNeedle {
+    /// The fields, read-only, for `Debug` (logos.mem.fmt, another module, formats this type).
+    pub fn debug_parts(&self) -> (u8, usize, usize) { return (self.b, self.position, self.end); }
+}
 impl Clone for StrSearcherImpl {
     fn clone(&self) -> StrSearcherImpl {
         match self {
             StrSearcherImpl::Empty(e) => { return StrSearcherImpl::Empty(e.clone()); }
             StrSearcherImpl::TwoWay(t) => { return StrSearcherImpl::TwoWay(t.clone()); }
+            StrSearcherImpl::Byte(b) => { return StrSearcherImpl::Byte(b.clone()); }
         }
     }
 }
@@ -612,6 +630,11 @@ impl<'a, 'b> StrSearcher<'a, 'b> {
             return StrSearcher { haystack: haystack, needle: needle,
                                  searcher: StrSearcherImpl::Empty(EmptyNeedle { position: 0, end: haystack.len(),
                                      is_match_fw: true, is_match_bw: true, is_finished: false }) };
+        }
+        if needle.len() == 1 {
+            return StrSearcher { haystack: haystack, needle: needle,
+                                 searcher: StrSearcherImpl::Byte(ByteNeedle { b: needle.as_bytes()[0], position: 0,
+                                                                              end: haystack.len() }) };
         }
         return StrSearcher { haystack: haystack, needle: needle,
                              searcher: StrSearcherImpl::TwoWay(TwoWaySearcher::new(needle, haystack.len())) };
@@ -641,6 +664,20 @@ unsafe impl<'a, 'b> Searcher<'a> for StrSearcher<'a, 'b> {
                 }
                 return SearchStep::Reject(pos, searcher.position);
             }
+            StrSearcherImpl::Byte(searcher) => {
+                // One char per step: the byte matches, or the char starting at `position` is rejected whole.
+                let bytes: &[u8] = h.as_bytes();
+                let pos: usize = searcher.position;
+                if pos >= bytes.len() { return SearchStep::Done; }
+                if bytes[pos] == searcher.b {
+                    searcher.position = pos + 1;
+                    return SearchStep::Match(pos, pos + 1);
+                }
+                let mut end: usize = pos + 1;
+                while !h.is_char_boundary(end) { end = end + 1; }
+                searcher.position = end;
+                return SearchStep::Reject(pos, end);
+            }
             StrSearcherImpl::TwoWay(searcher) => {
                 // Two-Way's matches split at char boundaries (both strings are UTF-8); its rejects may not,
                 // so a reject is walked on to the next boundary.
@@ -661,7 +698,7 @@ unsafe impl<'a, 'b> Searcher<'a> for StrSearcher<'a, 'b> {
     fn next_match(&mut self) -> Option<(usize, usize)> {
         let h: &'a str = self.haystack;
         let n: &'b str = self.needle;
-        let tw: bool = match &self.searcher { StrSearcherImpl::TwoWay(_) => true, StrSearcherImpl::Empty(_) => false };
+        let tw: bool = match &self.searcher { StrSearcherImpl::Empty(_) => false, _ => true };
         if !tw {
             loop {
                 match self.next() {
@@ -678,6 +715,17 @@ unsafe impl<'a, 'b> Searcher<'a> for StrSearcher<'a, 'b> {
                     SearchStep::Match(a, b) => { return Option::Some((a, b)); }
                     _ => { return Option::None; }
                 }
+            }
+            StrSearcherImpl::Byte(searcher) => {
+                // Rust's `memchr` over `haystack[position..]`.
+                let bytes: &[u8] = h.as_bytes();
+                let mut i: usize = searcher.position;
+                while i < bytes.len() {
+                    if bytes[i] == searcher.b { searcher.position = i + 1; return Option::Some((i, i + 1)); }
+                    i = i + 1;
+                }
+                searcher.position = bytes.len();
+                return Option::None;
             }
             StrSearcherImpl::Empty(_) => { return Option::None; }
         }
@@ -705,6 +753,19 @@ unsafe impl<'a, 'b> ReverseSearcher<'a> for StrSearcher<'a, 'b> {
                 }
                 return SearchStep::Reject(searcher.end, end);
             }
+            StrSearcherImpl::Byte(searcher) => {
+                let end: usize = searcher.end;
+                if end == 0 { return SearchStep::Done; }
+                let bytes: &[u8] = h.as_bytes();
+                if bytes[end - 1] == searcher.b {
+                    searcher.end = end - 1;
+                    return SearchStep::Match(end - 1, end);
+                }
+                let mut start: usize = end - 1;
+                while !h.is_char_boundary(start) { start = start - 1; }
+                searcher.end = start;
+                return SearchStep::Reject(start, end);
+            }
             StrSearcherImpl::TwoWay(searcher) => {
                 if searcher.end == 0 { return SearchStep::Done; }
                 let is_long: bool = searcher.memory == usize::MAX;
@@ -723,7 +784,7 @@ unsafe impl<'a, 'b> ReverseSearcher<'a> for StrSearcher<'a, 'b> {
     fn next_match_back(&mut self) -> Option<(usize, usize)> {
         let h: &'a str = self.haystack;
         let n: &'b str = self.needle;
-        let tw: bool = match &self.searcher { StrSearcherImpl::TwoWay(_) => true, StrSearcherImpl::Empty(_) => false };
+        let tw: bool = match &self.searcher { StrSearcherImpl::Empty(_) => false, _ => true };
         if !tw {
             loop {
                 match self.next_back() {
@@ -740,6 +801,17 @@ unsafe impl<'a, 'b> ReverseSearcher<'a> for StrSearcher<'a, 'b> {
                     SearchStep::Match(a, b) => { return Option::Some((a, b)); }
                     _ => { return Option::None; }
                 }
+            }
+            StrSearcherImpl::Byte(searcher) => {
+                // Rust's `memrchr` over `haystack[..end]`.
+                let bytes: &[u8] = h.as_bytes();
+                let mut i: usize = searcher.end;
+                while i > 0 {
+                    i = i - 1;
+                    if bytes[i] == searcher.b { searcher.end = i; return Option::Some((i, i + 1)); }
+                }
+                searcher.end = 0;
+                return Option::None;
             }
             StrSearcherImpl::Empty(_) => { return Option::None; }
         }

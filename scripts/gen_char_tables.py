@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """Generate stdlib/lang/char/tables.logos — the Unicode property tables behind
 char::is_alphabetic / is_lowercase / is_uppercase / is_numeric / is_whitespace /
-is_control, and the two sets behind `escape_debug` (`grapheme_extend`: escaped only
-where a grapheme extender is; `nonprintable`: always escaped as a unicode escape), as
-inclusive scalar-value ranges.
+is_control, and the set behind `escape_debug` (`nonprintable`: the non-ASCII chars it
+escapes as a unicode escape), as inclusive scalar-value ranges.
 
 The ranges are read from rustc's own `char` methods (one pass over every scalar
 value), so the tables carry exactly the Unicode version of the toolchain the
-matrix compares against (rustc 1.98.1: Unicode 17.0.0).
+matrix compares against (rustc 1.100.1: Unicode 18.0.0).
 
     scripts/gen_char_tables.py [RUSTC]
 """
@@ -18,20 +17,18 @@ RUSTC = sys.argv[1] if len(sys.argv) > 1 else \
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, 'stdlib', 'lang', 'char', 'tables.logos')
 
-PROPS = ['alphabetic', 'lowercase', 'uppercase', 'numeric', 'whitespace', 'control', 'nonprintable',
-         'grapheme_extend']
+PROPS = ['alphabetic', 'lowercase', 'uppercase', 'numeric', 'whitespace', 'control', 'nonprintable']
 
 DUMP = r'''
 fn main() {
-    // `escape_debug` of a non-ASCII char: a `\u{..}` escape after another char (`str::escape_debug`'s
-    // rest) iff it is not printable; as the first char (or alone) also iff it extends a grapheme.
-    fn nonprintable(c: char) -> bool { (c as u32) >= 0x80 && format!("a{}", c).escape_debug().count() > 2 }
-    fn grapheme_extend(c: char) -> bool { (c as u32) >= 0x80 && c.escape_debug().count() > 1 && !nonprintable(c) }
-    let props: [(&str, fn(char) -> bool); 8] = [
+    // `escape_debug` of a non-ASCII char: a `\u{..}` escape iff rustc does not print it. Since 1.100 that
+    // is one set wherever the char stands (a grapheme extender is escaped after another char too).
+    fn nonprintable(c: char) -> bool { (c as u32) >= 0x80 && c.escape_debug().count() > 1 }
+    let props: [(&str, fn(char) -> bool); 7] = [
         ("alphabetic", char::is_alphabetic), ("lowercase", char::is_lowercase),
         ("uppercase", char::is_uppercase), ("numeric", char::is_numeric),
         ("whitespace", char::is_whitespace), ("control", char::is_control),
-        ("nonprintable", nonprintable), ("grapheme_extend", grapheme_extend),
+        ("nonprintable", nonprintable),
     ];
     println!("version {}.{}.{}", char::UNICODE_VERSION.0, char::UNICODE_VERSION.1, char::UNICODE_VERSION.2);
     for (name, f) in props.iter() {

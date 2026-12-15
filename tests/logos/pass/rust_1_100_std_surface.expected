@@ -1,0 +1,13 @@
+exit: 0
+stdout:
+Matches(MatchesInternal(StrSearcher { haystack: "aéaxé", needle: "a", searcher: Byte(ByteNeedle { b: 97, position: 0, end: 7 }) }))
+Some("a")
+Matches(MatchesInternal(StrSearcher { haystack: "aéaxé", needle: "a", searcher: Byte(ByteNeedle { b: 97, position: 1, end: 7 }) }))
+Some((4, "x"))
+RMatchIndices(MatchIndicesInternal(StrSearcher { haystack: "aéaxé", needle: "x", searcher: Byte(ByteNeedle { b: 120, position: 0, end: 4 }) }))
+["", "é", "xé"]
+["", "ax", "a"]
+"a\\u{301}b\\u{301}"
+EscapeDebug { inner: FlatMap { inner: FlattenCompat { iter: Fuse { iter: Some(Map { iter: Chars(['\u{301}']) }) }, frontiter: Some(EscapeDebug(EscapeIterInner('x'))), backiter: None } } }
+number too small to fit in target type
+number too large to fit in target type | Err(TryFromIntError(PosOverflow))
