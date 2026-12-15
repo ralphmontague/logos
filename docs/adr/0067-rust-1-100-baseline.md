@@ -1,0 +1,55 @@
+# ADR 0067. Rust 1.100.1 is the reference Logos measures against
+
+Status: PROPOSED (User: «Проапгрейдим до 1.100.1», 2026-12-15). Series `rust-1.100`.
+
+## Problem
+
+Every rustc-compared fact in the tree was measured against **rustc 1.98.1 (48a229cea)**: the seven generator
+gates' `failures.ledger`, the expected output of fixtures written as Rust twins, the Unicode tables, the rustc
+lint table, and ~3,200 comments of the form "rustc 1.98.1 --edition 2024 …". Rust 1.99 and 1.100 changed the
+language and the standard library in places Logos copies, so a fact measured on 1.98.1 is no longer what Rust
+does.
+
+The gates also took their oracle from a fixed path in one user's home (`/home/logos/.cargo/bin/rustc`) and never
+checked which release it was. Run under rustc 1.100.1, `logos_33_opaque_exhaustive_full` went red with 16 CHANGED
+rows: the drift was rustc's, reported as Logos's.
+
+## Decision
+
+Rust **1.100.1 (20ddd0171)** is the reference. Its sources are a checkout at tag `1.100.1` (`RUSTC_CHECKOUT`);
+the oracle is a rustc of that release (`RUSTC`, default `~/.cargo/bin/rustc`).
+
+A fact moves to 1.100.1 only by re-measurement. A "rustc 1.98.1" claim is re-stamped when it was re-run, not by
+search and replace.
+
+## Measured: what moved between 1.98.1 and 1.100.1
+
+Method: every fixture compiled as a Rust twin (`package` / `use` lines dropped, `fn main() -> i32` wrapped) under
+both releases side by side (`rustup` toolchain `1.98.1`, `rust-src` for its library).
+
+- `tests/logos/pass`: 6019 fixtures, 2852 compile as Rust under 1.98.1; **5** print differently under 1.100.1, none
+  stops compiling.
+- `tests/logos/fail` + `tests/imported`: 7805 files; 84 change verdict or codes. 82 are artifacts of the twin (a
+  Logos `extern fn f(..., ...)` becomes a C-variadic definition, stabilized in 1.99, so E0658 drops out; rustc
+  1.100 stops after a name-resolution error, so E0392 no longer follows E0428). **One** is a language change:
+  `never_param_rejected` (`fn sink(x: !)`) compiles under 1.100.1.
+- The generator gates under a 1.100.1 oracle: 22 of 23 green; `opaque_exhaustive_full` 16 rows MASKED → REFUSES.
+
+## Rows
+
+| row | what | status |
+|---|---|---|
+| R0 | One oracle: `RUSTC_PIN = "1.100.1"` in `dyngen.py`; every generator checks the release before its first rustc question and exits 2 on another; default `~/.cargo/bin/rustc` | landed in this series |
+| R1 | `opaque_exhaustive` ledger re-measured: `atpit_{copy,debug}_*_{bmeth,thru}_none` MASKED → REFUSES (an ATPIT whose only defining body is `panic!()`, compiled by 1.100.1) | landed in this series |
+| R2 | std surface: `escape_debug` escapes a grapheme extender wherever it stands (`EscapeDebugExtArgs` loses `escape_grapheme_extended`, `GRAPHEME_EXTEND` table gone); `str::EscapeDebug` is a `FlatMap`; `StrSearcherImpl::Byte(ByteNeedle)` for a one-byte needle; `TryFromIntError` Display names the kind; Unicode 18.0.0 tables | landed in this series; regression `rust_1_100_std_surface` |
+| R3 | rustc lint table from 1.100.1 (`no_mangle_generic_items`, `elided_lifetimes_in_associated_constant`, `dependency_on_unit_never_type_fallback` gone; `aligned_fields_in_packed`, `repeated_reprs`, … new) | landed in this series |
+| R4 | The never type, stable in 1.100: `!` as a parameter type (Logos refuses it today, `never_param_rejected`), fallback to `!` on every edition, `Infallible` an alias of `!` | open |
+| R5 | Language changes not yet measured against Logos: `if let` closure captures, dyn-compatibility checked in more places, `let` pattern types checked, anonymous lifetimes in associated-const types are `'static`, a generic `#[no_mangle]` item is a hard error | open: measure each, then a row or nothing |
+| R6 | The "rustc 1.98.1" comments: re-stamp where the twin was re-run on 1.100.1 with the same result | open |
+
+## Open questions
+
+- OQ1. R4 changes which programs type-check (fallback). Land it as one row, or fallback separately from `!` in
+  parameter position?
+- OQ2. R6: re-stamp mechanically for the 2847 pass twins whose output did not move (re-measured above), and leave
+  the comments whose claim was never a twin (probes, hand measurements) on 1.98.1 until someone re-runs them?
