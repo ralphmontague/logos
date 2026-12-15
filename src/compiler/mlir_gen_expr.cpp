@@ -145,6 +145,24 @@ mlir::Value MLIRGenImpl::gen_expr(lir_view::ExprRef er) {
     // Probe `mlirvaluedrop`: a cast's lowered value is lost — the witness's specimen
     // in logos_00_mlir_gen_exit_code (no program fails a lowering by itself).
     if (v && er && er.kind() == lir_schema::expr::Code::Cast && logos::probe::on("mlirvaluedrop")) v = {};
+    // An expression of type `!` never completes (a call to a `-> !` fn, a read
+    // of a `!` parameter, `Option<!>::unwrap`): what follows it is dead, as
+    // after `return`. Terminate the block so every consumer sees it dead and
+    // emits nothing: `id(panic(..))` and `sink(panic(..))` with `fn sink(x: !)`
+    // were "lowered to no value" (ADR 0067 R4). Only a call or a variable read:
+    // their `!` is the callee's signature or the binding's declared type. A
+    // compound expression's `!` is sema's join and can be wrong while the value
+    // is live (`c || (return false)` is typed `!`; terminating after it dropped
+    // the `return` and the program crashed: never_type_bool_operand).
+    using EC = lir_schema::expr::Code;
+    if (er && (er.kind() == EC::Call || er.kind() == EC::MethodCall || er.kind() == EC::VarRef)
+        && !is_terminated(builder_.getBlock())) {
+        TypeRef ty = er.type(pool_impl());
+        if (ty && ty.kind() == LogosType::Kind::Never) {
+            builder_.create<mlir::LLVM::UnreachableOp>(loc_);
+            return nullptr;
+        }
+    }
     if (!v && er) {
         TypeRef ty = er.type(pool_impl());
         if (ty && logos_to_mlir(ty) && !is_terminated(builder_.getBlock()) && !cur_fn_has_residue_)
@@ -5302,7 +5320,12 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::EIfExprView v, TypeRef type) {
     // original `if (!result_type) return nullptr;` short-circuited on.
     mlir::Type result_type = logos_to_mlir(type);
     bool void_if = (type && TypeRef(type).kind() == LogosType::Kind::Void);
-    if (!result_type && !void_if) return nullptr;
+    // A `!`-typed if (every branch diverges: `if c { return 3 } else { return
+    // 4 }`) has no value either, and its branches are the whole point: lowered
+    // like a void if, its merge is dead and terminated below, as the match's
+    // (ADR 0067 R4; was "`let _n` initializer produced no value").
+    bool never_if = (type && TypeRef(type).kind() == LogosType::Kind::Never);
+    if (!result_type && !void_if && !never_if) return nullptr;
 
     // Allocate result slot in the current (entry-reachable) block.
     mlir::Value result_alloca;
@@ -5369,6 +5392,10 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::EIfExprView v, TypeRef type) {
     }
 
     builder_.setInsertionPointToStart(merge_block);
+    if (never_if && merge_block->hasNoPredecessors()) {
+        builder_.create<mlir::LLVM::UnreachableOp>(loc_);
+        return nullptr;
+    }
     if (!result_type) {
         // Void if: synthetic unit value so callers don't deref nullptr.
         return builder_.create<mlir::arith::ConstantIntOp>(loc_, 0, 32);

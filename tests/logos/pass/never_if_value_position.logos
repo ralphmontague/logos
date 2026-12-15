@@ -1,0 +1,20 @@
+// An `if` whose every branch diverges has type `!` and no value; mlir_gen used
+// to return before emitting either branch ("`let _n` initializer produced no
+// value"), and a call whose argument is a `-> !` call was "lowered to no value".
+// rustc 1.100.1 --edition 2024, the twin (`panic!` for `panic`, main wrapped in
+// process::exit): exit 34. ADR 0067 R4.
+package never_if_value_position;
+
+fn id<T>(x: T) -> T { x }
+
+fn f(c: bool) -> i32 {
+    let _n: i32 = if c { return 3i32 } else { return 4i32 };
+    return 9i32;
+}
+
+fn g(c: bool) -> i32 {
+    if c { let _m: i32 = id::<i32>(panic("dead")); }
+    return 0i32;
+}
+
+fn main() -> i32 { return f(true) * 10i32 + f(false) + g(false); }

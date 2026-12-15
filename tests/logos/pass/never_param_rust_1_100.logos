@@ -1,0 +1,46 @@
+// Rust 1.100 stabilized the never type: `!` is a type anywhere, a parameter
+// included (ADR 0067 R4). rustc 1.98.1 refused `fn sink(x: !)` (E0658, the `!`
+// type is experimental); rustc 1.100.1 --edition 2024 compiles this twin and
+// exits 5. Logos used to refuse a `!` parameter by name (never_param_rejected,
+// spec type_diag_2__never-param-uninhabited): codegen had no slot for it.
+//
+// A `!` parameter is uninhabited, so its fn is entered only through an argument
+// that diverges; the argument's divergence ends the caller's block, as `return`
+// does. `id(panic(..))` (no `!` parameter at all) was "lowered to no value"
+// in mlir_gen for the same reason and is pinned here too.
+package never_param_rust_1_100;
+
+fn sink(x: !) -> i32 { return 0i32; }
+fn coerce(x: !) -> i32 { x }
+fn pass_on(x: !) -> ! { x }
+fn unit(_x: !) {}
+fn two(a: i32, x: !, b: i64) -> i64 { b }
+fn id<T>(x: T) -> T { x }
+
+struct S { v: i32 }
+impl S { fn take(&self, x: !) -> i32 { x } }
+
+fn early(c: bool) -> i32 {
+    // the `return` is the argument: the call is never made
+    let n: i32 = coerce(if c { return 3i32 } else { return 4i32 });
+    return n;
+}
+
+fn main() -> i32 {
+    let s = S { v: 5i32 };
+    let f: fn(!) -> i32 = coerce;
+    let c = |x: !| -> i32 { x };
+    if early(true) != 3i32 { return 1i32; }
+    if early(false) != 4i32 { return 2i32; }
+    if s.v == 4i32 {
+        let _ = sink(panic("sink"));
+        let _ = s.take(panic("take"));
+        let _ = f(panic("fn ptr"));
+        let _ = c(panic("closure"));
+        let _ = two(1i32, panic("middle"), 2i64);
+        let _y: i32 = id::<i32>(panic("generic"));
+        let _z = id::<!>(panic("generic never"));
+        unit(pass_on(panic("pass_on")));
+    }
+    return s.v;
+}

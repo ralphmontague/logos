@@ -43,13 +43,22 @@ both releases side by side (`rustup` toolchain `1.98.1`, `rust-src` for its libr
 | R1 | `opaque_exhaustive` ledger re-measured: `atpit_{copy,debug}_*_{bmeth,thru}_none` MASKED → REFUSES (an ATPIT whose only defining body is `panic!()`, compiled by 1.100.1) | landed in this series |
 | R2 | std surface: `escape_debug` escapes a grapheme extender wherever it stands (`EscapeDebugExtArgs` loses `escape_grapheme_extended`, `GRAPHEME_EXTEND` table gone); `str::EscapeDebug` is a `FlatMap`; `StrSearcherImpl::Byte(ByteNeedle)` for a one-byte needle; `TryFromIntError` Display names the kind; Unicode 18.0.0 tables | landed in this series; regression `rust_1_100_std_surface` |
 | R3 | rustc lint table from 1.100.1 (`no_mangle_generic_items`, `elided_lifetimes_in_associated_constant`, `dependency_on_unit_never_type_fallback` gone; `aligned_fields_in_packed`, `repeated_reprs`, … new) | landed in this series |
-| R4 | The never type, stable in 1.100: `!` as a parameter type (Logos refuses it today, `never_param_rejected`), fallback to `!` on every edition, `Infallible` an alias of `!` | open |
+| R4a | `!` as a parameter type (rustc 1.100.1 compiles `fn foo(x: !) -> ! { x }`; 1.98.1 gave E0658). The sema refusal goes; mlir_gen terminates the block after a call to a `-> !` fn or a read of a `!` variable, as after `return`, and lowers an `if` of type `!` (every branch diverges) instead of dropping it. `fail/never_param_rejected` and spec `type_diag_2__never-param-uninhabited` asserted the 1.98 refusal and are removed | landed in this series; regressions `never_param_rust_1_100`, `never_if_value_position` |
+| R4b | `impl Trait for !` (a syntax error in Logos; 1.100.1 compiles it for a local trait) and `Infallible` an alias of `!` (`pub type Infallible = !;`, core/convert/mod.rs:915), with std's impls on `!` (Copy, Clone, PartialEq/Eq/PartialOrd/Ord, Hash, Debug, Display, Error, AsRef/AsMut, Not) | open |
+| R4c | Fallback to `!` on every edition: nothing to do. Logos measures against `--edition 2024`, which already fell back to `!` on 1.98.1 | no row |
 | R5 | Language changes not yet measured against Logos: `if let` closure captures, dyn-compatibility checked in more places, `let` pattern types checked, anonymous lifetimes in associated-const types are `'static`, a generic `#[no_mangle]` item is a hard error | open: measure each, then a row or nothing |
 | R6 | The "rustc 1.98.1" comments: re-stamp where the twin was re-run on 1.100.1 with the same result | open |
 
+## Observed, not 1.100 drift
+
+- `core_1_1_never_fallback` accepts `let _x = make();` for `fn make<T>() -> T { panic(..) }`; rustc 1.98.1 and
+  1.100.1 both refuse it (E0282). A Logos divergence older than this series.
+- sema types `c || (return false)` as `!` (it is `bool`). Harmless until R4a's codegen read a `!` type as
+  divergence, so R4a trusts `!` only on a call or a variable read.
+
 ## Open questions
 
-- OQ1. R4 changes which programs type-check (fallback). Land it as one row, or fallback separately from `!` in
-  parameter position?
+- OQ1. Answered by measurement: the fallback half of R4 is a no-op for an edition-2024 reference (R4c); R4 is split
+  into R4a and R4b.
 - OQ2. R6: re-stamp mechanically for the 2847 pass twins whose output did not move (re-measured above), and leave
   the comments whose claim was never a twin (probes, hand measurements) on 1.98.1 until someone re-runs them?

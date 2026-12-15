@@ -59,6 +59,13 @@ sites. (original diagnosis below)
   This is the Rust idiom for "infallible Result"; worth fixing.
 
 ### Gnever-2 — `!` as a function PARAMETER type segfaults the compiler — ✅ HARDENED (clean error)
+**SUPPORTED 2026-12-15 (ADR 0067 R4):** Rust 1.100 stabilized the never type and
+rustc 1.100.1 compiles `fn foo(x: !) -> ! { x }`. The refusal is gone: a `!`
+parameter needs no slot, because its fn is entered only through a diverging
+argument, and mlir_gen now terminates the block after a `-> !` call or a `!`
+read, as after `return`. `never_param_rejected` and the spec fixture
+`type_diag_2__never-param-uninhabited` are replaced by pass
+`never_param_rust_1_100` (+ `never_if_value_position`).
 **FIXED 2026-05-22:** a `!`-typed parameter is now rejected in sema with a clear
 diagnostic ("the never type `!` is uninhabited and cannot be a parameter type")
 instead of SIGSEGV-ing codegen. Full support (zero-size uninhabited param slot,
