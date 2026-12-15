@@ -7853,8 +7853,9 @@ GONE-FILE  stdlib/lcm/deem/facthistory.logos  deleted at P5: FactHistory, the ep
 #                ALL 14724 -> 14726 (+2), NOIMPORTED 10164 -> 10166 (+2), TIERCOMMIT 147 -> 147 — blanket_by_value_self_ref_receiver, blanket_by_value_self_ref_receiver_move_e0507.
 #                ALL 14726 -> 14727 (+1), NOIMPORTED 10166 -> 10167 (+1), TIERCOMMIT 147 -> 147 — ADR 0067: +rust_1_100_std_surface (R2); +never_param_rust_1_100, +never_if_value_position, -fail/never_param_rejected, -spec type_diag_2__never-param-uninhabited (R4: rustc 1.100.1 compiles a `!` parameter).
 #                ALL 14727 -> 14728 (+1), NOIMPORTED 10167 -> 10168 (+1), TIERCOMMIT 147 -> 147 — ADR 0067 R4b: infallible_is_never.
-REGISTRY-ALL         14728
-REGISTRY-NOIMPORTED  10168
+#                ALL 14728 -> 14731 (+3), NOIMPORTED 10168 -> 10171 (+3), TIERCOMMIT 147 -> 147 — ADR 0067 R5: no_mangle_lifetime_generic, fail/no_mangle_generic_rejected, fail/export_name_generic_rejected.
+REGISTRY-ALL         14731
+REGISTRY-NOIMPORTED  10171
 REGISTRY-TIERCOMMIT  147
 RENAMED-FIXTURE  tests/imported/fail/regions/regions-creating-enums.logos  tests/imported/pass/regions/regions-creating-enums.logos  `&Ast::Num(3i64)` (no Box in the imported shape) is a promoted constant once const promotion takes enum values; rustc 1.98.1 compiles it, exit 0
 RENAMED-FIXTURE  tests/imported/admit/regions/outlives-with-missing.logos  tests/imported/fail/regions/outlives-with-missing.logos  2026-09-13f: the bc_admits row it carried (lifereg.R17) was CLOSED, so the program leaves the admit shelf and becomes an ordinary fail fixture pinning the undeclared where SUBJECT refused as an unknown type

@@ -46,8 +46,26 @@ both releases side by side (`rustup` toolchain `1.98.1`, `rust-src` for its libr
 | R4a | `!` as a parameter type (rustc 1.100.1 compiles `fn foo(x: !) -> ! { x }`; 1.98.1 gave E0658). The sema refusal goes; mlir_gen terminates the block after a call to a `-> !` fn or a read of a `!` variable, as after `return`, and lowers an `if` of type `!` (every branch diverges) instead of dropping it. `fail/never_param_rejected` and spec `type_diag_2__never-param-uninhabited` asserted the 1.98 refusal and are removed | landed in this series; regressions `never_param_rust_1_100`, `never_if_value_position` |
 | R4b | `Infallible` is `!` (`pub type Infallible = !;`, core/convert/mod.rs:915; Logos had `pub enum Infallible {}`), std's impls move onto `!` (Copy, Clone, PartialEq/Eq/PartialOrd/Ord, Hash, Debug, Display) and gain 1.100's others (Error, Not, AsRef<T>, AsMut<T>). Grammar: `impl Tr for !` and `&!` / `&mut !` were syntax errors. mlir_gen, the zero-size rules `Result<!, E>` instances needed (every `?` residual is one now): a method call on a `&!` receiver (`Result<T, !>`'s derived `eq` / `Debug`, dead `Err` arm) passes the pointer, as `&i32`; a read of a `!` variable ends the block like a `-> !` call; a call (direct, method, closure, fn pointer) whose argument ended the block is not emitted; assigning a `!` stores nothing; a `let` of a struct / array literal in a dead block is not a malfunction. Layout census: the lattice authors `enum Empty {}`, the c-like shape `Infallible` carried. ABI: the `Infallible` type and its symbols out, the same impls on `!` (`$_21`) in | landed in this series; regression `infallible_is_never` |
 | R4c | Fallback to `!` on every edition: nothing to do. Logos measures against `--edition 2024`, which already fell back to `!` on 1.98.1 | no row |
-| R5 | Language changes not yet measured against Logos: `if let` closure captures, dyn-compatibility checked in more places, `let` pattern types checked, anonymous lifetimes in associated-const types are `'static`, a generic `#[no_mangle]` item is a hard error | open: measure each, then a row or nothing |
+| R5 | The rest of 1.99 / 1.100's language changes, each measured as a probe compiled by rustc 1.98.1, rustc 1.100.1 and logosc (probes are the PRs' own UI tests, reduced): see the R5 table | measured |
+| R5a | A `#[no_mangle]` / `#[export_name]` fn generic over types or consts: 1.98.1 warns (no_mangle_generic_items), 1.100.1 refuses; Logos ignored the attribute. Refused in `collect_fn`; a lifetime-only generic stays legal | landed in this series; `fail/no_mangle_generic_rejected`, `fail/export_name_generic_rejected`, `pass/no_mangle_lifetime_generic` |
+| R5b | `if let PAT = x` in a closure captures only what `PAT` binds (`if let Thing(_a, _) = x` captures `x.0`: closure size 1 `String` on 1.100.1, 2 on 1.98.1). Logos captures the whole place, as 1.98.1 did, and does so for `match` too, where rustc 1.98.1 was already precise (1 `String`); `let Thing(_a, _) = x;` in a closure does not compile in Logos ("undefined 'x'" in mlir_gen). One defect, pattern-precise capture of a destructuring pattern; older than this series except for the `if let` case | open: an issue, with the three probes |
 | R6 | The "rustc 1.98.1" comments: re-stamp where the twin was re-run on 1.100.1 with the same result | open |
+
+### R5 table (rustc 1.98.1 / rustc 1.100.1 / logosc)
+
+| change (PR) | probe | 1.98.1 | 1.100.1 | Logos | row |
+|---|---|---|---|---|---|
+| `if let` closure captures (#154210) | `closures/2229_closure_analysis/run_pass/if-let-capture.rs` | 2 Strings | 1 | 2 | R5b |
+| dyn-compatibility in more places (#154992) | `traits/object/dyn-proj-non-dyn-compat.rs` | accepts | E0038 | refuses (not object-safe) | none |
+| `let` pattern types typecheck (#157841) | `wf/let-pat-inferred-non-wf.rs` (`let [ref x]; x = "";`) | accepts | E0277 | refuses (a `let` without an initializer binds names and tuples) | none |
+| anonymous lifetimes in assoc-const types are `'static` (#156508) | `impl<'a> Foo<'a> { const X: &str = ..; }`, trait form too | E0106, E0195 | exit 3 | exit 3 | none |
+| generic `#[no_mangle]` is an error (#154585) | `#[unsafe(no_mangle)] fn g<T>`, `#[unsafe(export_name)]` too | warns | refuses | accepts | R5a |
+| method on a diverging inference variable (#156047) | `let x = if c { return 0 } else { panic!() }; x.clone()` | E0282 | accepts (FCW) | accepts | none |
+| `box` patterns removed (#156749) | — | — | — | Logos has none | none |
+
+The imported corpus, by the same measure: of the 1029 rustc UI tests imported under `tests/imported` / `tests/logos`,
+56 have an origin that changed between the tags; none in meaning (moves out of `issues/`, stderr wording,
+`box_patterns` → `deref_patterns`, `#![feature(never_type)]` dropped).
 
 ## Observed, not 1.100 drift
 
