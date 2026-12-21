@@ -1,0 +1,11 @@
+; The niche word is typed as a pointer, not an i64 blob.
+; CHECK: %"enum.logos.lang.option.Option{{[^"]*}}ref_u8" = type { ptr }
+; digits: the index is an induction variable (+1 each trip), never i + zext(cmp),
+; and the element pointer never round-trips through an integer.
+; CHECK-LABEL: define {{.*}}@"niche_ptr_word$digits__f__slice_u8"(
+; CHECK-NOT: zext i1
+; CHECK-NOT: ptrtoint
+; CHECK: = add nuw i64 %{{[^ ]+}}, 1
+; CHECK-NOT: zext i1
+; CHECK-NOT: ptrtoint
+; CHECK: ret i64

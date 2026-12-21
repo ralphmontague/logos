@@ -1,0 +1,22 @@
+package niche_ptr_word;
+// A null-pointer niche (Option<&u8>) keeps its word a `ptr` through an inlined
+// SliceIter::next, so the `for` loop index is a plain induction variable.
+// Before: the enum was `{[1 x i64]}` and the returns merged into an aggregate phi;
+// the index became `i + zext(i < n)` and the loop was never counted.
+
+extern fn logos_argc() -> i32;
+
+// A `for` over a slice: SliceIter::next returns Option<&u8>, a null-pointer niche.
+#[inline(never)]
+fn digits(s: &[u8]) -> i64 {
+    let mut n: i64 = 0;
+    for b in s.iter() { if *b >= 48u8 { n = n + 1; } }
+    return n;
+}
+
+fn main() -> i32 {
+    let text: &[u8] = "a1b2c3".as_bytes();
+    let more: &[u8] = "x9y8".as_bytes();
+    let a: i32 = unsafe { logos_argc() };
+    return (digits(text) + digits(more)) as i32 + a;
+}
