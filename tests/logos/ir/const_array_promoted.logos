@@ -1,0 +1,21 @@
+// An array literal of constants is copied out of ONE read-only global with one
+// memcpy, so LLVM reads the table in place: no frame copy, no per-call stores.
+package t;
+extern fn logos_argc() -> i32;
+
+#[inline(never)]
+pub fn digit(i: usize) -> i64 {
+    let t: [i64; 8] = [3, 1, 4, 1, 5, 9, 2, 6];
+    return t[i & 7];
+}
+
+#[inline(never)]
+pub fn word_len(i: usize) -> usize {
+    let w: [&str; 4] = ["ab", "cde", "f", "ghij"];
+    return w[i & 3].len();
+}
+
+fn main() -> i32 {
+    let n: usize = unsafe { logos_argc() } as usize;
+    return (digit(n) + word_len(n) as i64) as i32;
+}
