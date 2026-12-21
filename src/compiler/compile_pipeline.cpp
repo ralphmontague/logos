@@ -45,6 +45,10 @@
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Passes/OptimizationLevel.h>
+#include <llvm/Object/Archive.h>
+#include <llvm/Object/ObjectFile.h>
+#include <llvm/Support/MemoryBuffer.h>
+#include <mutex>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Support/raw_ostream.h>
@@ -427,6 +431,153 @@ struct SplitScalarAggregatePhis : llvm::PassInfoMixin<SplitScalarAggregatePhis> 
     }
 };
 
+// ── Inferred function attributes across archives ─────────────────────────────
+// A consumer sees an archive's function as a bare declaration, so LLVM knows nothing
+// of it: a `&mut String` passed to `String::grow_slow` escapes, and every later load of
+// the string's length must be redone after any byte store (strbuild: 857M instructions;
+// 700M once the declaration says `nocapture`). rustc gets those facts by instantiating
+// the generic callee in the caller's crate and inferring them there. Here the archive's
+// own compile publishes what FunctionAttrs inferred for each of its Logos functions (a
+// `.logos.fnattr` section, SHF_EXCLUDE: the linker drops it), and a consumer puts the
+// same attributes on its declarations before optimising. Only External definitions with
+// a mangled (`$`) name: one definition, the one analysed, is what the call reaches.
+namespace {
+// The section both halves agree on (the producer writes it, the consumer reads it).
+constexpr llvm::StringLiteral kFnAttrSection(".logos.fnattr");
+enum : unsigned { FnNoUnwind = 1, FnWillReturn = 2, FnNoFree = 4, FnNoSync = 8 };
+enum : unsigned { PNoCapture = 1, PReadOnly = 2, PReadNone = 4, PWriteOnly = 8, PNoFree = 16 };
+enum : unsigned { RNoAlias = 1, RNonNull = 2 };
+struct FnAttrRec { unsigned fn = 0; uint32_t mem = 0; unsigned ret = 0; std::vector<unsigned> params; };
+std::mutex                                 attr_archives_mu;
+std::vector<std::string>                   attr_archives;
+std::once_flag                             attr_once;
+std::unordered_map<std::string, FnAttrRec> attr_recs;
+
+bool published_name(llvm::StringRef n) { return n.contains('$'); }
+
+void parse_attr_section(llvm::StringRef text) {
+    while (!text.empty()) {
+        auto [line, rest] = text.split('\n');
+        text = rest;
+        llvm::SmallVector<llvm::StringRef, 5> f;
+        line.split(f, '\t');
+        if (f.size() != 5) continue;
+        FnAttrRec r;
+        if (f[1].getAsInteger(10, r.fn) || f[2].getAsInteger(10, r.mem) || f[3].getAsInteger(10, r.ret)) continue;
+        bool bad = false;
+        if (!f[4].empty()) {
+            llvm::SmallVector<llvm::StringRef, 8> ps;
+            f[4].split(ps, ',');
+            for (auto p : ps) { unsigned b; if (p.getAsInteger(10, b)) { bad = true; break; } r.params.push_back(b); }
+        }
+        if (!bad) attr_recs.emplace(f[0].str(), std::move(r));
+    }
+}
+
+void load_attr_archives() {
+    std::vector<std::string> paths;
+    { std::lock_guard<std::mutex> g(attr_archives_mu); paths = attr_archives; }
+    for (const auto& path : paths) {
+        auto buf = llvm::MemoryBuffer::getFile(path, /*IsText=*/false, /*RequiresNullTerminator=*/false);
+        if (!buf) continue;
+        auto ar = llvm::object::Archive::create((*buf)->getMemBufferRef());
+        if (!ar) { llvm::consumeError(ar.takeError()); continue; }
+        llvm::Error err = llvm::Error::success();
+        for (auto& child : (*ar)->children(err)) {
+            auto bin = child.getAsBinary();
+            if (!bin) { llvm::consumeError(bin.takeError()); continue; }
+            auto* obj = llvm::dyn_cast<llvm::object::ObjectFile>(bin->get());
+            if (!obj) continue;
+            for (const auto& sec : obj->sections()) {
+                auto name = sec.getName();
+                if (!name) { llvm::consumeError(name.takeError()); continue; }
+                if (*name != kFnAttrSection) continue;
+                auto c = sec.getContents();
+                if (!c) { llvm::consumeError(c.takeError()); continue; }
+                parse_attr_section(*c);
+            }
+        }
+        if (err) llvm::consumeError(std::move(err));
+    }
+}
+
+// The consumer half: the archives' inferred attributes onto this module's declarations.
+void apply_archive_fn_attrs(llvm::Module& m) {
+    std::call_once(attr_once, load_attr_archives);
+    if (attr_recs.empty()) return;
+    for (auto& f : m) {
+        if (!f.isDeclaration() || f.isIntrinsic() || !published_name(f.getName())) continue;
+        auto it = attr_recs.find(f.getName().str());
+        if (it == attr_recs.end()) continue;
+        const auto& r = it->second;
+        if (r.params.size() != f.arg_size()) continue;
+        if (r.fn & FnNoUnwind)   f.addFnAttr(llvm::Attribute::NoUnwind);
+        if (r.fn & FnWillReturn) f.addFnAttr(llvm::Attribute::WillReturn);
+        if (r.fn & FnNoFree)     f.addFnAttr(llvm::Attribute::NoFree);
+        if (r.fn & FnNoSync)     f.addFnAttr(llvm::Attribute::NoSync);
+        f.setMemoryEffects(f.getMemoryEffects() & llvm::MemoryEffects::createFromIntValue(r.mem));
+        auto* rt = f.getReturnType();
+        if (rt->isPointerTy()) {
+            if (r.ret & RNoAlias) f.addRetAttr(llvm::Attribute::NoAlias);
+            if (r.ret & RNonNull) f.addRetAttr(llvm::Attribute::NonNull);
+        }
+        for (unsigned i = 0; i < f.arg_size(); ++i) {
+            if (!f.getArg(i)->getType()->isPointerTy()) continue;
+            unsigned b = r.params[i];
+            if (b & PNoCapture) f.addParamAttr(i, llvm::Attribute::NoCapture);
+            if (b & PNoFree)    f.addParamAttr(i, llvm::Attribute::NoFree);
+            if ((b & PReadNone) && !f.hasParamAttribute(i, llvm::Attribute::ReadOnly) &&
+                !f.hasParamAttribute(i, llvm::Attribute::WriteOnly))
+                f.addParamAttr(i, llvm::Attribute::ReadNone);
+            else if ((b & PReadOnly) && !f.hasParamAttribute(i, llvm::Attribute::WriteOnly) &&
+                     !f.hasParamAttribute(i, llvm::Attribute::ReadNone))
+                f.addParamAttr(i, llvm::Attribute::ReadOnly);
+            else if ((b & PWriteOnly) && !f.hasParamAttribute(i, llvm::Attribute::ReadOnly) &&
+                     !f.hasParamAttribute(i, llvm::Attribute::ReadNone))
+                f.addParamAttr(i, llvm::Attribute::WriteOnly);
+        }
+    }
+}
+
+// The producer half: after optimising, what was inferred for each published definition.
+void publish_fn_attrs(llvm::Module& m) {
+    std::string out;
+    for (auto& f : m) {
+        if (f.isDeclaration() || f.getLinkage() != llvm::GlobalValue::ExternalLinkage ||
+            !published_name(f.getName()) || f.getName().contains('\t') || f.getName().contains('\n'))
+            continue;
+        unsigned fb = (f.doesNotThrow() ? FnNoUnwind : 0) | (f.willReturn() ? FnWillReturn : 0) |
+                      (f.doesNotFreeMemory() ? FnNoFree : 0) | (f.hasNoSync() ? FnNoSync : 0);
+        unsigned rb = (f.returnDoesNotAlias() ? RNoAlias : 0) |
+                      (f.hasRetAttribute(llvm::Attribute::NonNull) ? RNonNull : 0);
+        out += f.getName().str();
+        out += '\t' + std::to_string(fb) + '\t' + std::to_string(f.getMemoryEffects().toIntValue()) + '\t' +
+               std::to_string(rb) + '\t';
+        for (unsigned i = 0; i < f.arg_size(); ++i) {
+            unsigned b = 0;
+            if (f.getArg(i)->getType()->isPointerTy()) {
+                if (f.hasParamAttribute(i, llvm::Attribute::NoCapture)) b |= PNoCapture;
+                if (f.hasParamAttribute(i, llvm::Attribute::ReadOnly))  b |= PReadOnly;
+                if (f.hasParamAttribute(i, llvm::Attribute::ReadNone))  b |= PReadNone;
+                if (f.hasParamAttribute(i, llvm::Attribute::WriteOnly)) b |= PWriteOnly;
+                if (f.hasParamAttribute(i, llvm::Attribute::NoFree))    b |= PNoFree;
+            }
+            if (i) out += ',';
+            out += std::to_string(b);
+        }
+        out += '\n';
+    }
+    if (out.empty()) return;
+    auto* init = llvm::ConstantDataArray::getString(m.getContext(), out, /*AddNull=*/false);
+    auto* g = new llvm::GlobalVariable(m, init->getType(), /*isConstant=*/true,
+                                       llvm::GlobalValue::PrivateLinkage, init, "__logos_fnattr");
+    g->setSection(kFnAttrSection);
+    g->setAlignment(llvm::Align(1));
+    g->setMetadata(llvm::LLVMContext::MD_exclude, llvm::MDNode::get(m.getContext(), {}));
+    llvm::appendToCompilerUsed(m, {g});
+}
+} // namespace
+
 enum class OptStage { PerModule, ThinPreLink, ThinBackend };
 
 // The LLVM pipeline at opts.opt_level. ThinPreLink also returns the module's summary;
@@ -554,6 +705,11 @@ void retype_calls_to_callee(llvm::Module& m) {
 }
 
 } // namespace
+
+void note_attr_archive(const std::string& archive_path) {
+    std::lock_guard<std::mutex> g(attr_archives_mu);
+    attr_archives.push_back(archive_path);
+}
 
 // The non-local definitions of `m`, as lowered (ADR 0049 R3 P1). An
 // available_externally body defines nothing. A linkonce function of an
@@ -697,7 +853,9 @@ int lower_and_emit_object(lir::LProgram& prog,
         if (opts.internalize_program && llvm_module->getFunction("main") &&
             !llvm_module->getFunction("main")->isDeclaration())
             internalize_program_functions(*llvm_module);
+        apply_archive_fn_attrs(*llvm_module);
         optimise(*llvm_module, *target_machine, opts, OptStage::PerModule);
+        if (!opts.internalize_program) publish_fn_attrs(*llvm_module);
     }
 
     // Post-optimization IR dump (counterpart to the PRE-opt --emit-llvm above).
@@ -815,6 +973,7 @@ int finish_codegen_units(LoweredUnits& lu) {
         auto& m = lu.mods[size_t(i)];
         auto tm = make_target_machine(*m, opts);
         if (!tm) { failed.store(true); return; }
+        if (opts.opt_level > 0) apply_archive_fn_attrs(*m);
         auto summary = optimise(*m, *tm, opts, OptStage::ThinPreLink);
         llvm::raw_svector_ostream os(bitcode[size_t(i)]);
         llvm::WriteBitcodeToFile(*m, os, false, summary.get());
@@ -915,6 +1074,7 @@ int finish_codegen_units(LoweredUnits& lu) {
             return fail(r.takeError());
         retype_calls_to_callee(**m);
         optimise(**m, *tm, opts, OptStage::ThinBackend, &index);
+        if (opts.opt_level > 0) publish_fn_attrs(**m);
         if (emit_object_file(**m, *tm, out_paths[size_t(i)]) != 0) failed.store(true);
     });
     return failed.load() ? 1 : 0;

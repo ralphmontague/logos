@@ -48,6 +48,11 @@ template <class F> void on_pool(int n, int workers, F&& f) {
     on_pool_impl(n, workers, std::function<void(int)>(std::forward<F>(f)));
 }
 
+// An archive whose `.logos.fnattr` sections (the function attributes its own compile
+// inferred) a lowering at -O1+ puts on its declarations; main / emit_module name every
+// archive of the dependency graph here before lowering.
+void note_attr_archive(const std::string& archive_path);
+
 struct LowerEmitOpts {
     int  opt_level         = 0;     // 0 = no opt-pipeline, 1..3 → O1/O2/O3
     bool function_sections = true;  // per-fn / per-data sections (--gc-sections)

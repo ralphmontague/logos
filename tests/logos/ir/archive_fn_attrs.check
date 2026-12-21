@@ -1,0 +1,2 @@
+; The out-of-line growth path, declared with the archive's inferred `nocapture`.
+; CHECK: declare {{.*}}@"{{[^"]*}}String{{[^"]*}}__grow_slow__{{[^"]*}}"(ptr {{[^,)]*}}nocapture

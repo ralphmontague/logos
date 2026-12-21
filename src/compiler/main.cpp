@@ -8623,7 +8623,8 @@ int main(int argc, char** argv) {
     // its own index, in place.
     auto collect_syms = [&](const std::string& archive) {
         if (logos::compiler::archive_in_dependency_graph(archive, stdlib_dir))
-            binary_symbols.add_archive(logos::compiler::archive_symbol_index(archive));
+            binary_symbols.add_archive(logos::compiler::archive_symbol_index(archive)),
+                logos::compiler::note_attr_archive(archive);
     };
     for (const auto& a : compile_archives) collect_syms(a);
     if (trace)
