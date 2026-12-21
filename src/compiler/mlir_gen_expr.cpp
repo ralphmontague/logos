@@ -756,6 +756,24 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::EEnumLitDataView v, TypeRef typ
                 }
             }
         }
+        // A null-pointer niche's never-null word: the enum READS null as the other variant,
+        // so in the variant just written it is non-null by the encoding itself. Say so:
+        // `Some(&self.data[i])` in an iterator's next() is an address LLVM cannot prove
+        // non-null (the data pointer is a loaded field), and the caller's `match` kept a
+        // null test per element (a `zip` / `enumerate` over Vec iterators: their tuple
+        // payloads, bench/parity/zipenum; ir/niche_assume).
+        if (vp && info.niche.packed && info.niche.kind == TaggedEnumInfo::Niche::NullPtr &&
+            disc == info.niche.some_disc) {
+            mlir::Value wp = alloca;
+            if (info.niche.null_off) {
+                llvm::SmallVector<mlir::LLVM::GEPArg> off{int32_t(info.niche.null_off)};
+                wp = builder_.create<mlir::LLVM::GEPOp>(loc_, ptr_type(), builder_.getI8Type(), alloca, off);
+            }
+            auto w = builder_.create<mlir::LLVM::LoadOp>(loc_, ptr_type(), wp);
+            auto null = builder_.create<mlir::LLVM::ZeroOp>(loc_, ptr_type());
+            auto nn = builder_.create<mlir::LLVM::ICmpOp>(loc_, mlir::LLVM::ICmpPredicate::ne, w, null);
+            builder_.create<mlir::LLVM::AssumeOp>(loc_, nn);
+        }
     }
     return alloca;
 }
@@ -3923,6 +3941,18 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::ECallView v, TypeRef ret_logos_
         if (is("trunc", "trunc_f64")) return builder_.create<mlir::LLVM::FTruncOp>(loc_, t, a);
         if (is("round", "round_f64")) return builder_.create<mlir::LLVM::RoundOp>(loc_, t, a);
         if (callee == "rint")         return builder_.create<mlir::LLVM::RintOp>(loc_, t, a);
+    }
+    // libm's fmax / fmin are IEEE maxNum / minNum (a NaN operand is ignored), which is
+    // exactly llvm.maxnum / llvm.minnum and Rust's f64::max / f64::min: one vmaxsd and a
+    // NaN fix-up instead of the open-coded tests' compare-and-blend chain, and a
+    // reduction rustc's newer LLVM vectorizes (bench/parity/floatvec).
+    const bool libm_fmax = callee == "fmax", libm_fmin = callee == "fmin";
+    if (args.size() == 2 && callee_fn.isExternal() && (libm_fmax || libm_fmin) &&
+        mlir::isa<mlir::Float64Type>(args[0].getType()) && args[1].getType() == args[0].getType() &&
+        callee_fn.getFunctionType().getNumResults() == 1 &&
+        callee_fn.getFunctionType().getResult(0) == args[0].getType()) {
+        if (libm_fmax) return builder_.create<mlir::LLVM::MaxNumOp>(loc_, args[0], args[1]);
+        return builder_.create<mlir::LLVM::MinNumOp>(loc_, args[0], args[1]);
     }
     auto call = builder_.create<mlir::func::CallOp>(loc_, callee_fn, args);
     return call.getNumResults() > 0 ? call.getResult(0) : nullptr;

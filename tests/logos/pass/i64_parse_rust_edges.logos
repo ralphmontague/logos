@@ -1,0 +1,65 @@
+package i64_parse_rust_edges;
+// `s.parse::<i64>()` and i64::from_str_radix agree with Rust on every edge. The
+// parser has a short inline radix-10 path (at most 15 digits, no overflow test)
+// and the general one (overflow flags, as Rust's): each case is on one side of
+// that 15-digit line or the other. `i64::MIN` parses (it used to be NegOverflow:
+// the magnitude was capped at i64::MAX).
+use logos.lang.num.parse;
+use logos.lang.num.error;
+
+fn ok(s: &str, want: i64) -> bool {
+    match s.parse::<i64>() { Result::Ok(v) => { return v == want; } Result::Err(_) => { return false; } }
+}
+fn code(k: IntErrorKind) -> i32 {
+    match k {
+        IntErrorKind::Empty => { return 1; }
+        IntErrorKind::InvalidDigit => { return 2; }
+        IntErrorKind::PosOverflow => { return 3; }
+        IntErrorKind::NegOverflow => { return 4; }
+        _ => { return 5; }
+    }
+}
+fn err(s: &str, want: IntErrorKind) -> bool {
+    match s.parse::<i64>() { Result::Ok(_) => { return false; } Result::Err(e) => { return code(e.kind) == code(want); } }
+}
+
+fn main() -> i32 {
+    if !ok("0", 0i64) { return 1; }
+    if !ok("+7", 7i64) { return 2; }
+    if !ok("-42", -42i64) { return 3; }
+    if !ok("999999999999999", 999999999999999i64) { return 4; }          // 15 digits: short path
+    if !ok("-999999999999999", -999999999999999i64) { return 5; }
+    if !ok("1000000000000000", 1000000000000000i64) { return 6; }        // 16 digits: general path
+    if !ok("9223372036854775807", 9223372036854775807i64) { return 7; }
+    if !ok("-9223372036854775808", -9223372036854775807i64 - 1i64) { return 8; }
+    if !ok("000000000000000000000012", 12i64) { return 9; }
+    if !err("", IntErrorKind::Empty) { return 10; }
+    if !err("-", IntErrorKind::Empty) { return 11; }
+    if !err("+", IntErrorKind::Empty) { return 12; }
+    if !err("12a", IntErrorKind::InvalidDigit) { return 13; }
+    if !err("1-2", IntErrorKind::InvalidDigit) { return 14; }
+    if !err(" 1", IntErrorKind::InvalidDigit) { return 15; }
+    if !err("9223372036854775808", IntErrorKind::PosOverflow) { return 16; }
+    if !err("-9223372036854775809", IntErrorKind::NegOverflow) { return 17; }
+    if !err("99999999999999999999", IntErrorKind::PosOverflow) { return 18; }
+    if !err("12345678901234567x", IntErrorKind::InvalidDigit) { return 19; }
+    match i64_from_str_radix("-8000000000000000", 16u32) {
+        Result::Ok(v) => { if v != -9223372036854775807i64 - 1i64 { return 20; } }
+        Result::Err(_) => { return 21; }
+    }
+    match i64_from_str_radix("ff", 16u32) {
+        Result::Ok(v) => { if v != 255i64 { return 22; } }
+        Result::Err(_) => { return 23; }
+    }
+    // split(' ') on ASCII and on a multi-byte needle still find every piece.
+    let mut t: i64 = 0;
+    for w in "1 22 333".split(' ') { t = t + w.parse::<i64>().unwrap(); }
+    if t != 356i64 { return 24; }
+    let mut u: i64 = 0;
+    for w in "4é55é666".split('é') { u = u + w.parse::<i64>().unwrap(); }
+    if u != 725i64 { return 25; }
+    let mut n: i64 = 0;
+    for _w in ",a,,b,".split(',') { n = n + 1; }
+    if n != 5i64 { return 26; }
+    return 0;
+}

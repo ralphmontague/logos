@@ -1,0 +1,15 @@
+package archive_fn_attrs;
+// A declaration of an archive function carries what LLVM inferred for its
+// definition when the archive was built (`.logos.fnattr`). `String::grow_slow`
+// takes `&mut String`; without `nocapture` the local String escaped into it and
+// every byte stored through its buffer forced its length to be re-read.
+
+extern fn logos_argc() -> i32;
+
+fn main() -> i32 {
+    let mut s: String = String::new();
+    let n: i32 = unsafe { logos_argc() };
+    let mut i: i32 = 0;
+    while i < n * 100 { s.push_str("ab"); s.push('c'); i = i + 1; }
+    return s.len() as i32;
+}

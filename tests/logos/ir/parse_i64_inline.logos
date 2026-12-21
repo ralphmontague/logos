@@ -1,0 +1,16 @@
+package parse_i64_inline;
+// `w.parse::<i64>()` parses a short decimal word in this module: i64_from_str is
+// #[inline] and carries a radix-10 path with no overflow test (at most 15
+// digits), so the digit loop is a multiply by the constant 10. Before: a call
+// per word into the general parser, which tested overflow per digit by division.
+
+#[inline(never)]
+fn sum_words(text: &str) -> i64 {
+    let mut t: i64 = 0;
+    for w in text.split(' ') { t = t + w.parse::<i64>().unwrap(); }
+    return t;
+}
+
+fn main() -> i32 {
+    return sum_words("1 22 333") as i32;
+}

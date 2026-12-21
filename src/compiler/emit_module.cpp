@@ -774,7 +774,7 @@ struct PhaseTimer {
 // The symbols an archive (its index, in place: ADR 0046 R2) or an object (`nm`) defines, into `out`.
 template <class Out> static void nm_defined(const std::string& path, Out& out, bool externs_only = false) {
     if (path.ends_with(".a")) {
-        if constexpr (std::is_same_v<Out, SharedStrSet>) out.add_archive(archive_symbol_index(path));
+        if constexpr (std::is_same_v<Out, SharedStrSet>) { out.add_archive(archive_symbol_index(path)); note_attr_archive(path); }
         else {
             std::fprintf(stderr, "logosc: internal compiler error: %s read into a copied symbol set\n", path.c_str());
             std::abort();

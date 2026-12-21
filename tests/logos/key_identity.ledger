@@ -302,7 +302,11 @@
 # `__closure_fn_of__` call (a computed const's fn pointer to a closure of a generic instance, A2) by its callee.
 # Not an entity name: a compiler intrinsic sema synthesizes (reserved `__…__`, as `__vtable_of__` beside it);
 # no user item reaches build_promoted_value_ under that spelling.
-#SCAN mlir_gen_expr.cpp 3 418051be
+#: 3 -> 5, roster 418051be -> 001cd76d — gen_call maps libm's `fmax` / `fmin` to llvm.maxnum /
+# llvm.minnum, beside the sqrt/fabs/floor/... mapping above it, under the same guard: the callee is an
+# EXTERN declaration (callee_fn.isExternal(), an FFI symbol, never a Logos fn of that name) with the
+# (f64, f64) -> f64 shape. A user `extern fn fmax` is the C symbol, whose IEEE maxNum is the intrinsic's.
+#SCAN mlir_gen_expr.cpp 5 001cd76d
 # 2026-09-18, ADR 0028 S4 (#423): borrow_bir.inc enters the roster at 1 and
 # the literal is `_` (b14a7b80, the same roster as mlir_gen_stmt.cpp's), the
 # wildcard token: BirBuilder::bind_to does not create a binding for a pattern

@@ -1,0 +1,6 @@
+; CHECK: %"enum.logos.lang.option.Option{{[^"]*}}tup$2$ref_i64$ref_i64" = type { ptr, i64 }
+; dot: no `match` tests an element address against null (the niche's Some is assumed
+; non-null where it is built; those `icmp ne` feed llvm.assume).
+; CHECK-LABEL: define {{.*}}@"niche_assume$dot__
+; CHECK-NOT: icmp eq ptr
+; CHECK: ret i64

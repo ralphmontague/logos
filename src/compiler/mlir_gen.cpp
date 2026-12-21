@@ -264,11 +264,19 @@ mlir::OwningOpRef<mlir::ModuleOp> MLIRGenImpl::generate(const LProgram& prog) {
             // counted (bench/parity/byteparse, ir/niche_ptr_word).
             if (info.niche.packed && info.niche.kind == TaggedEnumInfo::Niche::NullPtr &&
                 pa == 8 && info.niche.null_off % 8 == 0 && info.niche.null_off / 8 < count) {
-                llvm::SmallVector<mlir::Type, 3> body;
+                // Up to four words, each its own i64 field (a struct of scalars, which
+                // SplitScalarAggregatePhis splits: `Option<(&T, &U)>` is `{ptr, i64}`); a
+                // longer payload keeps array runs around the pointer.
+                llvm::SmallVector<mlir::Type, 4> body;
                 uint64_t w = info.niche.null_off / 8;
-                if (w) body.push_back(mlir::LLVM::LLVMArrayType::get(elem, w));
+                auto run = [&](uint64_t n) {
+                    if (!n) return;
+                    if (count <= 4) for (uint64_t k = 0; k < n; ++k) body.push_back(elem);
+                    else body.push_back(mlir::LLVM::LLVMArrayType::get(elem, n));
+                };
+                run(w);
                 body.push_back(ptr_type());
-                if (count - w - 1) body.push_back(mlir::LLVM::LLVMArrayType::get(elem, count - w - 1));
+                run(count - w - 1);
                 (void)info.llvm_type.setBody(body, false);
             } else if (info.niche.packed || info.prefixed)
                 (void)info.llvm_type.setBody({payload}, false);
