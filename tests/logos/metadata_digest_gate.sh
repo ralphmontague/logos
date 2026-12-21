@@ -11,7 +11,9 @@
 # in the file, i.e. with the size of the objects in front of it.
 #
 # WHAT IS ASSERTED. dd-a (tests/logos/depdigest/a) is built at -O2 as 16 units
-# and as 4 units:
+# and as 5 units (not 4: the objects are padded to 8, and the 16/8/4-unit archives
+# can all put `.wr0` at the same offset mod 16 -- they did once the objects grew a
+# `.logos.fnattr` section -- which leaves the pad control vacuous):
 #  1. CONTROL: the two archives' objects differ, and so do their `.wr0` members
 #     (the pads moved); their `.symx` members are identical.
 #  2. Their D4 digests (in `.dig`) are equal.
@@ -63,16 +65,16 @@ emit() {  # emit a|b <units> <copy-to>
 }
 
 emit a 16 "$WORK/a16.a" && emit b 16 "$WORK/b16.a" &&
-emit a 4 "$WORK/a4.a" && emit b 16 "$WORK/b4.a" || { echo "metadata_digest_gate: FAILED"; exit 1; }
+emit a 5 "$WORK/a5.a" && emit b 16 "$WORK/b5.a" || { echo "metadata_digest_gate: FAILED"; exit 1; }
 
-[ "$(ar_py member "$WORK/a16.a" .o)" != "$(ar_py member "$WORK/a4.a" .o)" ] || bad "control: the objects do not differ"
-[ "$(ar_py member "$WORK/a16.a" .wr0)" != "$(ar_py member "$WORK/a4.a" .wr0)" ] ||
+[ "$(ar_py member "$WORK/a16.a" .o)" != "$(ar_py member "$WORK/a5.a" .o)" ] || bad "control: the objects do not differ"
+[ "$(ar_py member "$WORK/a16.a" .wr0)" != "$(ar_py member "$WORK/a5.a" .wr0)" ] ||
     bad "control: the .wr0 members do not differ (the pads did not move; the pad case is vacuous)"
-[ "$(ar_py member "$WORK/a16.a" .symx)" = "$(ar_py member "$WORK/a4.a" .symx)" ] || bad "control: the .symx members differ"
-d16=$(ar_py digest "$WORK/a16.a"); d4=$(ar_py digest "$WORK/a4.a")
+[ "$(ar_py member "$WORK/a16.a" .symx)" = "$(ar_py member "$WORK/a5.a" .symx)" ] || bad "control: the .symx members differ"
+d16=$(ar_py digest "$WORK/a16.a"); d5=$(ar_py digest "$WORK/a5.a")
 [ "${#d16}" = 64 ] || bad "no digest in a16.a ($d16)"
-[ "$d16" = "$d4" ] || bad "the digest depends on the objects or the pads: $d16 vs $d4"
-cmp -s "$WORK/b16.a" "$WORK/b4.a" || bad "dd-b built against the 16-unit and the 4-unit dd-a differ"
+[ "$d16" = "$d5" ] || bad "the digest depends on the objects or the pads: $d16 vs $d5"
+cmp -s "$WORK/b16.a" "$WORK/b5.a" || bad "dd-b built against the 16-unit and the 5-unit dd-a differ"
 
 if [ "$fail" != "0" ]; then echo "metadata_digest_gate: FAILED"; exit 1; fi
-echo "metadata_digest_gate: OK (digest $d16 of dd-a at 16 and 4 units; dd-b byte-identical)"
+echo "metadata_digest_gate: OK (digest $d16 of dd-a at 16 and 5 units; dd-b byte-identical)"

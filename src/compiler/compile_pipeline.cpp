@@ -853,7 +853,11 @@ int lower_and_emit_object(lir::LProgram& prog,
         if (opts.internalize_program && llvm_module->getFunction("main") &&
             !llvm_module->getFunction("main")->isDeclaration())
             internalize_program_functions(*llvm_module);
-        apply_archive_fn_attrs(*llvm_module);
+        // Only a program imports its archives' attributes. A library publishes what it
+        // infers from its OWN code: were it to import too, its archive would depend on
+        // which of its dependencies' archives were final when it was built (a pipelined
+        // build reads metadata archives, which carry no attributes; pipeline_gate).
+        if (opts.internalize_program) apply_archive_fn_attrs(*llvm_module);
         optimise(*llvm_module, *target_machine, opts, OptStage::PerModule);
         if (!opts.internalize_program) publish_fn_attrs(*llvm_module);
     }
@@ -973,7 +977,7 @@ int finish_codegen_units(LoweredUnits& lu) {
         auto& m = lu.mods[size_t(i)];
         auto tm = make_target_machine(*m, opts);
         if (!tm) { failed.store(true); return; }
-        if (opts.opt_level > 0) apply_archive_fn_attrs(*m);
+        // A library's units import no archive attributes (see lower_and_emit_object).
         auto summary = optimise(*m, *tm, opts, OptStage::ThinPreLink);
         llvm::raw_svector_ostream os(bitcode[size_t(i)]);
         llvm::WriteBitcodeToFile(*m, os, false, summary.get());
