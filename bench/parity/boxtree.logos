@@ -1,0 +1,33 @@
+package b_boxtree;
+// Idiomatic kernel: an enum tree of Boxes built and summed recursively. Twin: boxtree.rs.
+
+extern fn logos_argc() -> i32;
+extern fn printf(fmt: *const u8, ...) -> i32;
+extern fn logos_argv() -> *const *const u8;
+fn reps() -> i64 {
+    unsafe {
+        if logos_argc() < 2i32 { return 1i64; }
+        let p: *const *const u8 = (logos_argv() as i64 + 8i64) as *const *const u8;
+        let s: *const u8 = p[0];
+        let mut n: i64 = 0; let mut i: i64 = 0;
+        while s[i] != 0u8 { n = n * 10i64 + (s[i] as i64 - 48i64); i = i + 1; }
+        return n;
+    }
+}
+
+enum Tree { Leaf, Node(Box<Tree>, i64, Box<Tree>) }
+fn build(d: i64, v: i64) -> Tree { if d == 0 { Tree::Leaf } else { Tree::Node(Box::new(build(d - 1, v * 2)), v, Box::new(build(d - 1, v * 2 + 1))) } }
+fn sum(t: &Tree) -> i64 { match t { Tree::Leaf => 0, Tree::Node(l, v, r) => sum(l) + *v + sum(r) } }
+#[inline(never)]
+fn kernel(r: i64) -> i64 {
+    let mut acc: i64 = 0;
+    let mut k: i64 = 0;
+    while k < r { let t: Tree = build(10, k); acc = acc ^ sum(&t); k += 1; }
+    acc
+}
+fn main() -> i32 {
+    let v: i64 = kernel(reps());
+    let f: &str = "%ld\n";
+    unsafe { printf(f.as_ptr(), v); }
+    return 0;
+}
