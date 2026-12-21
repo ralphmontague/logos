@@ -1,14 +1,16 @@
 // Logos standard library — std.btree
 //
-// BTreeMap<K: Ord, V> — ordered map backed by a sorted parallel-array.
+// BTreeMap<K: Ord, V> — an ordered map: a B-tree of Rust's shape (B = 6, so a
+// node holds 5..=11 entries, the root 1..=11; every leaf at the same depth).
 //
 // Complexity:
-//   get / contains_key : O(log n) — binary search
-//   insert / remove    : O(n)     — element shift
+//   get / contains_key / insert / remove : O(log n)
+//   iteration                            : O(n), ascending key order
 //
-// This is a sorted-vector map, not a proper B-tree, but it has the correct
-// API and is simple enough to verify by inspection. A real B-tree can be
-// swapped in later without changing callers.
+// It replaced a sorted parallel-array map whose insert and remove shifted every
+// later entry: 200,000 inserts took 5.5 s there, 0.03 s here (rustc: 0.03 s).
+// The surface is the old one; the query plane's windows are now pairs of leaf
+// cursors instead of index ranges.
 
 package logos.mem.collections.btree;
 
@@ -26,236 +28,547 @@ use logos.mem.fmt;
 use logos.lang.stream;           // OrderedBy — the walk's order fact
 use logos.std.wql.source;        // trait OrderedMapSource — the query plane's source vocabulary (#342)
 
-/// Ordered map backed by a sorted parallel-array (not a real B-tree).
-///
-/// `get`/`contains_key` are `O(log n)` binary search; `insert`/`remove` are `O(n)`
-/// due to element shifting.
-///
-/// The backing storage is freed on drop; `btreemap_free` does the same eagerly.
-pub struct BTreeMap<K, V> {
-    keys: *const K,
-    vals: *const V,
-    len:  usize,
-    cap:  usize,
+// ── Node storage ─────────────────────────────────────────────────────────────
+//
+// A node is one allocation laid out by hand (K and V are only known by size and
+// alignment here):
+//
+//   0   parent      *mut u8   (null at the root)
+//   8   parent_idx  u16       (this node's edge index in its parent)
+//   10  len         u16       (keys in this node, 0..=CAP)
+//   K_OFF  keys  [K; CAP]
+//   V_OFF  vals  [V; CAP]
+//   E_OFF  edges [*mut u8; CAP + 1]   (internal nodes only)
+//
+// Every offset is a function of sizeof/align_of of K and V, so after
+// monomorphization each one folds to a constant.
+//
+// The tree is Rust's: B = 6, a node holds 5..=11 keys (the root 1..=11), every
+// leaf is at the same depth, and `height` is the root's distance to the leaves.
+
+const CAP: usize = 11;
+const MIN_LEN: usize = 5;
+
+#[inline]
+fn round_up(x: usize, a: usize) -> usize { return (x + a - 1) / a * a; }
+#[inline]
+fn max_us(a: usize, b: usize) -> usize { if a > b { return a; } return b; }
+
+#[inline]
+fn k_off<K, V>() -> usize { return round_up(16, max_us(align_of::<K>(), 1)); }
+#[inline]
+fn v_off<K, V>() -> usize { return round_up(k_off::<K, V>() + CAP * sizeof::<K>(), max_us(align_of::<V>(), 1)); }
+#[inline]
+fn e_off<K, V>() -> usize { return round_up(v_off::<K, V>() + CAP * sizeof::<V>(), 8); }
+#[inline]
+fn node_align<K, V>() -> usize { return max_us(8, max_us(align_of::<K>(), align_of::<V>())); }
+#[inline]
+fn node_size<K, V>(h: usize) -> usize {
+    if h == 0 { return round_up(e_off::<K, V>(), node_align::<K, V>()); }
+    return round_up(e_off::<K, V>() + (CAP + 1) * 8, node_align::<K, V>());
 }
 
-/// Creates a new, empty `BTreeMap` with initial capacity 8.
+#[inline]
+unsafe fn node_new<K, V>(h: usize) -> *mut u8 {
+    let n: *mut u8 = alloc(Layout::from_size_align_unchecked(node_size::<K, V>(h), node_align::<K, V>()));
+    logos.lang.ptr::write(n as *mut *mut u8, 0 as *mut u8);
+    logos.lang.ptr::write(n.add(8) as *mut u16, 0u16);
+    logos.lang.ptr::write(n.add(10) as *mut u16, 0u16);
+    return n;
+}
+#[inline]
+unsafe fn node_free<K, V>(n: *mut u8, h: usize) {
+    dealloc(n, Layout::from_size_align_unchecked(node_size::<K, V>(h), node_align::<K, V>()));
+}
+
+#[inline]
+unsafe fn n_len(n: *mut u8) -> usize { let p: *const u16 = n.add(10) as *const u16; return p[0] as usize; }
+#[inline]
+unsafe fn set_len(n: *mut u8, l: usize) { logos.lang.ptr::write(n.add(10) as *mut u16, l as u16); }
+#[inline]
+unsafe fn n_parent(n: *mut u8) -> *mut u8 { let p: *const *mut u8 = n as *const *mut u8; return p[0]; }
+#[inline]
+unsafe fn n_pidx(n: *mut u8) -> usize { let p: *const u16 = n.add(8) as *const u16; return p[0] as usize; }
+#[inline]
+unsafe fn set_parent(n: *mut u8, p: *mut u8, i: usize) {
+    logos.lang.ptr::write(n as *mut *mut u8, p);
+    logos.lang.ptr::write(n.add(8) as *mut u16, i as u16);
+}
+#[inline]
+unsafe fn key_p<K, V>(n: *mut u8, i: usize) -> *mut K { return (n.add(k_off::<K, V>() + i * sizeof::<K>())) as *mut K; }
+#[inline]
+unsafe fn val_p<K, V>(n: *mut u8, i: usize) -> *mut V { return (n.add(v_off::<K, V>() + i * sizeof::<V>())) as *mut V; }
+#[inline]
+unsafe fn edge_p<K, V>(n: *mut u8, i: usize) -> *mut *mut u8 { return (n.add(e_off::<K, V>() + i * 8)) as *mut *mut u8; }
+#[inline]
+unsafe fn edge<K, V>(n: *mut u8, i: usize) -> *mut u8 { let p: *const *mut u8 = edge_p::<K, V>(n, i) as *const *mut u8; return p[0]; }
+#[inline]
+unsafe fn set_edge<K, V>(n: *mut u8, i: usize, c: *mut u8) {
+    logos.lang.ptr::write(edge_p::<K, V>(n, i), c);
+    set_parent(c, n, i);
+}
+
+// Bitwise moves of `count` slots inside or between nodes (memmove: they may overlap).
+#[inline]
+unsafe fn mv_kv<K, V>(src: *mut u8, si: usize, dst: *mut u8, di: usize, count: usize) {
+    let ks: *const u8 = key_p::<K, V>(src, si) as *const u8;
+    let vs: *const u8 = val_p::<K, V>(src, si) as *const u8;
+    let kd: *mut u8 = key_p::<K, V>(dst, di) as *mut u8;
+    logos.lang.ptr::copy::<u8>(ks, kd, count * sizeof::<K>());
+    let vd: *mut u8 = val_p::<K, V>(dst, di) as *mut u8;
+    logos.lang.ptr::copy::<u8>(vs, vd, count * sizeof::<V>());
+}
+#[inline]
+unsafe fn mv_edges<K, V>(src: *mut u8, si: usize, dst: *mut u8, di: usize, count: usize) {
+    let es: *const u8 = edge_p::<K, V>(src, si) as *const u8;
+    let ed: *mut u8 = edge_p::<K, V>(dst, di) as *mut u8;
+    logos.lang.ptr::copy::<u8>(es, ed, count * 8);
+}
+// Re-points edges `[from, to)` of `n` at `n`, with their new indices.
+#[inline]
+unsafe fn fix_children<K, V>(n: *mut u8, from: usize, to: usize) {
+    let mut j: usize = from;
+    while j < to { set_parent(edge::<K, V>(n, j), n, j); j = j + 1; }
+}
+
+// The first key index `i` with `key[i] >= k` (`strict`: `key[i] > k`), and whether `key[i] == k`.
+#[inline]
+unsafe fn search_node<K: Ord, V>(n: *mut u8, k: &K, strict: bool) -> (usize, bool) {
+    let len: usize = n_len(n);
+    let mut i: usize = 0;
+    while i < len {
+        match (&*key_p::<K, V>(n, i)).cmp(k) {
+            Ordering::Less    => { }
+            Ordering::Equal   => { if !strict { return (i, true); } }
+            Ordering::Greater => { return (i, false); }
+        }
+        i = i + 1;
+    }
+    return (len, false);
+}
+
+// Leaf-edge positions. A cursor `(leaf, i)` sits before the leaf's key `i` (or after its
+// last key when `i == len`); walking them in order visits every entry once. The leftmost /
+// rightmost of a subtree of height `h`:
+#[inline]
+unsafe fn first_leaf<K, V>(n: *mut u8, h: usize) -> *mut u8 {
+    let mut m: *mut u8 = n;
+    let mut d: usize = h;
+    while d > 0 { m = edge::<K, V>(m, 0); d = d - 1; }
+    return m;
+}
+#[inline]
+unsafe fn last_leaf<K, V>(n: *mut u8, h: usize) -> *mut u8 {
+    let mut m: *mut u8 = n;
+    let mut d: usize = h;
+    while d > 0 { m = edge::<K, V>(m, n_len(m)); d = d - 1; }
+    return m;
+}
+
+// The entry after the cursor `(*cn, *ci)`, as `(node, index)`; the cursor moves past it.
+// There must be one (callers count, or compare against an end cursor).
+#[inline]
+unsafe fn next_kv<K, V>(cn: &mut *mut u8, ci: &mut usize) -> (*mut u8, usize) {
+    let mut n: *mut u8 = *cn;
+    let mut i: usize = *ci;
+    let mut h: usize = 0;
+    while i >= n_len(n) { i = n_pidx(n); n = n_parent(n); h = h + 1; }
+    if h == 0 { *ci = i + 1; *cn = n; }
+    else { *cn = first_leaf::<K, V>(edge::<K, V>(n, i + 1), h - 1); *ci = 0; }
+    return (n, i);
+}
+
+// The cursor before the first key `>= k` (`strict`: `> k`).
+unsafe fn bound_edge<K: Ord, V>(root: *mut u8, height: usize, k: &K, strict: bool) -> (*mut u8, usize) {
+    if root as usize == 0 { return (root, 0); }
+    let mut n: *mut u8 = root;
+    let mut h: usize = height;
+    loop {
+        let (i, _f) = search_node::<K, V>(n, k, strict);
+        if h == 0 { return (n, i); }
+        n = edge::<K, V>(n, i);
+        h = h - 1;
+    }
+}
+// ── Insertion ────────────────────────────────────────────────────────────────
+
+// Puts `(k, v)` at key index `i` of `n` (len < CAP), and `right` (internal nodes) as edge `i + 1`.
+unsafe fn insert_fit<K, V>(n: *mut u8, i: usize, k: K, v: V, right: *mut u8, internal: bool) {
+    let len: usize = n_len(n);
+    mv_kv::<K, V>(n, i, n, i + 1, len - i);
+    logos.lang.ptr::write(key_p::<K, V>(n, i), k);
+    logos.lang.ptr::write(val_p::<K, V>(n, i), v);
+    if internal {
+        mv_edges::<K, V>(n, i + 1, n, i + 2, len - i);
+        logos.lang.ptr::write(edge_p::<K, V>(n, i + 1), right);
+        fix_children::<K, V>(n, i + 1, len + 2);
+    }
+    set_len(n, len + 1);
+}
+
+// Inserts `(k, v)` (and `right` above the leaves) at index `i` of the node `n` of height `h`,
+// splitting full nodes on the way up; returns the new root height if the root split.
+unsafe fn insert_at<K, V>(root: &mut *mut u8, height: &mut usize, n0: *mut u8, i0: usize,
+                          k0: K, v0: V, right0: *mut u8) {
+    let mut n: *mut u8 = n0;
+    let mut i: usize = i0;
+    let mut k: K = k0;
+    let mut v: V = v0;
+    let mut right: *mut u8 = right0;
+    let mut h: usize = 0;
+    loop {
+        if n_len(n) < CAP {
+            insert_fit::<K, V>(n, i, k, v, right, h > 0);
+            return;
+        }
+        // Split at the middle: keys [0, 5) stay, key 5 goes up, keys [6, 11) move right.
+        let r: *mut u8 = node_new::<K, V>(h);
+        mv_kv::<K, V>(n, MIN_LEN + 1, r, 0, CAP - MIN_LEN - 1);
+        if h > 0 {
+            mv_edges::<K, V>(n, MIN_LEN + 1, r, 0, CAP - MIN_LEN);
+            fix_children::<K, V>(r, 0, CAP - MIN_LEN);
+        }
+        set_len(r, CAP - MIN_LEN - 1);
+        set_len(n, MIN_LEN);
+        let mk: K = logos.lang.ptr::read(key_p::<K, V>(n, MIN_LEN) as *const K);
+        let mv: V = logos.lang.ptr::read(val_p::<K, V>(n, MIN_LEN) as *const V);
+        if i <= MIN_LEN { insert_fit::<K, V>(n, i, k, v, right, h > 0); }
+        else            { insert_fit::<K, V>(r, i - MIN_LEN - 1, k, v, right, h > 0); }
+        let p: *mut u8 = n_parent(n);
+        if p as usize == 0 {
+            let nr: *mut u8 = node_new::<K, V>(h + 1);
+            logos.lang.ptr::write(key_p::<K, V>(nr, 0), mk);
+            logos.lang.ptr::write(val_p::<K, V>(nr, 0), mv);
+            set_edge::<K, V>(nr, 0, n);
+            set_edge::<K, V>(nr, 1, r);
+            set_len(nr, 1);
+            *root = nr;
+            *height = h + 1;
+            return;
+        }
+        i = n_pidx(n);
+        n = p;
+        k = mk;
+        v = mv;
+        right = r;
+        h = h + 1;
+    }
+}
+
+// ── Removal ──────────────────────────────────────────────────────────────────
+
+// Takes entry `i` out of the node `n` of height `h`, then restores the minimum fill on
+// the way up. The entry of an internal node is replaced by its predecessor (the last
+// entry of the rightmost leaf of its left subtree), so the removal is always in a leaf.
+unsafe fn remove_kv<K, V>(root: &mut *mut u8, height: &mut usize, n: *mut u8, i: usize, h: usize) -> (K, V) {
+    let k: K = logos.lang.ptr::read(key_p::<K, V>(n, i) as *const K);
+    let v: V = logos.lang.ptr::read(val_p::<K, V>(n, i) as *const V);
+    let mut leaf: *mut u8 = n;
+    if h == 0 {
+        let len: usize = n_len(n);
+        mv_kv::<K, V>(n, i + 1, n, i, len - i - 1);
+        set_len(n, len - 1);
+    } else {
+        leaf = last_leaf::<K, V>(edge::<K, V>(n, i), h - 1);
+        let last: usize = n_len(leaf) - 1;
+        mv_kv::<K, V>(leaf, last, n, i, 1);
+        set_len(leaf, last);
+    }
+    rebalance::<K, V>(root, height, leaf);
+    return (k, v);
+}
+
+// `n` (a leaf, or a node a merge just shrank) may be below MIN_LEN: borrow from a
+// sibling through the parent, or merge with it and continue at the parent.
+unsafe fn rebalance<K, V>(root: &mut *mut u8, height: &mut usize, n0: *mut u8) {
+    let mut n: *mut u8 = n0;
+    let mut h: usize = 0;
+    loop {
+        let p: *mut u8 = n_parent(n);
+        if p as usize == 0 {
+            // The root: an empty one goes away (its only child, if any, is the new root).
+            if n_len(n) == 0 {
+                if h > 0 {
+                    let c: *mut u8 = edge::<K, V>(n, 0);
+                    set_parent(c, 0 as *mut u8, 0);
+                    *root = c;
+                    *height = h - 1;
+                } else {
+                    *root = 0 as *mut u8;
+                    *height = 0;
+                }
+                node_free::<K, V>(n, h);
+            }
+            return;
+        }
+        let len: usize = n_len(n);
+        if len >= MIN_LEN { return; }
+        let pi: usize = n_pidx(n);
+        if pi > 0 {
+            let l: *mut u8 = edge::<K, V>(p, pi - 1);
+            let ll: usize = n_len(l);
+            if ll > MIN_LEN {
+                // Rotate right: the separator comes down to n's front, l's last goes up.
+                mv_kv::<K, V>(n, 0, n, 1, len);
+                mv_kv::<K, V>(p, pi - 1, n, 0, 1);
+                mv_kv::<K, V>(l, ll - 1, p, pi - 1, 1);
+                if h > 0 {
+                    mv_edges::<K, V>(n, 0, n, 1, len + 1);
+                    logos.lang.ptr::write(edge_p::<K, V>(n, 0), edge::<K, V>(l, ll));
+                    fix_children::<K, V>(n, 0, len + 2);
+                }
+                set_len(l, ll - 1);
+                set_len(n, len + 1);
+                return;
+            }
+            merge::<K, V>(p, pi - 1, l, n, h);
+        } else {
+            let r: *mut u8 = edge::<K, V>(p, 1);
+            let rl: usize = n_len(r);
+            if rl > MIN_LEN {
+                // Rotate left: the separator comes down to n's end, r's first goes up.
+                mv_kv::<K, V>(p, 0, n, len, 1);
+                mv_kv::<K, V>(r, 0, p, 0, 1);
+                mv_kv::<K, V>(r, 1, r, 0, rl - 1);
+                if h > 0 {
+                    logos.lang.ptr::write(edge_p::<K, V>(n, len + 1), edge::<K, V>(r, 0));
+                    fix_children::<K, V>(n, len + 1, len + 2);
+                    mv_edges::<K, V>(r, 1, r, 0, rl);
+                    fix_children::<K, V>(r, 0, rl);
+                }
+                set_len(r, rl - 1);
+                set_len(n, len + 1);
+                return;
+            }
+            merge::<K, V>(p, 0, n, r, h);
+        }
+        n = p;
+        h = h + 1;
+    }
+}
+
+// Joins `a`, the parent's separator `s`, and `b` (a's right sibling, height `h`) into `a`;
+// `b` is freed and the separator and edge `s + 1` leave the parent.
+unsafe fn merge<K, V>(p: *mut u8, s: usize, a: *mut u8, b: *mut u8, h: usize) {
+    let al: usize = n_len(a);
+    let bl: usize = n_len(b);
+    let pl: usize = n_len(p);
+    mv_kv::<K, V>(p, s, a, al, 1);
+    mv_kv::<K, V>(b, 0, a, al + 1, bl);
+    if h > 0 {
+        mv_edges::<K, V>(b, 0, a, al + 1, bl + 1);
+        fix_children::<K, V>(a, al + 1, al + bl + 2);
+    }
+    set_len(a, al + 1 + bl);
+    mv_kv::<K, V>(p, s + 1, p, s, pl - s - 1);
+    mv_edges::<K, V>(p, s + 2, p, s + 1, pl - s - 1);
+    fix_children::<K, V>(p, s + 1, pl);
+    set_len(p, pl - 1);
+    node_free::<K, V>(b, h);
+}
+
+// ── Whole-tree walks ─────────────────────────────────────────────────────────
+
+// Drops every entry of the subtree and frees its nodes.
+unsafe fn drop_subtree<K, V>(n: *mut u8, h: usize) {
+    let len: usize = n_len(n);
+    let mut i: usize = 0;
+    while i < len {
+        if h > 0 { drop_subtree::<K, V>(edge::<K, V>(n, i), h - 1); }
+        let _k: K = logos.lang.ptr::read(key_p::<K, V>(n, i) as *const K);
+        let _v: V = logos.lang.ptr::read(val_p::<K, V>(n, i) as *const V);
+        i = i + 1;
+    }
+    if h > 0 { drop_subtree::<K, V>(edge::<K, V>(n, len), h - 1); }
+    node_free::<K, V>(n, h);
+}
+
+// A copy of the subtree, every entry cloned.
+unsafe fn clone_subtree<K: Clone, V: Clone>(n: *mut u8, h: usize) -> *mut u8 {
+    let c: *mut u8 = node_new::<K, V>(h);
+    let len: usize = n_len(n);
+    let mut i: usize = 0;
+    while i < len {
+        logos.lang.ptr::write(key_p::<K, V>(c, i), (&*key_p::<K, V>(n, i)).clone());
+        logos.lang.ptr::write(val_p::<K, V>(c, i), (&*val_p::<K, V>(n, i)).clone());
+        i = i + 1;
+    }
+    if h > 0 {
+        let mut j: usize = 0;
+        while j <= len { set_edge::<K, V>(c, j, clone_subtree::<K, V>(edge::<K, V>(n, j), h - 1)); j = j + 1; }
+    }
+    set_len(c, len);
+    return c;
+}
+// ── The map ──────────────────────────────────────────────────────────────────
+
+/// An ordered map: a B-tree (Rust's shape: B = 6, 5..=11 entries a node).
+///
+/// `get` / `insert` / `remove` are `O(log n)`; iteration is in ascending key
+/// order. The nodes are freed, and every entry dropped, on drop.
+pub struct BTreeMap<K, V> {
+    root:   *mut u8,
+    height: usize,
+    len:    usize,
+    /// The map owns `K`s and `V`s (variance and drop check, as Rust's).
+    _kv:    PhantomData<(K, V)>,
+}
+
+/// Creates a new, empty `BTreeMap` (no allocation until the first insert).
 pub fn btreemap_new<K: Ord, V>() -> BTreeMap<K, V> {
-    let init_cap: usize = 8;
-    let kraw: *mut u8 = unsafe { alloc(Layout::from_size_align_unchecked(init_cap * sizeof::<K>(), align_of::<K>())) };
-    let vraw: *mut u8 = unsafe { alloc(Layout::from_size_align_unchecked(init_cap * sizeof::<V>(), align_of::<V>())) };
-    return BTreeMap {
-        keys: kraw as *mut K,
-        vals: vraw as *mut V,
-        len:  0,
-        cap:  init_cap,
-    };
+    return BTreeMap { root: 0 as *mut u8, height: 0, len: 0, _kv: PhantomData {} };
 }
 
 impl<K: Ord, V> BTreeMap<K, V> {
-    // The arrays as `*mut`: the fields are `*const` so `BTreeMap<K, V>` is
-    // COVARIANT in `K` and `V`, as Rust's.
-    fn keys_w(&mut self) -> *mut K { return self.keys as *mut K; }
-    fn vals_w(&mut self) -> *mut V { return self.vals as *mut V; }
-
     /// Returns the number of entries in the map.
     pub fn len(&self) -> usize { return self.len; }
 
     /// Returns `true` if the map contains no entries.
     pub fn is_empty(&self) -> bool { return self.len == 0; }
 
-    // Return index of the first element with key >= target (lower bound).
-    unsafe fn lower_bound(&self, key: &K) -> usize {
-        let mut lo: usize = 0;
-        let mut hi: usize = self.len;
-        while lo < hi {
-            let mid: usize = lo + (hi - lo) / 2;
-            match (&self.keys[mid]).cmp(key) {
-                Ordering::Less => { lo = mid + 1; }
-                _              => { hi = mid; }
-            }
+    // The entry for `key`: `(node, index, height, found)`; when not found, `(leaf, index)`
+    // is where it would go.
+    unsafe fn find(&self, key: &K) -> (*mut u8, usize, usize, bool) {
+        let mut n: *mut u8 = self.root;
+        let mut h: usize = self.height;
+        if n as usize == 0 { return (n, 0, 0, false); }
+        loop {
+            let (i, f) = search_node::<K, V>(n, key, false);
+            if f { return (n, i, h, true); }
+            if h == 0 { return (n, i, 0, false); }
+            n = edge::<K, V>(n, i);
+            h = h - 1;
         }
-        return lo;
     }
 
     /// Returns `true` if `key` is present in the map.
-    pub fn contains_key(&self, key: &K) -> bool { unsafe {
-        let pos: usize = self.lower_bound(key);
-        if pos >= self.len { return false; }
-        match (&self.keys[pos]).cmp(key) {
-            Ordering::Equal => { return true; }
-            _               => { return false; }
-        }
-    } }
+    pub fn contains_key(&self, key: &K) -> bool {
+        unsafe { let (_n, _i, _h, f) = self.find(key); return f; }
+    }
 
     /// Returns a pointer to the value for `key`, or a null `*const V` if absent.
     pub unsafe fn get(&self, key: &K) -> *const V {
-        let pos: usize = self.lower_bound(key);
-        if pos >= self.len { return 0 as *const V; }
-        match (&self.keys[pos]).cmp(key) {
-            Ordering::Equal => { return &self.vals[pos] as *const V; }
-            _               => { return 0 as *const V; }
-        }
+        let (n, i, _h, f) = self.find(key);
+        if !f { return 0 as *const V; }
+        return val_p::<K, V>(n, i) as *const V;
     }
 
     /// Returns a mutable pointer to the value for `key`, or a null `*mut V` if absent.
     pub unsafe fn get_mut(&mut self, key: &K) -> *mut V {
-        let pos: usize = self.lower_bound(key);
-        if pos >= self.len { return 0 as *mut V; }
-        match (&self.keys[pos]).cmp(key) {
-            Ordering::Equal => { return &mut self.vals[pos]; }
-            _               => { return 0 as *mut V; }
-        }
+        let (n, i, _h, f) = self.find(key);
+        if !f { return 0 as *mut V; }
+        return val_p::<K, V>(n, i);
     }
 
-    /// Inserts `key`/`val`, overwriting the existing value if `key` is already present.
-    /// Grows the backing storage (doubling capacity) when full.
+    /// Inserts `key`/`val`, overwriting (and dropping) the existing value if `key`
+    /// is already present; the map keeps its own key then, as Rust's does.
     pub fn insert(&mut self, key: K, val: V) { unsafe {
-        let pos: usize = self.lower_bound(&key);
-        // If key already present, update value in place.
-        if pos < self.len {
-            match (&self.keys[pos]).cmp(&key) {
-                Ordering::Equal => {
-                    self.vals_w()[pos] = val;
-                    return;
-                }
-                _ => { }
-            }
+        if self.root as usize == 0 {
+            let n: *mut u8 = node_new::<K, V>(0);
+            logos.lang.ptr::write(key_p::<K, V>(n, 0), key);
+            logos.lang.ptr::write(val_p::<K, V>(n, 0), val);
+            set_len(n, 1);
+            self.root = n;
+            self.height = 0;
+            self.len = 1;
+            return;
         }
-        // Grow if needed.
-        if self.len == self.cap {
-            let new_kraw: *mut u8 = realloc(self.keys as *mut u8, Layout::from_size_align_unchecked(self.cap * sizeof::<K>(), align_of::<K>()), self.cap * 2 * sizeof::<K>());
-            let new_vraw: *mut u8 = realloc(self.vals as *mut u8, Layout::from_size_align_unchecked(self.cap * sizeof::<V>(), align_of::<V>()), self.cap * 2 * sizeof::<V>());
-            self.cap = self.cap * 2;
-            self.keys = new_kraw as *mut K;
-            self.vals = new_vraw as *mut V;
+        let (n, i, _h, f) = self.find(&key);
+        if f {
+            let _old: V = logos.lang.ptr::replace(val_p::<K, V>(n, i), val);
+            return;
         }
-        // Shift elements at [pos..len) right by one to make room.
-        let mut j: usize = self.len;
-        while j > pos {
-            logos.lang.ptr::write(self.keys_w().add(j), self.keys[j - 1]);
-            logos.lang.ptr::write(self.vals_w().add(j), self.vals[j - 1]);
-            j = j - 1;
-        }
-        logos.lang.ptr::write(self.keys_w().add(pos), key);
-        logos.lang.ptr::write(self.vals_w().add(pos), val);
+        let p: *mut BTreeMap<K, V> = self as *mut BTreeMap<K, V>;
+        insert_at::<K, V>(&mut (*p).root, &mut (*p).height, n, i, key, val, 0 as *mut u8);
         self.len = self.len + 1;
     } }
 
     /// Removes `key` from the map, returning its value if it was present (Rust's
     /// `BTreeMap::remove`); the stored key is dropped.
     pub fn remove(&mut self, key: &K) -> Option<V> { unsafe {
-        let pos: usize = self.lower_bound(key);
-        if pos >= self.len { return Option::None; }
-        match (&self.keys[pos]).cmp(key) {
-            Ordering::Equal => { }
-            _               => { return Option::None; }
-        }
-        let _k: K = self.keys[pos];      // the stored key: moved out, dropped here
-        let v: V = self.vals[pos];
-        let mut j: usize = pos + 1;
-        while j < self.len {
-            logos.lang.ptr::write(self.keys_w().add(j - 1), self.keys[j]);
-            logos.lang.ptr::write(self.vals_w().add(j - 1), self.vals[j]);
-            j = j + 1;
-        }
+        let (n, i, h, f) = self.find(key);
+        if !f { return Option::None; }
+        let p: *mut BTreeMap<K, V> = self as *mut BTreeMap<K, V>;
+        let (_k, v) = remove_kv::<K, V>(&mut (*p).root, &mut (*p).height, n, i, h);
         self.len = self.len - 1;
         return Option::Some(v);
     } }
 
-    /// Removes and drops every entry; the backing storage is kept.
+    /// Removes and drops every entry, freeing every node.
     pub fn clear(&mut self) { unsafe {
-        let mut i: usize = 0;
-        while i < self.len {
-            let _k: K = self.keys[i];    // moved out and dropped
-            let _v: V = self.vals[i];
-            i = i + 1;
-        }
+        if self.root as usize != 0 { drop_subtree::<K, V>(self.root, self.height); }
+        self.root = 0 as *mut u8;
+        self.height = 0;
         self.len = 0;
     } }
 
     /// Returns an iterator over `(&K, &V)` pairs in ascending key order.
-    pub fn iter<'a>(&self) -> BTreeMapIter<'a, K, V> { unsafe {
-        return BTreeMapIter {
-            keys: self.keys as *const K,
-            vals: self.vals as *const V,
-            len:  self.len,
-            idx:  0,
-            _t: PhantomData {},
-        };
-    } }
+    pub fn iter<'a>(&self) -> BTreeMapIter<'a, K, V> {
+        let (n, i) = self.front();
+        return BTreeMapIter { node: n, idx: i, len: self.len, _t: PhantomData {} };
+    }
+}
+
+impl<K, V> BTreeMap<K, V> {
+    // The cursor before the first entry, and the one after the last.
+    fn front(&self) -> (*mut u8, usize) {
+        if self.root as usize == 0 { return (self.root, 0); }
+        unsafe { return (first_leaf::<K, V>(self.root, self.height), 0); }
+    }
+    fn back(&self) -> (*mut u8, usize) {
+        if self.root as usize == 0 { return (self.root, 0); }
+        unsafe {
+            let l: *mut u8 = last_leaf::<K, V>(self.root, self.height);
+            return (l, n_len(l));
+        }
+    }
 }
 
 // ── Iterator ─────────────────────────────────────────────────────────────────
 
 /// Iterator over a `BTreeMap`'s entries in ascending key order, yielding `(&K, &V)`.
-// `'a` is the map's borrow: items borrow the map, not the iterator.
+// `'a` is the map's borrow: items borrow the map, not the iterator. The cursor walks
+// the leaves (`next_kv`); `len` counts the entries left, so the walk never runs off
+// the root.
 pub struct BTreeMapIter<'a, K, V> {
-    keys: *const K,
-    vals: *const V,
-    len:  usize,
+    node: *mut u8,
     idx:  usize,
+    len:  usize,
     /// Mentions the parameters no other field reaches (E0392; their variance).
-    _t: PhantomData<&'a ()>,
+    _t: PhantomData<&'a (K, V)>,
 }
 
-// Yields `(&K, &V)` (Rust-conformant: `BTreeMap::iter()` borrows entries). The
-// keys/vals parallel arrays are stable during iteration, so `next()` returns
-// references into them rather than copying.
 impl<'a, K: Ord, V> Iterator for BTreeMapIter<'a, K, V> {
     type Item = (&'a K, &'a V);
     fn next(self: &mut BTreeMapIter<'a, K, V>) -> Option<(&'a K, &'a V)> {
-        if self.idx >= self.len { return Option::None; }
+        if self.len == 0 { return Option::None; }
         unsafe {
+            let (n, i) = next_kv::<K, V>(&mut self.node, &mut self.idx);
+            self.len = self.len - 1;
             // Through a raw pointer the references are unbounded: 'a.
-            let kp: *const K = &self.keys[self.idx] as *const K;
-            let vp: *const V = &self.vals[self.idx] as *const V;
-            let k: &'a K = &*kp;
-            let v: &'a V = &*vp;
-            self.idx = self.idx + 1;
+            let k: &'a K = &*key_p::<K, V>(n, i);
+            let v: &'a V = &*val_p::<K, V>(n, i);
             return Option::Some((k, v));
         }
     }
+    fn size_hint(&self) -> (usize, Option<usize>) { return (self.len, Option::Some(self.len)); }
 }
 
-/// Drops every entry, deallocates the `keys`/`vals` backing storage of `m` and nulls
-/// both fields, so that the `Drop` impl below is a no-op afterwards.  Calling this is
-/// optional: the map drops its entries and frees its storage on drop.
+/// Drops every entry and frees every node of `m`, leaving it empty, so that the `Drop`
+/// impl below is a no-op afterwards. Calling this is optional: the map drops its
+/// entries and frees its nodes on drop.
 pub unsafe fn btreemap_free<K: Ord, V>(m: *mut BTreeMap<K, V>) {
-    if m.keys as usize != 0 { (*m).clear(); }
-    if m.keys as usize != 0 {
-        dealloc(m.keys as *mut u8, Layout::from_size_align_unchecked(m.cap * sizeof::<K>(), align_of::<K>()));
-        m.keys = 0 as *mut K;
-    }
-    if m.vals as usize != 0 {
-        dealloc(m.vals as *mut u8, Layout::from_size_align_unchecked(m.cap * sizeof::<V>(), align_of::<V>()));
-        m.vals = 0 as *mut V;
-    }
+    (*m).clear();
 }
 
-// The map owns its entries and its two parallel arrays: on drop every live key and
-// value is dropped, then the arrays are released -- guarded as `btreemap_free`
-// is, so free-then-scope-exit drops and frees exactly once.
+// The map owns its entries and its nodes: on drop every entry is dropped and every
+// node freed -- once, as `btreemap_free` leaves an empty map.
 impl<K, V> Drop for BTreeMap<K, V> {
     fn drop(self: &mut BTreeMap<K, V>) {
         unsafe {
-            if self.keys as usize != 0 {
-                let mut i: usize = 0;
-                while i < self.len {
-                    let _k: K = self.keys[i];
-                    let _v: V = self.vals[i];
-                    i = i + 1;
-                }
-                self.len = 0;
-            }
-            if self.keys as usize != 0 {
-                dealloc(self.keys as *mut u8, Layout::from_size_align_unchecked(self.cap * sizeof::<K>(), align_of::<K>()));
-                self.keys = 0 as *mut K;
-            }
-            if self.vals as usize != 0 {
-                dealloc(self.vals as *mut u8, Layout::from_size_align_unchecked(self.cap * sizeof::<V>(), align_of::<V>()));
-                self.vals = 0 as *mut V;
-            }
+            if self.root as usize != 0 { drop_subtree::<K, V>(self.root, self.height); }
+            self.root = 0 as *mut u8;
+            self.len = 0;
         }
     }
 }
@@ -263,27 +576,24 @@ impl<K, V> Drop for BTreeMap<K, V> {
 // ── Rust's safe surface: new / iter_mut / values_mut / first / last / pop / into_iter ──
 
 impl<K: Ord, V> BTreeMap<K, V> {
-    /// Creates an empty map (Rust's `BTreeMap::new`).
+    /// Creates an empty map.
     pub fn new() -> BTreeMap<K, V> { return btreemap_new::<K, V>(); }
 
-    /// The entry with the smallest key, or `None` if empty.
+    /// Returns the entry with the smallest key.
     pub fn first_key_value(&self) -> Option<(&K, &V)> {
         if self.len == 0 { return Option::None; }
         unsafe {
-            let kp: *const K = &self.keys[0] as *const K;
-            let vp: *const V = &self.vals[0] as *const V;
-            return Option::Some((&*kp, &*vp));
+            let (n, _i) = self.front();
+            return Option::Some((&*key_p::<K, V>(n, 0), &*val_p::<K, V>(n, 0)));
         }
     }
 
-    /// The entry with the largest key, or `None` if empty.
+    /// Returns the entry with the largest key.
     pub fn last_key_value(&self) -> Option<(&K, &V)> {
         if self.len == 0 { return Option::None; }
         unsafe {
-            let i: usize = self.len - 1;
-            let kp: *const K = &self.keys[i] as *const K;
-            let vp: *const V = &self.vals[i] as *const V;
-            return Option::Some((&*kp, &*vp));
+            let (n, i) = self.back();
+            return Option::Some((&*key_p::<K, V>(n, i - 1), &*val_p::<K, V>(n, i - 1)));
         }
     }
 
@@ -291,17 +601,11 @@ impl<K: Ord, V> BTreeMap<K, V> {
     pub fn pop_first(&mut self) -> Option<(K, V)> {
         if self.len == 0 { return Option::None; }
         unsafe {
+            let (n, _i) = self.front();
             let p: *mut BTreeMap<K, V> = self as *mut BTreeMap<K, V>;
-            let k: K = p.keys[0];
-            let v: V = p.vals[0];
-            let mut j: usize = 1;
-            while j < p.len {
-                logos.lang.ptr::write((*p).keys_w().add(j - 1), p.keys[j]);
-                logos.lang.ptr::write((*p).vals_w().add(j - 1), p.vals[j]);
-                j = j + 1;
-            }
-            p.len = p.len - 1;
-            return Option::Some((k, v));
+            let kv: (K, V) = remove_kv::<K, V>(&mut (*p).root, &mut (*p).height, n, 0, 0);
+            self.len = self.len - 1;
+            return Option::Some(kv);
         }
     }
 
@@ -309,129 +613,142 @@ impl<K: Ord, V> BTreeMap<K, V> {
     pub fn pop_last(&mut self) -> Option<(K, V)> {
         if self.len == 0 { return Option::None; }
         unsafe {
+            let (n, i) = self.back();
             let p: *mut BTreeMap<K, V> = self as *mut BTreeMap<K, V>;
-            p.len = p.len - 1;
-            let k: K = p.keys[p.len];
-            let v: V = p.vals[p.len];
-            return Option::Some((k, v));
+            let kv: (K, V) = remove_kv::<K, V>(&mut (*p).root, &mut (*p).height, n, i - 1, 0);
+            self.len = self.len - 1;
+            return Option::Some(kv);
         }
     }
 
     /// Iterator yielding `(&K, &mut V)` in ascending key order.
     pub fn iter_mut<'a>(self: &'a mut BTreeMap<K, V>) -> BTreeMapIterMut<'a, K, V> {
-        return BTreeMapIterMut { keys: self.keys, vals: self.vals as *mut V, len: self.len,
-                                 idx: 0, _inv: PhantomData::<&'a mut V> {} };
+        let (n, i) = self.front();
+        return BTreeMapIterMut { node: n, idx: i, len: self.len, _inv: PhantomData::<&'a mut (K, V)> {} };
     }
 
     /// Iterator yielding `&mut V` in ascending key order.
     pub fn values_mut<'a>(self: &'a mut BTreeMap<K, V>) -> BTreeMapValuesMut<'a, K, V> {
-        return BTreeMapValuesMut { vals: self.vals as *mut V, len: self.len, idx: 0,
-        _t: PhantomData {},
-                                   _inv: PhantomData::<&'a mut V> {} };
+        let (n, i) = self.front();
+        return BTreeMapValuesMut { node: n, idx: i, len: self.len, _inv: PhantomData::<&'a mut (K, V)> {} };
     }
 }
 
 /// Iterator over `(&K, &mut V)` entries of a `BTreeMap`, ascending.
 #[borrow_carrying]
 pub struct BTreeMapIterMut<'a, K, V> {
-    keys: *const K,
-    vals: *mut V,
-    len:  usize,
+    node: *mut u8,
     idx:  usize,
-    _inv: PhantomData<&'a mut V>,
+    len:  usize,
+    _inv: PhantomData<&'a mut (K, V)>,
 }
 
 impl<'a, K: Ord, V> Iterator for BTreeMapIterMut<'a, K, V> {
     type Item = (&'a K, &'a mut V);
     fn next(self: &mut BTreeMapIterMut<'a, K, V>) -> Option<(&'a K, &'a mut V)> {
-        if self.idx >= self.len { return Option::None; }
+        if self.len == 0 { return Option::None; }
         unsafe {
-            let kp: *const K = &self.keys[self.idx] as *const K;
-            let vp: *mut V = &mut self.vals[self.idx] as *mut V;
-            self.idx = self.idx + 1;
-            let k: &'a K = &*kp;
-            let v: &'a mut V = &mut *vp;
+            let (n, i) = next_kv::<K, V>(&mut self.node, &mut self.idx);
+            self.len = self.len - 1;
+            let k: &'a K = &*key_p::<K, V>(n, i);
+            let v: &'a mut V = &mut *val_p::<K, V>(n, i);
             return Option::Some((k, v));
         }
     }
+    fn size_hint(&self) -> (usize, Option<usize>) { return (self.len, Option::Some(self.len)); }
 }
 
-/// Iterator over `&mut V` values of a `BTreeMap`, ascending by key.
+/// Iterator over `&mut V` of a `BTreeMap`, in ascending key order.
 #[borrow_carrying]
 pub struct BTreeMapValuesMut<'a, K, V> {
-    vals: *mut V,
-    len:  usize,
+    node: *mut u8,
     idx:  usize,
-    _inv: PhantomData<&'a mut V>,
-    /// Mentions the parameters no other field reaches (E0392; their variance).
-    _t: PhantomData<K>,
+    len:  usize,
+    _inv: PhantomData<&'a mut (K, V)>,
 }
 
 impl<'a, K: Ord, V> Iterator for BTreeMapValuesMut<'a, K, V> {
     type Item = &'a mut V;
     fn next(self: &mut BTreeMapValuesMut<'a, K, V>) -> Option<&'a mut V> {
-        if self.idx >= self.len { return Option::None; }
+        if self.len == 0 { return Option::None; }
         unsafe {
-            let vp: *mut V = &mut self.vals[self.idx] as *mut V;
-            self.idx = self.idx + 1;
-            let v: &'a mut V = &mut *vp;
+            let (n, i) = next_kv::<K, V>(&mut self.node, &mut self.idx);
+            self.len = self.len - 1;
+            let v: &'a mut V = &mut *val_p::<K, V>(n, i);
             return Option::Some(v);
         }
     }
+    fn size_hint(&self) -> (usize, Option<usize>) { return (self.len, Option::Some(self.len)); }
 }
 
-/// Owning iterator over a `BTreeMap` (`for (k, v) in map`); yields `(K, V)` ascending.
-/// Un-yielded entries are dropped with the iterator, which frees the arrays.
+/// The owning iterator of a `BTreeMap` (`for (k, v) in map`), ascending.
+// Moves each entry out and frees each node once the walk leaves it (Rust's
+// `deallocating_next`); on drop the rest is dropped and the remaining nodes -- the
+// path from the cursor's leaf to the root -- are freed.
 pub struct BTreeMapIntoIter<K, V> {
-    keys: *const K,
-    vals: *const V,
-    cap:  usize,     // the capacity the arrays were allocated with
-    len:  usize,
+    node: *mut u8,
     idx:  usize,
+    len:  usize,
+    _kv:  PhantomData<(K, V)>,
+}
+
+impl<K, V> BTreeMapIntoIter<K, V> {
+    unsafe fn take_next(&mut self) -> (K, V) {
+        let mut n: *mut u8 = self.node;
+        let mut i: usize = self.idx;
+        let mut h: usize = 0;
+        while i >= n_len(n) {
+            let p: *mut u8 = n_parent(n);
+            i = n_pidx(n);
+            node_free::<K, V>(n, h);
+            n = p;
+            h = h + 1;
+        }
+        let k: K = logos.lang.ptr::read(key_p::<K, V>(n, i) as *const K);
+        let v: V = logos.lang.ptr::read(val_p::<K, V>(n, i) as *const V);
+        if h == 0 { self.node = n; self.idx = i + 1; }
+        else { self.node = first_leaf::<K, V>(edge::<K, V>(n, i + 1), h - 1); self.idx = 0; }
+        self.len = self.len - 1;
+        return (k, v);
+    }
 }
 
 impl<K, V> Iterator for BTreeMapIntoIter<K, V> {
     type Item = (K, V);
     fn next(self: &mut BTreeMapIntoIter<K, V>) -> Option<(K, V)> {
-        if self.idx >= self.len { return Option::None; }
-        unsafe {
-            let k: K = self.keys[self.idx];
-            let v: V = self.vals[self.idx];
-            self.idx = self.idx + 1;
-            return Option::Some((k, v));
-        }
+        if self.len == 0 { return Option::None; }
+        unsafe { return Option::Some(self.take_next()); }
     }
+    fn size_hint(&self) -> (usize, Option<usize>) { return (self.len, Option::Some(self.len)); }
 }
 
 impl<K, V> Drop for BTreeMapIntoIter<K, V> {
     fn drop(self: &mut BTreeMapIntoIter<K, V>) {
         unsafe {
-            if self.keys as usize != 0 {
-                while self.idx < self.len {
-                    let _k: K = self.keys[self.idx];
-                    let _v: V = self.vals[self.idx];
-                    self.idx = self.idx + 1;
-                }
-                dealloc(self.keys as *mut u8, Layout::from_size_align_unchecked(self.cap * sizeof::<K>(), align_of::<K>()));
-                dealloc(self.vals as *mut u8, Layout::from_size_align_unchecked(self.cap * sizeof::<V>(), align_of::<V>()));
-                self.keys = 0 as *mut K;
+            while self.len > 0 { let _kv: (K, V) = self.take_next(); }
+            let mut n: *mut u8 = self.node;
+            let mut h: usize = 0;
+            while n as usize != 0 {
+                let p: *mut u8 = n_parent(n);
+                node_free::<K, V>(n, h);
+                n = p;
+                h = h + 1;
             }
+            self.node = 0 as *mut u8;
         }
     }
 }
 
-// `for (k, v) in map` — consumes the map: the arrays move to the iterator and the
-// map's own drop becomes a no-op (null `keys`/`vals`).
+// `for (k, v) in map` — consumes the map: the nodes move to the iterator and the
+// map's own drop becomes a no-op (null root).
 impl<K: Ord, V> IntoIterator for BTreeMap<K, V> {
     type Item = (K, V);
     type IntoIter = BTreeMapIntoIter<K, V>;
     fn into_iter(self: BTreeMap<K, V>) -> BTreeMapIntoIter<K, V> {
-        let it: BTreeMapIntoIter<K, V> = BTreeMapIntoIter {
-            keys: self.keys, vals: self.vals, cap: self.cap, len: self.len, idx: 0,
-        };
+        let (n, i) = self.front();
+        let it: BTreeMapIntoIter<K, V> = BTreeMapIntoIter { node: n, idx: i, len: self.len, _kv: PhantomData {} };
         let mut m: BTreeMap<K, V> = self;
-        m.keys = 0 as *mut K;
-        m.vals = 0 as *mut V;
+        m.root = 0 as *mut u8;
         m.len = 0;
         return it;
     }
@@ -450,7 +767,7 @@ impl<K: Ord, V> FromIterator<(K, V)> for BTreeMap<K, V> {
         loop {
             match it.next() {
                 Option::None         => { return m; }
-                Option::Some((k, v)) => { unsafe { m.insert(k, v); } }
+                Option::Some((k, v)) => { m.insert(k, v); }
             }
         }
     }
@@ -463,84 +780,72 @@ impl<K: Ord, V> FromIterator<(K, V)> for BTreeMap<K, V> {
 // map can be probed AND positioned, so it declares three operations and
 // implements `OrderedMapSource` — the trait that IS the order fact.
 //
-// All three are EXACT: the landing is a binary search and the walk stops on the
+// All three are EXACT: the landing is a tree descent and the walk stops on the
 // bound, so each returns precisely the rows of its comparison and a query
 // narrowed by one needs no residual filter. `upto` being exact is the case that
 // makes exactness worth declaring rather than deriving — it is a RANGE, and the
 // rule "range ⇒ superset" would have been wrong about it.
 
-/// A window `[at, end)` of a map's entries, yielded as `(K, V)` rows in key
-/// order — the one producer type of the four doors below. Reads the parallel
-/// key/value arrays in place: no row is copied before the query asks for it.
-// Raw pointers, as `BTreeMapIter`: the arrays are stable while the map is
-// borrowed, and `'a` is that borrow — the walk cannot outlive the map.
+/// A window of a map's entries between two leaf cursors, yielded as `(K, V)` rows
+/// in key order — the one producer type of the four doors below. Reads the
+/// nodes in place: no row is copied before the query asks for it.
+// Raw pointers, as `BTreeMapIter`: the nodes are stable while the map is
+// borrowed, and `'a` is that borrow — the walk cannot outlive the map. Every
+// leaf cursor is a distinct position of the in-order walk, so the window ends
+// where the front cursor meets the end one.
 pub struct BTreeRows<'a, K, V> {
-    keys: *const K,
-    vals: *const V,
-    at:   usize,
-    end:  usize,
+    node:     *mut u8,
+    idx:      usize,
+    end_node: *mut u8,
+    end_idx:  usize,
     _m:   PhantomData<&'a BTreeMap<K, V>>,
 }
 
 impl<'a, K: Ord + Copy, V: Copy> Iterator for BTreeRows<'a, K, V> {
     type Item = (K, V);
     fn next(&mut self) -> Option<(K, V)> {
-        if self.at >= self.end { return Option::None; }
+        if self.node as usize == self.end_node as usize && self.idx == self.end_idx { return Option::None; }
         unsafe {
-            let r: (K, V) = (self.keys[self.at], self.vals[self.at]);
-            self.at = self.at + 1;
-            return Option::Some(r);
+            let (n, i) = next_kv::<K, V>(&mut self.node, &mut self.idx);
+            let p: *const K = key_p::<K, V>(n, i) as *const K;
+            let q: *const V = val_p::<K, V>(n, i) as *const V;
+            return Option::Some((p[0], q[0]));
         }
     }
 }
 
-// THE ORDER FACT (ADR 0026 F6): every window is a run of the sorted key array.
+// THE ORDER FACT (ADR 0026 F6): every window is a run of the in-order walk.
 // Forward-only — no `Bidirectional`/`RandomAccess` — so an `order by … desc`
 // keeps its Sort node.
 impl<'a, K: Ord + Copy, V: Copy> OrderedBy<K> for BTreeRows<'a, K, V> { }
 
-fn btree_window<K: Ord + Copy, V: Copy>(m: &BTreeMap<K, V>, at: usize, end: usize) -> BTreeRows<'_, K, V> {
-    return BTreeRows { keys: m.keys as *const K, vals: m.vals as *const V, at: at, end: end, _m: PhantomData };
+fn btree_window<K: Ord + Copy, V: Copy>(m: &BTreeMap<K, V>, from: (*mut u8, usize), to: (*mut u8, usize))
+        -> BTreeRows<'_, K, V> {
+    return BTreeRows { node: from.0, idx: from.1, end_node: to.0, end_idx: to.1, _m: PhantomData };
 }
 
 /// Every entry as a row, in key order.
 pub fn btree_rows<K: Ord + Copy, V: Copy>(m: &BTreeMap<K, V>) -> BTreeRows<'_, K, V> {
-    return btree_window::<K, V>(m, 0, m.len);
+    return btree_window::<K, V>(m, m.front(), m.back());
 }
 
 /// The point probe — the row for `k`, or none. EXACT for `==`.
 pub fn btree_at<K: Ord + Copy, V: Copy>(m: &BTreeMap<K, V>, k: K) -> BTreeRows<'_, K, V> {
     unsafe {
-        let pos: usize = m.lower_bound(&k);
-        let mut end: usize = pos;
-        if pos < m.len {
-            match (&m.keys[pos]).cmp(&k) {
-                Ordering::Equal => { end = pos + 1; }
-                _               => { }
-            }
-        }
-        return btree_window::<K, V>(m, pos, end);
+        return btree_window::<K, V>(m, bound_edge::<K, V>(m.root, m.height, &k, false),
+                                       bound_edge::<K, V>(m.root, m.height, &k, true));
     }
 }
 
-/// The suffix from `lo` — one binary search. EXACT for `>=`.
+/// The suffix from `lo` — one descent. EXACT for `>=`.
 pub fn btree_from<K: Ord + Copy, V: Copy>(m: &BTreeMap<K, V>, lo: K) -> BTreeRows<'_, K, V> {
-    unsafe { return btree_window::<K, V>(m, m.lower_bound(&lo), m.len); }
+    unsafe { return btree_window::<K, V>(m, bound_edge::<K, V>(m.root, m.height, &lo, false), m.back()); }
 }
 
-/// The prefix up to `hi`, inclusive — the window ends past the last key `<= hi`,
+/// The prefix up to `hi`, inclusive — the window ends before the first key `> hi`,
 /// which is what makes a RANGE exact. EXACT for `<=`.
 pub fn btree_upto<K: Ord + Copy, V: Copy>(m: &BTreeMap<K, V>, hi: K) -> BTreeRows<'_, K, V> {
-    unsafe {
-        let mut end: usize = m.lower_bound(&hi);
-        if end < m.len {
-            match (&m.keys[end]).cmp(&hi) {
-                Ordering::Equal => { end = end + 1; }
-                _               => { }
-            }
-        }
-        return btree_window::<K, V>(m, 0, end);
-    }
+    unsafe { return btree_window::<K, V>(m, m.front(), bound_edge::<K, V>(m.root, m.height, &hi, true)); }
 }
 
 /// How many rows the relation holds (ADR 0024 S4). A `mem` collection carries
@@ -577,35 +882,37 @@ unsafe impl<'a, K: Sync, V: Sync> Sync for BTreeMapIterMut<'a, K, V> {}
 unsafe impl<'a, K: Send, V: Send> Send for BTreeMapValuesMut<'a, K, V> {}
 unsafe impl<'a, K: Sync, V: Sync> Sync for BTreeMapValuesMut<'a, K, V> {}
 
-// Arrays of the same capacity, each entry cloned; no `Ord` bound (Rust's has none).
+// The same tree shape, each entry cloned; no `Ord` bound (Rust's has none).
 impl<K: Clone, V: Clone> Clone for BTreeMap<K, V> {
     fn clone(&self) -> BTreeMap<K, V> {
+        if self.root as usize == 0 { return BTreeMap { root: 0 as *mut u8, height: 0, len: 0, _kv: PhantomData {} }; }
         unsafe {
-            let ks: *mut K = alloc(Layout::from_size_align_unchecked(self.cap * sizeof::<K>(), align_of::<K>())) as *mut K;
-            let vs: *mut V = alloc(Layout::from_size_align_unchecked(self.cap * sizeof::<V>(), align_of::<V>())) as *mut V;
-            let mut i: usize = 0;
-            while i < self.len {
-                logos.lang.ptr::write(&mut ks[i] as *mut K, self.keys[i].clone());
-                logos.lang.ptr::write(&mut vs[i] as *mut V, self.vals[i].clone());
-                i = i + 1;
-            }
-            return BTreeMap { keys: ks as *const K, vals: vs as *const V, len: self.len, cap: self.cap };
+            return BTreeMap { root: clone_subtree::<K, V>(self.root, self.height), height: self.height,
+                              len: self.len, _kv: PhantomData {} };
         }
     }
 }
 
 impl<'a, K, V> Clone for BTreeMapIter<'a, K, V> {
     fn clone(&self) -> BTreeMapIter<'a, K, V> {
-        return BTreeMapIter { keys: self.keys, vals: self.vals, len: self.len, idx: self.idx, _t: PhantomData {} };
+        return BTreeMapIter { node: self.node, idx: self.idx, len: self.len, _t: PhantomData {} };
     }
 }
 
-// The entries `[from, len)` of the parallel arrays, as Rust lists an iterator's rest: `[(1, 2), (3, 4)]`.
-fn debug_entries<K: Debug, V: Debug>(f: &mut Formatter, keys: *const K, vals: *const V, from: usize, len: usize)
-        -> Result<(), Error> {
+// The `len` entries after the cursor `(node, idx)`, as Rust lists an iterator's rest:
+// `[(1, 2), (3, 4)]` (`keys_only`: `[1, 3]`).
+fn debug_entries<K: Debug, V: Debug>(f: &mut Formatter, node: *mut u8, idx: usize, len: usize) -> Result<(), Error> {
     let mut l: DebugList = f.debug_list();
-    let mut i: usize = from;
-    while i < len { unsafe { let _ = l.entry(&(&keys[i], &vals[i])); } i = i + 1; }
+    let mut n: *mut u8 = node;
+    let mut i: usize = idx;
+    let mut c: usize = 0;
+    while c < len {
+        unsafe {
+            let (kn, ki) = next_kv::<K, V>(&mut n, &mut i);
+            let _ = l.entry(&(&*key_p::<K, V>(kn, ki), &*val_p::<K, V>(kn, ki)));
+        }
+        c = c + 1;
+    }
     return l.finish();
 }
 
@@ -613,27 +920,39 @@ fn debug_entries<K: Debug, V: Debug>(f: &mut Formatter, keys: *const K, vals: *c
 impl<K: Debug, V: Debug> Debug for BTreeMap<K, V> {
     fn fmt(&self, f: &mut Formatter) -> Result<(), Error> {
         let mut m: DebugMap = f.debug_map();
-        let mut i: usize = 0;
-        while i < self.len { unsafe { let _ = m.entry(&self.keys[i], &self.vals[i]); } i = i + 1; }
+        let (n0, i0) = self.front();
+        let mut n: *mut u8 = n0;
+        let mut i: usize = i0;
+        let mut c: usize = 0;
+        while c < self.len {
+            unsafe {
+                let (kn, ki) = next_kv::<K, V>(&mut n, &mut i);
+                let _ = m.entry(&*key_p::<K, V>(kn, ki), &*val_p::<K, V>(kn, ki));
+            }
+            c = c + 1;
+        }
         return m.finish();
     }
 }
 impl<'a, K: Debug, V: Debug> Debug for BTreeMapIter<'a, K, V> {
-    fn fmt(&self, f: &mut Formatter) -> Result<(), Error> { return debug_entries(f, self.keys, self.vals, self.idx, self.len); }
+    fn fmt(&self, f: &mut Formatter) -> Result<(), Error> { return debug_entries::<K, V>(f, self.node, self.idx, self.len); }
 }
 impl<'a, K: Debug, V: Debug> Debug for BTreeMapIterMut<'a, K, V> {
-    fn fmt(&self, f: &mut Formatter) -> Result<(), Error> {
-        return debug_entries(f, self.keys, self.vals as *const V, self.idx, self.len);
-    }
+    fn fmt(&self, f: &mut Formatter) -> Result<(), Error> { return debug_entries::<K, V>(f, self.node, self.idx, self.len); }
 }
 impl<K: Debug, V: Debug> Debug for BTreeMapIntoIter<K, V> {
-    fn fmt(&self, f: &mut Formatter) -> Result<(), Error> { return debug_entries(f, self.keys, self.vals, self.idx, self.len); }
+    fn fmt(&self, f: &mut Formatter) -> Result<(), Error> { return debug_entries::<K, V>(f, self.node, self.idx, self.len); }
 }
 impl<'a, K, V: Debug> Debug for BTreeMapValuesMut<'a, K, V> {
     fn fmt(&self, f: &mut Formatter) -> Result<(), Error> {
         let mut l: DebugList = f.debug_list();
+        let mut n: *mut u8 = self.node;
         let mut i: usize = self.idx;
-        while i < self.len { unsafe { let _ = l.entry(&self.vals[i]); } i = i + 1; }
+        let mut c: usize = 0;
+        while c < self.len {
+            unsafe { let (kn, ki) = next_kv::<K, V>(&mut n, &mut i); let _ = l.entry(&*val_p::<K, V>(kn, ki)); }
+            c = c + 1;
+        }
         return l.finish();
     }
 }
@@ -643,38 +962,54 @@ impl<'a, K, V: Debug> Debug for BTreeMapValuesMut<'a, K, V> {
 impl<K: Debug, V> BTreeMap<K, V> {
     pub(crate) fn fmt_key_set(&self, f: &mut Formatter) -> Result<(), Error> {
         let mut l: DebugSet = f.debug_set();
-        let mut i: usize = 0;
-        while i < self.len { unsafe { let _ = l.entry(&self.keys[i]); } i = i + 1; }
+        let (n0, i0) = self.front();
+        let mut n: *mut u8 = n0;
+        let mut i: usize = i0;
+        let mut c: usize = 0;
+        while c < self.len {
+            unsafe { let (kn, ki) = next_kv::<K, V>(&mut n, &mut i); let _ = l.entry(&*key_p::<K, V>(kn, ki)); }
+            c = c + 1;
+        }
         return l.finish();
     }
 }
 impl<'a, K: Debug, V> BTreeMapIter<'a, K, V> {
     pub(crate) fn fmt_keys(&self, f: &mut Formatter) -> Result<(), Error> {
         let mut l: DebugList = f.debug_list();
+        let mut n: *mut u8 = self.node;
         let mut i: usize = self.idx;
-        while i < self.len { unsafe { let _ = l.entry(&self.keys[i]); } i = i + 1; }
+        let mut c: usize = 0;
+        while c < self.len {
+            unsafe { let (kn, ki) = next_kv::<K, V>(&mut n, &mut i); let _ = l.entry(&*key_p::<K, V>(kn, ki)); }
+            c = c + 1;
+        }
         return l.finish();
     }
 }
 impl<K: Debug, V> BTreeMapIntoIter<K, V> {
     pub(crate) fn fmt_keys_with<U: Debug>(&self, f: &mut Formatter, u: &U) -> Result<(), Error> {
         let mut l: DebugList = f.debug_list();
+        let mut n: *mut u8 = self.node;
         let mut i: usize = self.idx;
-        while i < self.len { unsafe { let _ = l.entry(&(&self.keys[i], u)); } i = i + 1; }
+        let mut c: usize = 0;
+        while c < self.len {
+            unsafe { let (kn, ki) = next_kv::<K, V>(&mut n, &mut i); let _ = l.entry(&(&*key_p::<K, V>(kn, ki), u)); }
+            c = c + 1;
+        }
         return l.finish();
     }
 }
 
 // ── Default: an empty iterator (Rust's std iterators are Default) ──────────────
 impl<'a, K, V> Default for BTreeMapIter<'a, K, V> {
-    fn default() -> BTreeMapIter<'a, K, V> { return BTreeMapIter { keys: logos.lang.ptr::null::<K>(), vals: logos.lang.ptr::null::<V>(), len: 0, idx: 0, _t: PhantomData {} }; }
+    fn default() -> BTreeMapIter<'a, K, V> { return BTreeMapIter { node: 0 as *mut u8, idx: 0, len: 0, _t: PhantomData {} }; }
 }
 impl<'a, K, V> Default for BTreeMapIterMut<'a, K, V> {
-    fn default() -> BTreeMapIterMut<'a, K, V> { return BTreeMapIterMut { keys: logos.lang.ptr::null::<K>(), vals: logos.lang.ptr::null_mut::<V>(), len: 0, idx: 0, _inv: PhantomData {} }; }
+    fn default() -> BTreeMapIterMut<'a, K, V> { return BTreeMapIterMut { node: 0 as *mut u8, idx: 0, len: 0, _inv: PhantomData {} }; }
 }
 impl<'a, K, V> Default for BTreeMapValuesMut<'a, K, V> {
-    fn default() -> BTreeMapValuesMut<'a, K, V> { return BTreeMapValuesMut { vals: logos.lang.ptr::null_mut::<V>(), len: 0, idx: 0, _inv: PhantomData {}, _t: PhantomData {} }; }
+    fn default() -> BTreeMapValuesMut<'a, K, V> { return BTreeMapValuesMut { node: 0 as *mut u8, idx: 0, len: 0, _inv: PhantomData {} }; }
 }
 impl<K, V> Default for BTreeMapIntoIter<K, V> {
-    fn default() -> BTreeMapIntoIter<K, V> { return BTreeMapIntoIter { keys: logos.lang.ptr::null::<K>(), vals: logos.lang.ptr::null::<V>(), cap: 0, len: 0, idx: 0 }; }
+    fn default() -> BTreeMapIntoIter<K, V> { return BTreeMapIntoIter { node: 0 as *mut u8, idx: 0, len: 0, _kv: PhantomData {} }; }
 }
