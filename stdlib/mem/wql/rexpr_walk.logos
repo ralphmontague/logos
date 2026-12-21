@@ -3887,26 +3887,26 @@ fn build_phase_frag(prm: &MacroParams, s: i64, strat: i32, anti: bool, has_resid
         if streams {
             ins = quote_block! {
                 unsafe {
-                    let #n_vp: *mut Vec<#(p1)> = (*#n_tp).get_mut(&#n_k);
-                    if #n_vp == (0i64 as *mut Vec<#(p1)>) {
-                        let mut #n_nv: Vec<#(p1)> = Vec::<#(p1)>::new();
-                        #n_nv.push(#n_br);
-                        (*#n_tp).insert(#n_k, #n_nv);
-                    } else {
-                        (&mut *#n_vp).push(#n_br);
+                    match (*#n_tp).get_mut(&#n_k) {
+                        Option::Some(#n_vp) => { #n_vp.push(#n_br); }
+                        Option::None => {
+                            let mut #n_nv: Vec<#(p1)> = Vec::<#(p1)>::new();
+                            #n_nv.push(#n_br);
+                            (*#n_tp).insert(#n_k, #n_nv);
+                        }
                     }
                 }
             };
         } else {
             ins = quote_block! {
                 unsafe {
-                    let #n_vp: *mut Vec<#(p1)> = (*#n_tp).get_mut(&#n_k);
-                    if #n_vp == (0i64 as *mut Vec<#(p1)>) {
-                        let mut #n_nv: Vec<#(p1)> = Vec::<#(p1)>::new();
-                        #n_nv.push(#n_b);
-                        (*#n_tp).insert(#n_k, #n_nv);
-                    } else {
-                        (&mut *#n_vp).push(#n_b);
+                    match (*#n_tp).get_mut(&#n_k) {
+                        Option::Some(#n_vp) => { #n_vp.push(#n_b); }
+                        Option::None => {
+                            let mut #n_nv: Vec<#(p1)> = Vec::<#(p1)>::new();
+                            #n_nv.push(#n_b);
+                            (*#n_tp).insert(#n_k, #n_nv);
+                        }
                     }
                 }
             };
@@ -4040,8 +4040,8 @@ fn build_phase_frag(prm: &MacroParams, s: i64, strat: i32, anti: bool, has_resid
 }
 
 // The probe-side bucket LOOKUP through the once-taken container pointer.
-// TREE probes via `get_mut` (the *mut-receiver accessor) cast to *const — one
-// pointer serves build + probe, keeping the borrow single.
+// TREE probes with `get` (`Option<&Vec<_>>`, as Rust's) flattened by `opt_ptr`,
+// the HASH tier's own shape, through the same once-taken container pointer.
 fn bucket_lookup_frag(s: i64, strat: i32, streams: bool, ty: &str) -> ExprBlob {
     let s_bp: String = nk_str("__bp", s);   let n_bp: Ident = Ident::new(string_as_str(&s_bp));
     let s_mp: String = nk_str("__mp", s);   let n_mp: Ident = Ident::new(string_as_str(&s_mp));
@@ -4050,8 +4050,7 @@ fn bucket_lookup_frag(s: i64, strat: i32, streams: bool, ty: &str) -> ExprBlob {
     if strat == JS_HASH() {
         return quote_block! { unsafe { #n_bp = opt_ptr((*#n_mp).get(&#n_pk)); } };
     }
-    let p1: TypeH = payload_ty_frag(streams, ty);
-    return quote_block! { unsafe { #n_bp = (*#n_tp).get_mut(&#n_pk) as *const Vec<#(p1)>; } };
+    return quote_block! { unsafe { #n_bp = opt_ptr((*#n_tp).get(&#n_pk)); } };
 }
 
 // ── ADR 0026 F9 — the MERGE step ─────────────────────────────────────────────
@@ -4367,15 +4366,11 @@ fn step_wrap(prm: &MacroParams, inner: ExprBlob, s: i64, strat: i32, anti: bool,
             if strat == JS_HASH() {
                 matched = quote_block! { unsafe { #n_m = (*#n_sp).contains(&#n_pk); } };
             } else {
-                // The null sentinel must be typed by the BUCKET, and the
-                // bucket's payload is the ROW when the source streams — the
-                // one site the payload generalization missed. Unreachable
-                // today (the tree tier needs an Ord-only key, which no scalar
-                // is), so a wrong type here fails only under `join_force_tree`
-                // — which is exactly what that toggle exists to catch.
-                let p1: TypeH = payload_ty_frag(streams, ty);
+                // A keyed presence test, so no bucket type is spelled here.
+                // Unreachable today (the tree tier needs an Ord-only key,
+                // which no scalar is): it runs only under `join_force_tree`.
                 matched = quote_block! {
-                    unsafe { #n_m = (*#n_tp).get_mut(&#n_pk) != (0i64 as *mut Vec<#(p1)>); }
+                    unsafe { #n_m = (*#n_tp).contains_key(&#n_pk); }
                 };
             }
         } else {

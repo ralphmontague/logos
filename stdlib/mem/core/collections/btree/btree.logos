@@ -446,18 +446,22 @@ impl<K: Ord, V> BTreeMap<K, V> {
         unsafe { let (_n, _i, _h, f) = self.find(key); return f; }
     }
 
-    /// Returns a pointer to the value for `key`, or a null `*const V` if absent.
-    pub unsafe fn get(&self, key: &K) -> *const V {
-        let (n, i, _h, f) = self.find(key);
-        if !f { return 0 as *const V; }
-        return val_p::<K, V>(n, i) as *const V;
+    /// The value for `key`, or `None` — Rust's `BTreeMap::get`.
+    pub fn get(&self, key: &K) -> Option<&V> {
+        unsafe {
+            let (n, i, _h, f) = self.find(key);
+            if !f { return Option::None; }
+            return Option::Some(&*(val_p::<K, V>(n, i) as *const V));
+        }
     }
 
-    /// Returns a mutable pointer to the value for `key`, or a null `*mut V` if absent.
-    pub unsafe fn get_mut(&mut self, key: &K) -> *mut V {
-        let (n, i, _h, f) = self.find(key);
-        if !f { return 0 as *mut V; }
-        return val_p::<K, V>(n, i);
+    /// The value for `key`, mutably, or `None`.
+    pub fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        unsafe {
+            let (n, i, _h, f) = self.find(key);
+            if !f { return Option::None; }
+            return Option::Some(&mut *val_p::<K, V>(n, i));
+        }
     }
 
     /// Inserts `key`/`val`, overwriting (and dropping) the existing value if `key`

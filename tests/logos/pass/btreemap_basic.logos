@@ -20,16 +20,15 @@ fn main() -> i32 {
         if m.len() != 5 { return 2; }
 
         // ── get ────────────────────────────────────────────────────────────
-        let p10: *const i32 = m.get(&10);
-        if p10 == 0 as *const i32 { return 3; }
-        if *p10 != 100 { return 4; }
+        match m.get(&10) { Option::Some(v) => { if *v != 100 { return 4; } } Option::None => { return 3; } }
+        match m.get(&50) { Option::Some(v) => { if *v != 500 { return 6; } } Option::None => { return 5; } }
+        if m.get(&99).is_some() { return 7; }
 
-        let p50: *const i32 = m.get(&50);
-        if p50 == 0 as *const i32 { return 5; }
-        if *p50 != 500 { return 6; }
-
-        let pmiss: *const i32 = m.get(&99);
-        if pmiss != 0 as *const i32 { return 7; }
+        // ── get_mut: Option<&mut V>, a write lands in the map ─────────────
+        match m.get_mut(&40) { Option::Some(v) => { *v = *v + 1; } Option::None => { return 90; } }
+        if *m.get(&40).unwrap() != 401 { return 91; }
+        if m.get_mut(&99).is_some() { return 92; }
+        m.insert(40, 400);
 
         // ── contains_key ───────────────────────────────────────────────────
         if !m.contains_key(&20) { return 8; }
@@ -37,9 +36,7 @@ fn main() -> i32 {
 
         // ── update existing key ─────────────────────────────────────────────
         m.insert(10, 999);
-        let p10b: *const i32 = m.get(&10);
-        if p10b == 0 as *const i32 { return 10; }
-        if *p10b != 999 { return 11; }
+        match m.get(&10) { Option::Some(v) => { if *v != 999 { return 11; } } Option::None => { return 10; } }
         if m.len() != 5 { return 12; }
 
         // ── remove ─────────────────────────────────────────────────────────
