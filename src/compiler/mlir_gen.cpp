@@ -115,6 +115,7 @@ mlir::OwningOpRef<mlir::ModuleOp> MLIRGenImpl::generate(const LProgram& prog) {
 
     prog_   = &prog;
     link_name_cache_.clear();
+    str_fat_globals_.clear();   // one module per generate(): its literal globals are its own
     mirror_ = prog.mirror_table.get();
 
     // Coexistence: module-qualify type-keyed symbol names (drop glue, vtables,

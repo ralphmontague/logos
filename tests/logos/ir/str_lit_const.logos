@@ -1,0 +1,25 @@
+package str_lit_const;
+
+extern fn logos_argc() -> i32;
+// A string literal is the address of a constant `{ptr, len}` global, not a stack
+// pair written at each use. Before: a bounds-checked `Vec` index inlined into a
+// loop brought its panic message's stack slot, and that slot's lifetime markers,
+// into the loop; the slot escaped into `panic`, so no load could be hoisted past
+// them and every row pointer and length was reloaded on every access.
+
+#[inline(never)]
+fn colsum(g: &Vec<Vec<i64>>, n: usize) -> i64 {
+    let mut s: i64 = 0;
+    let mut x: usize = 0;
+    while x < n { s = s + g[1][x]; x = x + 1; }
+    return s;
+}
+
+fn main() -> i32 {
+    let mut g: Vec<Vec<i64>> = Vec::new();
+    let mut y: usize = 0;
+    while y < 3 { let mut r: Vec<i64> = Vec::new(); r.push(1i64); r.push(2i64); g.push(r); y = y + 1; }
+    let w: &str = "abc";
+    let n: usize = unsafe { logos_argc() } as usize;
+    return (colsum(&g, n) + w.len() as i64) as i32;
+}

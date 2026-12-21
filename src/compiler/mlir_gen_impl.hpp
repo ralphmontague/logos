@@ -2173,6 +2173,8 @@ private:
     std::string decode_str_lit_(std::string raw);
     llvm::APInt promoted_int_(lir_view::ExprRef e, unsigned width);
     std::string str_global_(const std::string& text);
+    // A literal's `{ptr, len}` constant, one per distinct text in the module (gen_expr_kind(ELitStrView)).
+    std::unordered_map<std::string, std::string> str_fat_globals_;
     mlir::Value build_promoted_value_(lir_view::ExprRef e, TypeRef t, mlir::Type lty);
     // An enum value in static storage: its variant's payload built as a constant,
     // laid into a byte image (+ the pointers it holds, by offset), and the enum's

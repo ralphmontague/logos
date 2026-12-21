@@ -1,0 +1,7 @@
+; The literal's pair is an internal constant global.
+; CHECK-DAG: @.strfat.{{[0-9]+}} = internal unnamed_addr constant { ptr, i64 } { ptr @.str.{{[0-9]+}}, i64 {{[0-9]+}} }, align 8
+; colsum: the loop holds no stack slot's lifetime markers (the panic message is a
+; constant), so nothing in it can invalidate the rows' pointers and lengths.
+; CHECK-LABEL: define {{.*}}@"str_lit_const$colsum__
+; CHECK-NOT: llvm.lifetime
+; CHECK: ret i64

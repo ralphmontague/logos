@@ -427,22 +427,41 @@ std::string MLIRGenImpl::str_global_(const std::string& text) {
     return global_name;
 }
 
+// A string literal is the address of an internal CONSTANT `{ptr, len}` global, as rustc
+// gives a `&'static str` place. It used to be a fresh stack pair written at each use:
+// a `panic("...")` inlined into a loop (every bounds-checked `Vec` index) brought that
+// slot's lifetime markers into the loop, and since the slot escaped into the call,
+// LICM could hoist no load past them ("the loop may invalidate its value"): a
+// `Vec<Vec<i64>>` stencil reloaded every row's pointer and length on every access
+// (bench/parity/grid; ir/str_lit_const). Every consumer copies out of the pair (let,
+// assignment, fields, arguments: a `mut` parameter copies into its own slot), so the
+// pair is read-only; `constant` makes a write that is not a fault, not a corruption.
 mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::ELitStrView v, TypeRef) {
     std::string text = decode_str_lit_(std::string(v.value()));
-    auto global_name = str_global_(text);
-    auto raw_ptr = builder_.create<mlir::LLVM::AddressOfOp>(loc_, ptr_type(), global_name);
-
-    // Build fat pointer {ptr, len} on the stack and return pointer to it.
-    auto stype  = slice_llvm_type();
-    auto alloca = create_entry_alloca(stype);
-    llvm::SmallVector<mlir::LLVM::GEPArg> pi{int32_t(0), int32_t(0)};
-    auto pp = builder_.create<mlir::LLVM::GEPOp>(loc_, ptr_type(), stype, alloca, pi);
-    builder_.create<mlir::LLVM::StoreOp>(loc_, raw_ptr, pp);
-    llvm::SmallVector<mlir::LLVM::GEPArg> li{int32_t(0), int32_t(1)};
-    auto lp = builder_.create<mlir::LLVM::GEPOp>(loc_, ptr_type(), stype, alloca, li);
-    auto len_val = builder_.create<mlir::arith::ConstantIntOp>(loc_, (int64_t)text.size(), 64);
-    builder_.create<mlir::LLVM::StoreOp>(loc_, len_val, lp);
-    return alloca;
+    auto it = str_fat_globals_.find(text);
+    if (it == str_fat_globals_.end()) {
+        auto data_name = str_global_(text);
+        auto fat_name  = ".strfat." + std::to_string(str_counter_++);
+        auto parent_mod = builder_.getBlock()->getParent()->getParentOfType<mlir::ModuleOp>();
+        auto save_pt    = builder_.saveInsertionPoint();
+        builder_.setInsertionPointToStart(parent_mod.getBody());
+        auto stype = slice_llvm_type();
+        auto g = builder_.create<mlir::LLVM::GlobalOp>(
+            loc_, stype, /*isConstant=*/true, mlir::LLVM::Linkage::Internal, fat_name,
+            mlir::Attribute{}, /*alignment=*/8);
+        g.setUnnamedAddr(mlir::LLVM::UnnamedAddr::Global);
+        builder_.setInsertionPointToStart(builder_.createBlock(&g.getInitializerRegion()));
+        mlir::Value agg = builder_.create<mlir::LLVM::UndefOp>(loc_, stype);
+        auto dp = builder_.create<mlir::LLVM::AddressOfOp>(loc_, ptr_type(), data_name);
+        agg = builder_.create<mlir::LLVM::InsertValueOp>(loc_, agg, dp, llvm::ArrayRef<int64_t>{0});
+        auto len = builder_.create<mlir::LLVM::ConstantOp>(loc_, builder_.getI64Type(),
+                                                           builder_.getI64IntegerAttr((int64_t)text.size()));
+        agg = builder_.create<mlir::LLVM::InsertValueOp>(loc_, agg, len, llvm::ArrayRef<int64_t>{1});
+        builder_.create<mlir::LLVM::ReturnOp>(loc_, agg);
+        builder_.restoreInsertionPoint(save_pt);
+        it = str_fat_globals_.emplace(text, fat_name).first;
+    }
+    return builder_.create<mlir::LLVM::AddressOfOp>(loc_, ptr_type(), it->second);
 }
 
 // ---------------------------------------------------------------------------
