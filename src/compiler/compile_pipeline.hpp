@@ -82,6 +82,10 @@ struct LowerEmitOpts {
     // user re-emits), which it may drop.
     std::vector<std::string>* defined_out = nullptr;
     std::vector<std::string>* discardable_out = nullptr;
+    // The unit is a whole program (one object holding `main`, linked against archives
+    // only): at -O1+ its Logos-mangled functions are internal, as rustc makes a binary
+    // crate's items, so IPO sees every caller (see internalize_program_functions).
+    bool internalize_program = false;
 };
 
 // Resolve `-C target-cpu=` to the concrete backend CPU name: "" → the host,

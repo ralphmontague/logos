@@ -36,7 +36,7 @@
 #
 # THE PATH. On the N run the gate also asserts the bulk path: one
 # dml_insert -> dml_put_run call, one dml_put_run -> insert_run (the rows read
-# in place), and no per-row lookup (dml_has, or the bt_descend_find it
+# in place; dml_insert -> insert_run once when dml_put_run is inlined), and no per-row lookup (dml_has, or the bt_descend_find it
 # inlines to at -O2). A per-row statement returns the
 # same answer and passes the fixture; it would not pass these.
 set -euo pipefail
@@ -110,6 +110,15 @@ python3 "$EXTRACTOR" "$TMPD/full.cg" > "$TMPD/edges"
 edge() { awk -F'\t' -v ca="$1" -v ce="$2" '$2 ~ ca && $3 ~ ce { n += $1 } END { print n + 0 }' "$TMPD/edges"; }
 PUT_RUN=$(edge 'dml[$]dml_insert__g' '__dml_put_run__f__')
 INPLACE=$(edge '__dml_put_run__f__' '__insert_run__f__')
+# dml_put_run is a method of the program's generated map, internal to the program at
+# -O2 (as rustc makes a binary crate's items), and dml_insert is its one caller: LLVM
+# may inline it there. Then the profile has no dml_put_run, and the run's one call is
+# dml_insert -> insert_run, which dml_insert reaches only through dml_put_run (its
+# per-row path is dml_has / dml_put): the same claim, one bulk run read in place.
+if ! awk -F'\t' '$2 ~ /__dml_put_run__f__/ || $3 ~ /__dml_put_run__f__/ { f = 1 } END { exit !f }' "$TMPD/edges"; then
+    PUT_RUN=$(edge 'dml[$]dml_insert__g' '__insert_run__f__')
+    INPLACE=$PUT_RUN
+fi
 # A lookup is `dml_has` at -O0; at -O2 it is inlined into dml_insert and
 # the descent it makes, `bt_descend_find`, is the edge (the control's 200000).
 LOOKUPS=$(edge 'dml[$]dml_insert__g' '__dml_has__f__|bt_descend_find')

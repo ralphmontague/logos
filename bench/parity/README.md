@@ -26,6 +26,68 @@ Columns: **i-base** = instruction ratio lg-rel/rustc (codegen density, baseline)
 = logos native speedup vs its own baseline. Ratio ≈ 1.0 = parity; < 1 = logos
 faster/denser.
 
+## Baseline (2026-12-20, Zen5; rustc 1.100.1, series codegen-perf)
+
+`run.sh` had compared logosc at the host CPU with rustc at the baseline since
+a73ef2e4a made `-C target-cpu=native` logosc's default: the June i-base/c-base
+columns for arith and dot (0.26×, 0.37×) were that, not codegen. lg-rel now passes
+`-C target-cpu=generic`.
+
+The nine programs below the line are idiomatic kernels (iterators, closures,
+`Option`/`Result`, `dyn`, `Box`, `String`, `HashMap`, `sort`), one shared body
+in both languages. The twelve above it are the original `while`-loop kernels.
+
+| bench     | i-base | c-base | c-nat | nat-spd | note |
+|-----------|--------|--------|-------|---------|------|
+| arith     | 0.99×  | 0.87×  | 0.68× | 3.75×   | |
+| btree     | 0.96×  | 0.90×  | 0.91× | 1.00×   | |
+| dot       | 1.00×  | 1.03×  | 0.99× | 2.05×   | |
+| fannkuch  | 1.22×  | 0.97×  | 1.01× | 0.98×   | the instruction surplus no longer costs cycles |
+| fib       | 1.03×  | 0.99×  | 0.99× | 0.99×   | |
+| fnv       | 0.99×  | 1.00×  | 0.99× | 1.00×   | |
+| knuc      | 0.64×  | 0.52×  | 0.60× | 0.96×   | |
+| mandel    | 0.98×  | 0.94×  | 1.00× | 1.00×   | |
+| nbody     | 0.99×  | 1.09×  | 1.21× | 1.04×   | rustc's LLVM unrolls and vectorizes the pairs; see below |
+| revcomp   | 0.99×  | 1.02×  | 3.74× | 1.06×   | rustc's LLVM vectorizes the swap loop; see below |
+| spectral  | 0.98×  | 1.01×  | 1.00× | 1.00×   | was 1.40×: `sdiv` → `lshr` once `n` is folded |
+| structsum | 1.06×  | 1.04×  | 0.97× | 1.01×   | |
+| boxtree   | 0.98×  | 0.90×  | 0.91× | 1.00×   | |
+| closures  | 0.99×  | 0.99×  | 1.00× | 2.18×   | |
+| dyntrait  | 1.00×  | 0.98×  | 1.01× | 1.28×   | |
+| hashcount | 0.48×  | 0.36×  | 0.40× | 0.93×   | |
+| iterchain | 0.99×  | 0.99×  | 0.99× | 0.91×   | |
+| optres    | 1.13×  | 1.07×  | 1.04× | 1.06×   | |
+| sortvec   | 1.14×  | 1.33×  | 1.39× | 0.96×   | the stdlib's merge sort against Rust's driftsort: a library algorithm |
+| strbuild  | 1.30×  | 1.29×  | 1.30× | 0.97×   | `String` keeps a NUL after its bytes: a store and `len + 1` per push |
+| vecstruct | 1.04×  | 1.02×  | 0.99× | 1.04×   | was 1.74× before element GEPs were `inbounds` (below) |
+
+**spectral.** A program's own functions are now internal at -O1+, as rustc makes a
+binary crate's items (`internalize_program_functions` in compile_pipeline.cpp).
+IPSCCP then folds `n = 256` into `a_times_u`, the loop bounds are known, and
+`s*(s+1)/2` is proved non-negative: the `sdiv` the June note blamed on missing
+value ranges becomes a shift (test `ir/program_fns_internal`).
+
+**revcomp at native is the LLVM version, not logosc's IR.** rustc 1.100.1 is built
+on LLVM 23; logosc on LLVM 20. rustc's vectorizer turns the two-pointer swap into a
+vector loop; LLVM 20 reports "unsafe dependent memory operations" and unrolls it
+instead. clang-20 does the same on the C version of the kernel, and so does
+`opt-20 -O2` on logosc's IR with every GEP marked `inbounds`. Closing it takes a
+newer LLVM. (logosc now marks every element GEP and pointer `add`/`sub`/`offset`
+`inbounds`, as rustc does: test `ir/index_inbounds`.)
+
+**nbody at native is also the LLVM version.** clang-20 on the C version, without
+FP contraction (Rust forbids fusing `a*b+c`), runs 838M instructions where logosc
+runs 841M; rustc's LLVM 23 unrolls the pair loops fully and computes the square
+roots as a vector (`vsqrtpd`), 652M.
+
+**vecstruct.** The stdlib's iterators address elements through raw pointers
+(`&self.data[self.idx]`). Until those GEPs were `inbounds`, LLVM could not prove the
+address non-null, so `Option<&T>`'s None test stayed in every iteration of
+`for p in v.iter()` and the loop was not unrolled: 1.74× rustc's instructions.
+
+Read every c-nat ratio with that in mind: the two compilers' LLVMs differ by three
+releases.
+
 ## Baseline (2026-06-29, Zen5 12c/24t; logosc with the SLP + math-intrinsic fixes)
 
 | bench     | i-base | c-base | c-nat | nat-spd | note                                  |

@@ -2023,7 +2023,17 @@ private:
     // `len` is i64; the index is widened by its signedness, compared unsigned,
     // so a negative index traps too. The len sources: a static array type
     // (behind & too), a slice's {ptr, len} pair, an array alloca's LLVM type.
-    void index_bounds_check(mlir::Value idx, TypeRef idx_t, mlir::Value len);
+    // Traps unless idx < len (when len is known); true when it emitted that check.
+    bool index_bounds_check(mlir::Value idx, TypeRef idx_t, mlir::Value len);
+    // An element address is `inbounds`, as rustc emits it: the element is read, written
+    // or referenced, which is UB outside the object, bounds-checked or not (a raw
+    // pointer's `p[i]` is Rust's `*p.add(i)`). LLVM's alias and loop analyses may then
+    // assume the address does not wrap, and that one off a non-null base is non-null.
+    // Returns `gep`.
+    static mlir::Value inbounds_gep(mlir::LLVM::GEPOp gep, bool inbounds) {
+        if (inbounds) gep.setInbounds(true);
+        return gep;
+    }
     mlir::Value array_len_of_type(TypeRef t, mlir::Value storage = nullptr);
     mlir::Value slice_len_of_pair(mlir::Value pair_ptr);
     mlir::Value array_len_of_alloca(mlir::Value base);

@@ -1,0 +1,37 @@
+package b_strbuild;
+// Idiomatic kernel: String::push_str / push, 600 bytes per rep. Twin: strbuild.rs.
+use logos.mem.string;
+extern fn logos_argc() -> i32;
+extern fn printf(fmt: *const u8, ...) -> i32;
+extern fn logos_argv() -> *const *const u8;
+fn reps() -> i64 {
+    unsafe {
+        if logos_argc() < 2i32 { return 1i64; }
+        let p: *const *const u8 = (logos_argv() as i64 + 8i64) as *const *const u8;
+        let s: *const u8 = p[0];
+        let mut n: i64 = 0; let mut i: i64 = 0;
+        while s[i] != 0u8 { n = n * 10i64 + (s[i] as i64 - 48i64); i = i + 1; }
+        return n;
+    }
+}
+
+#[inline(never)]
+fn kernel(r: i64) -> i64 {
+    let mut acc: i64 = 0;
+    let mut k: i64 = 0;
+    while k < r {
+        let mut s: String = String::new();
+        let mut i: i64 = 0;
+        while i < 200 { s.push_str("ab"); s.push('c'); i += 1; }
+        let bytes: &[u8] = s.as_bytes();
+        acc = acc + (s.len() as i64) + (bytes[(k % 600) as usize] as i64);
+        k += 1;
+    }
+    acc
+}
+fn main() -> i32 {
+    let v: i64 = kernel(reps());
+    let f: &str = "%ld\n";
+    unsafe { printf(f.as_ptr(), v); }
+    return 0;
+}

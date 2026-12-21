@@ -1671,7 +1671,7 @@ mlir::Value MLIRGenImpl::gen_lvalue_addr(lir_view::ExprRef e) {
         mlir::Type stride = place_slot_type(elem_tr);
         if (!stride) stride = builder_.getI32Type();
         llvm::SmallVector<mlir::LLVM::GEPArg> di{gep_idx};
-        return builder_.create<mlir::LLVM::GEPOp>(loc_, ptr_type(), stride, data_ptr, di);
+        return inbounds_gep(builder_.create<mlir::LLVM::GEPOp>(loc_, ptr_type(), stride, data_ptr, di), true);
     }
     case ec::Code::IndexRead: {
         lir_view::EIndexReadView irv{e};
@@ -1705,7 +1705,7 @@ mlir::Value MLIRGenImpl::gen_lvalue_addr(lir_view::ExprRef e) {
             if (pit && LogosType::is_unsigned_repr_kind(pit.kind()) && pidx.getType() != builder_.getI64Type())
                 pidx = builder_.create<mlir::arith::ExtUIOp>(loc_, builder_.getI64Type(), pidx);
             llvm::SmallVector<mlir::LLVM::GEPArg> pgi{pidx};
-            return builder_.create<mlir::LLVM::GEPOp>(loc_, ptr_type(), pstride, pbase, pgi);
+            return inbounds_gep(builder_.create<mlir::LLVM::GEPOp>(loc_, ptr_type(), pstride, pbase, pgi), true);
         }
         mlir::Value base = gen_lvalue_addr(recv);
         if (!base) return nullptr;
@@ -1775,7 +1775,7 @@ mlir::Value MLIRGenImpl::gen_lvalue_addr(lir_view::ExprRef e) {
         if (uns && idx.getType() != builder_.getI64Type())
             idx = builder_.create<mlir::arith::ExtUIOp>(loc_, builder_.getI64Type(), idx);
         llvm::SmallVector<mlir::LLVM::GEPArg> gi{idx};
-        return builder_.create<mlir::LLVM::GEPOp>(loc_, ptr_type(), stride, base, gi);
+        return inbounds_gep(builder_.create<mlir::LLVM::GEPOp>(loc_, ptr_type(), stride, base, gi), true);
     }
     default:
         return nullptr;
@@ -2680,8 +2680,8 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::EAddrOfTempView v, TypeRef resu
                 idx = builder_.create<mlir::arith::ExtUIOp>(
                     loc_, builder_.getI64Type(), idx);
             llvm::SmallVector<mlir::LLVM::GEPArg> indices{idx};
-            return builder_.create<mlir::LLVM::GEPOp>(
-                loc_, ptr_type(), elem_type, base_ptr, indices);
+            return inbounds_gep(builder_.create<mlir::LLVM::GEPOp>(
+                loc_, ptr_type(), elem_type, base_ptr, indices), true);
         }
     }
     // SL-sl-03: `o.take()` → autoref'd `(&mut o).take()` — for a tagged-enum
@@ -4501,8 +4501,8 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::EIndexReadView v, TypeRef type)
     if (type && TypeRef(type).kind() == LogosType::Kind::Tuple)
         if (auto tt = tuple_llvm_type(type)) elem_type = tt;
     llvm::SmallVector<mlir::LLVM::GEPArg> indices{idx};
-    auto gep = builder_.create<mlir::LLVM::GEPOp>(
-        loc_, ptr_type(), elem_type, arr_ptr, indices);
+    auto gep = inbounds_gep(builder_.create<mlir::LLVM::GEPOp>(
+        loc_, ptr_type(), elem_type, arr_ptr, indices), true);
     // Inline struct slot: array element IS the struct (sizeof(Struct) per
     // slot). Downstream code consumes structs by pointer, so return the
     // slot address rather than loading the aggregate.
@@ -5895,8 +5895,8 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::ESliceIndexView v, TypeRef type
     mlir::Type slot = place_slot_type(type);
     if (!slot) slot = builder_.getI32Type();
     llvm::SmallVector<mlir::LLVM::GEPArg> di{gep_idx};
-    auto elem_ptr = builder_.create<mlir::LLVM::GEPOp>(
-        loc_, ptr_type(), slot, data_ptr, di);
+    auto elem_ptr = inbounds_gep(builder_.create<mlir::LLVM::GEPOp>(
+        loc_, ptr_type(), slot, data_ptr, di), true);
     if (mlir::isa<mlir::LLVM::LLVMStructType>(slot))
         return elem_ptr;
     return builder_.create<mlir::LLVM::LoadOp>(loc_, slot, elem_ptr);
@@ -6102,7 +6102,10 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::EPtrArithView v, TypeRef) {
             if (mlir::Type st = place_slot_type(pt.pointee())) elem_ty = st;
     }
     llvm::SmallVector<mlir::LLVM::GEPArg> idx{n};
-    return builder_.create<mlir::LLVM::GEPOp>(loc_, ptr_type(), elem_ty, p, idx);
+    // Rust's `add` / `sub` / `offset` (and their byte forms) are UB unless the result
+    // stays in (or one past) the allocation, which is LLVM's `inbounds`; rustc emits
+    // them so. Logos has no pointer `wrapping_add` / `wrapping_offset`.
+    return inbounds_gep(builder_.create<mlir::LLVM::GEPOp>(loc_, ptr_type(), elem_ty, p, idx), true);
 }
 
 mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::EPtrDiffView v, TypeRef) {

@@ -10358,6 +10358,7 @@ int main(int argc, char** argv) {
         lopts.debug_info        = debug_g;
         lopts.source_path       = input_path ? input_path : "";
         lopts.dump_metaprog_dir = dump_metaprog_dir;
+        lopts.internalize_program = true;
         int rc = logos::compiler::lower_and_emit_object(prog, output_path, lopts);
         if (rc != 0) return rc;
         report("codegen+write");

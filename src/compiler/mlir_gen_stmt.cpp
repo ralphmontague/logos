@@ -571,10 +571,10 @@ bool MLIRGenImpl::type_is_no_auto_drop(TypeRef ty) {
     return it != all_struct_defs_.end() && it->second.no_auto_drop();
 }
 
-void MLIRGenImpl::index_bounds_check(mlir::Value idx, TypeRef idx_t, mlir::Value len) {
-    if (!idx || !len) return;
+bool MLIRGenImpl::index_bounds_check(mlir::Value idx, TypeRef idx_t, mlir::Value len) {
+    if (!idx || !len) return false;
     auto it = mlir::dyn_cast<mlir::IntegerType>(idx.getType());
-    if (!it) return;
+    if (!it) return false;
     auto i64 = builder_.getI64Type();
     mlir::Value i = idx;
     if (it.getWidth() < 64) {
@@ -595,6 +595,7 @@ void MLIRGenImpl::index_bounds_check(mlir::Value idx, TypeRef idx_t, mlir::Value
     builder_.create<mlir::LLVM::Trap>(loc_);
     builder_.create<mlir::LLVM::UnreachableOp>(loc_);
     builder_.setInsertionPointToStart(cont_block);
+    return true;
 }
 
 mlir::Value MLIRGenImpl::array_len_of_type(TypeRef t, mlir::Value storage) {
@@ -2968,8 +2969,8 @@ void MLIRGenImpl::gen_index_write(lir_view::SIndexWriteView v) {
     if (idx_unsigned && idx.getType() != builder_.getI64Type())
         idx = builder_.create<mlir::arith::ExtUIOp>(loc_, builder_.getI64Type(), idx);
     llvm::SmallVector<mlir::LLVM::GEPArg> indices{idx};
-    auto gep = builder_.create<mlir::LLVM::GEPOp>(
-        loc_, ptr_type(), elem_type, base_ptr, indices);
+    auto gep = inbounds_gep(builder_.create<mlir::LLVM::GEPOp>(
+        loc_, ptr_type(), elem_type, base_ptr, indices), true);
 
     // Struct/datatype element assignment is a byte-level copy: gen_expr of a
     // struct-typed r-value returns a pointer to the struct bytes, not the
@@ -3078,8 +3079,9 @@ void MLIRGenImpl::gen_field_index_write(lir_view::SFieldIndexWriteView v) {
         llvm::SmallVector<mlir::LLVM::GEPArg> arr_idx;
         arr_idx.push_back(mlir::LLVM::GEPArg(int32_t(0)));
         arr_idx.push_back(mlir::LLVM::GEPArg(extend_idx(builder_.getIntegerType(32))));
-        base_ptr = builder_.create<mlir::LLVM::GEPOp>(
-            loc_, ptr_type(), field_mlir_type, field_gep, arr_idx);
+        // The index passed the field's length check above.
+        base_ptr = inbounds_gep(builder_.create<mlir::LLVM::GEPOp>(
+            loc_, ptr_type(), field_mlir_type, field_gep, arr_idx), true);
     } else {
         // Pointer field: load the stored pointer, then GEP to element.
         auto field_ptr = builder_.create<mlir::LLVM::LoadOp>(loc_, ptr_type(), field_gep);

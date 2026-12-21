@@ -1,0 +1,19 @@
+package program_fns_internal;
+// A program's own functions are internal at -O1+ (rustc gives a binary crate's items
+// internal linkage): IPSCCP then folds `n`, which every caller passes as 256.
+#[inline(never)]
+fn tri(i: i64, n: i64) -> i64 {
+    let s: i64 = i % n;
+    return s * (s + 1i64) / 2i64;
+}
+// Named by the program: stays external.
+#[no_mangle]
+pub extern "C" fn program_fns_internal_kept(a: i64) -> i64 { return a + tri(a, 256i64); }
+#[inline(never)]
+fn pick<T: Copy>(a: T, b: T, first: bool) -> T { if first { return a; } return b; }
+extern fn logos_argc() -> i32;
+fn main() -> i32 {
+    let k: i64 = unsafe { logos_argc() } as i64;
+    let t: i64 = tri(k, 256i64) + tri(k + 7i64, 256i64);
+    return (pick(t, k, k > 3i64) + program_fns_internal_kept(k)) as i32;
+}
