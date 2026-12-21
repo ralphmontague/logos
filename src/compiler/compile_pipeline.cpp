@@ -367,6 +367,66 @@ std::unique_ptr<llvm::TargetMachine> make_target_machine(llvm::Module& m, const 
     return tm;
 }
 
+// A phi or select of a small first-class aggregate made only of scalars, split into one
+// phi / select per field and the aggregate rebuilt after it. Logos returns an enum or a
+// struct by value (`Option<&T>` is `{ptr}`); SimplifyCFG merges a function's returns into
+// `phi %Option [insertvalue(poison, p, 0), zeroinitializer]`, which InstCombine leaves
+// alone (it sinks an insertvalue through a phi only when every incoming is one). Inlined,
+// that phi hides `p == null` from the caller's `match` until SimplifyCFG has already
+// speculated the arm into selects: a slice `for` loop's index became `i + zext(i < n)`,
+// no induction variable, no trip count. clang and rustc pass such a type as its scalar,
+// so the phi is a `ptr` from the start; this does the same inside the function, without
+// touching any signature. Runs at the peephole point (after each InstCombine).
+struct SplitScalarAggregatePhis : llvm::PassInfoMixin<SplitScalarAggregatePhis> {
+    static bool splittable(llvm::Type* t) {
+        auto* st = llvm::dyn_cast<llvm::StructType>(t);
+        if (!st || st->getNumElements() == 0 || st->getNumElements() > 4) return false;
+        for (auto* e : st->elements())
+            if (!e->isIntegerTy() && !e->isPointerTy() && !e->isFloatingPointTy()) return false;
+        return true;
+    }
+    llvm::PreservedAnalyses run(llvm::Function& f, llvm::FunctionAnalysisManager&) {
+        llvm::SmallVector<llvm::Instruction*, 8> work;
+        for (auto& bb : f)
+            for (auto& i : bb)
+                if ((llvm::isa<llvm::PHINode>(i) || llvm::isa<llvm::SelectInst>(i)) && splittable(i.getType()))
+                    work.push_back(&i);
+        if (work.empty()) return llvm::PreservedAnalyses::all();
+        for (auto* inst : work) {
+            auto* st = llvm::cast<llvm::StructType>(inst->getType());
+            unsigned n = st->getNumElements();
+            llvm::Value* agg = llvm::PoisonValue::get(st);
+            if (auto* phi = llvm::dyn_cast<llvm::PHINode>(inst)) {
+                llvm::IRBuilder<> rb(phi->getParent(), phi->getParent()->getFirstInsertionPt());
+                for (unsigned k = 0; k < n; ++k) {
+                    auto* np = llvm::PHINode::Create(st->getElementType(k), phi->getNumIncomingValues(),
+                                                     phi->getName() + ".f" + llvm::Twine(k), phi->getIterator());
+                    for (unsigned j = 0; j < phi->getNumIncomingValues(); ++j) {
+                        auto* in = phi->getIncomingValue(j);
+                        auto* from = phi->getIncomingBlock(j);
+                        llvm::IRBuilder<> eb(from->getTerminator());
+                        np->addIncoming(eb.CreateExtractValue(in, k), from);
+                    }
+                    agg = rb.CreateInsertValue(agg, np, k);
+                }
+            } else {
+                auto* sel = llvm::cast<llvm::SelectInst>(inst);
+                llvm::IRBuilder<> b(sel);
+                for (unsigned k = 0; k < n; ++k) {
+                    auto* tv = b.CreateExtractValue(sel->getTrueValue(), k);
+                    auto* fv = b.CreateExtractValue(sel->getFalseValue(), k);
+                    agg = b.CreateInsertValue(agg, b.CreateSelect(sel->getCondition(), tv, fv), k);
+                }
+            }
+            inst->replaceAllUsesWith(agg);
+            inst->eraseFromParent();
+        }
+        llvm::PreservedAnalyses pa;
+        pa.preserveSet<llvm::CFGAnalyses>();
+        return pa;
+    }
+};
+
 enum class OptStage { PerModule, ThinPreLink, ThinBackend };
 
 // The LLVM pipeline at opts.opt_level. ThinPreLink also returns the module's summary;
@@ -392,6 +452,9 @@ std::unique_ptr<llvm::ModuleSummaryIndex> optimise(llvm::Module& m, llvm::Target
     pto.LoopVectorization = opts.opt_level > 1;
     pto.SLPVectorization  = opts.opt_level > 1;
     llvm::PassBuilder pb(&tm, pto);
+    pb.registerPeepholeEPCallback([](llvm::FunctionPassManager& fpm, llvm::OptimizationLevel) {
+        fpm.addPass(SplitScalarAggregatePhis());
+    });
     pb.registerModuleAnalyses(mam);
     pb.registerCGSCCAnalyses(cgam);
     pb.registerFunctionAnalyses(fam);

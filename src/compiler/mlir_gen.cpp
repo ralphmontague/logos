@@ -115,6 +115,7 @@ mlir::OwningOpRef<mlir::ModuleOp> MLIRGenImpl::generate(const LProgram& prog) {
 
     prog_   = &prog;
     link_name_cache_.clear();
+    str_fat_globals_.clear();   // one module per generate(): its literal globals are its own
     mirror_ = prog.mirror_table.get();
 
     // Coexistence: module-qualify type-keyed symbol names (drop glue, vtables,
@@ -255,7 +256,21 @@ mlir::OwningOpRef<mlir::ModuleOp> MLIRGenImpl::generate(const LProgram& prog) {
             // `{ tag, fields... }` variant structs, tag at offset 0.
             // Phase 3.5: a niche-packed enum has NO disc word — its body is just
             // the payload (the niche-bearing pointer), so it is pointer-sized.
-            if (info.niche.packed || info.prefixed)
+            // A null-pointer niche whose never-null word is a whole aligned i64 types that
+            // word `ptr`, not i64: same size and align, but SROA then carries the payload as
+            // a pointer. As an i64, `Option<&T>` crossed every inlined `next()` as a
+            // ptrtoint/inttoptr pair, and `is null` on a ptrtoint of an inbounds address
+            // does not fold — so a slice `for` loop kept a select on its index and was never
+            // counted (bench/parity/byteparse, ir/niche_ptr_word).
+            if (info.niche.packed && info.niche.kind == TaggedEnumInfo::Niche::NullPtr &&
+                pa == 8 && info.niche.null_off % 8 == 0 && info.niche.null_off / 8 < count) {
+                llvm::SmallVector<mlir::Type, 3> body;
+                uint64_t w = info.niche.null_off / 8;
+                if (w) body.push_back(mlir::LLVM::LLVMArrayType::get(elem, w));
+                body.push_back(ptr_type());
+                if (count - w - 1) body.push_back(mlir::LLVM::LLVMArrayType::get(elem, count - w - 1));
+                (void)info.llvm_type.setBody(body, false);
+            } else if (info.niche.packed || info.prefixed)
                 (void)info.llvm_type.setBody({payload}, false);
             else
                 (void)info.llvm_type.setBody({i32, payload}, false);

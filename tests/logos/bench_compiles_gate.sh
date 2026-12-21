@@ -19,7 +19,7 @@
 set -uo pipefail
 LOGOSC="${1:?logosc}"; LIBDIR="${2:?lib dir}"; REPO="${3:?repo}"; WORK="${4:?work dir}"; KIND="${5:-}"; ONE="${6:-}"
 B="$REPO/bench"; EXP="$REPO/tests/logos/bench_compiles.expected"
-PARITY="arith boxtree btree closures dot dyntrait fannkuch fib fnv hashcount iterchain knuc mandel nbody optres revcomp sortvec spectral strbuild structsum vecstruct"
+PARITY="arith boxtree btree byteparse closures dot dyntrait enummatch fannkuch fib fnv grid hashcount iterchain knuc mandel nbody optres revcomp sortvec spectral strbuild structsum vecstruct"
 LIVE="$(for p in $PARITY; do printf "parity/%s.logos " $p; done)deem_point_get/btree.logos deem_point_get/memoria.logos"
 STALE="http_hello.logos http_hello_mt.logos garden/origin.logos mpsc_stress.logos persistent_map_bench.logos make.sh run.sh rust_hyper/"
 # Each program owns $WORK/<kind>_<b>; the roster touches no work dir (they run at once).

@@ -19,7 +19,7 @@ the two lists.
 
 | bench | how to run | gate check |
 |---|---|---|
-| `parity/*.logos` (21 programs, each with a `.rs` twin) | `parity/run.sh` (perf, rustc) | compiled `-O2 -C overflow-checks=off`; stdout at R=3 equals the value its rustc twin prints |
+| `parity/*.logos` (24 programs, each with a `.rs` twin) | `parity/run.sh` (perf, rustc) | compiled `-O2 -C overflow-checks=off`; stdout at R=3 equals the value its rustc twin prints |
 | `deem_point_get/{btree,memoria}.logos` | `deem_point_get/run.sh` (callgrind) | modes 0, 1 and 2 compiled `-O2`; each exits 0 (the program checks its own sum) |
 
 Fixed (branch `bench-rot`). These breaks were all intended language
