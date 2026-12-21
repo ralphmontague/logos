@@ -1,0 +1,19 @@
+package niche_assume;
+// A zip of two Vec iterators tests no element address against null. Two facts: the
+// Some arm of a null-pointer niche is non-null by the encoding (an llvm.assume
+// where the variant is built), and `Option<(&T, &U)>` is `{ptr, i64}`, a
+// struct of scalars whose phis split per field. Before: a null test per
+// element survived, behind a `{ptr, [1 x i64]}` aggregate phi.
+
+#[inline(never)]
+fn dot(a: &Vec<i64>, b: &Vec<i64>) -> i64 {
+    let mut s: i64 = 0;
+    for (x, y) in a.iter().zip(b.iter()) { s = s + x * y; }
+    return s;
+}
+
+fn main() -> i32 {
+    let mut a: Vec<i64> = Vec::new(); let mut b: Vec<i64> = Vec::new();
+    a.push(1i64); a.push(2i64); b.push(3i64); b.push(4i64);
+    return dot(&a, &b) as i32;
+}
