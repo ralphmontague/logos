@@ -519,8 +519,8 @@ static void collect_defined(llvm::Module& m, const LowerEmitOpts& o) {
 // by an archive, and the two copies must stay one function: an internal copy would
 // have an address of its own. Kept external besides: `main` and
 // every name the program or the runtime chose (`extern`, `#[no_mangle]`,
-// `#[export_name]`: no `$`, which only the mangler writes), the `__`-prefixed runtime
-// records, anything in an explicit section (gathered by section, never by reference).
+// `#[export_name]`: no `$`, which only the mangler writes), and anything in an
+// explicit section or `llvm.used` (gathered by section or kept by name).
 // Variables keep their linkage: a stdlib static re-emitted here is one object with
 // the archive's copy.
 static int internalize_program_functions(llvm::Module& m) {
@@ -533,7 +533,7 @@ static int internalize_program_functions(llvm::Module& m) {
         if (f.isDeclaration() || f.hasLocalLinkage() || f.hasSection() || used.count(&f)) continue;
         if (f.getLinkage() != llvm::GlobalValue::ExternalLinkage) continue;
         const llvm::StringRef name = f.getName();
-        if (name.starts_with("__") || name.find('$') == llvm::StringRef::npos) continue;
+        if (name.find('$') == llvm::StringRef::npos) continue;
         f.setLinkage(llvm::GlobalValue::InternalLinkage);
         f.setVisibility(llvm::GlobalValue::DefaultVisibility);
         f.setComdat(nullptr);
