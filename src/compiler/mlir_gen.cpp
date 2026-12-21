@@ -13,6 +13,7 @@
 
 #include "mlir_gen_impl.hpp"
 #include "compile_pipeline.hpp"
+#include <logos/compiler/const_promote.hpp>   // #92 const promotion (shared predicate)
 #include <mlir/Dialect/DLTI/DLTI.h>
 #include <mlir/Target/LLVMIR/Import.h>
 #include <llvm/IR/DataLayout.h>
@@ -1569,6 +1570,26 @@ mlir::Value MLIRGenImpl::gen_arr_lit(lir_view::EArrLitView v, mlir::Type elem_ty
         for (uint64_t i = 0; i < n; ++i)
             if (auto er = v.elem(i)) (void)gen_expr(er);
         return alloca;
+    }
+    // An array of CONSTANTS (`[3, 1, 4]`, `["alpha", "beta"]`, nested arrays and
+    // tuples of them) is copied out of one read-only global — rustc's promoted
+    // constant — with ONE memcpy, not built element by element. That one copy is
+    // what lets LLVM see the slot as a constant: InstCombine replaces an alloca
+    // written only by a memcpy from constant memory with the global, and loads
+    // at a known index then fold (a `match` over a table of `&str` folds to its
+    // answer). Per-element stores (or one memcpy per `&str` pair) hide it.
+    // Structs and enums are left to the element path (`has_drop` answers yes):
+    // a value literal of them is not a promotion question here.
+    if (TypeRef type = v.self.type(pool_impl()); type && n > 0 &&
+        logos::compiler::const_promote::is_const_value(
+            v.self, pool_impl(), [](TypeRef) { return true; })) {
+        if (auto g = gen_promoted_const(v.self, type)) {
+            auto sz = builder_.create<mlir::LLVM::ConstantOp>(
+                loc_, builder_.getI64Type(),
+                builder_.getI64IntegerAttr((int64_t)mlir_abi_size(arr_type)));
+            builder_.create<mlir::LLVM::MemcpyOp>(loc_, alloca, g, sz, /*isVolatile=*/false);
+            return alloca;
+        }
     }
     if (gen_arr_fill_fast(v, arr_type, elem_type, alloca)) return alloca;
     bool elem_is_array  = elem_type && mlir::isa<mlir::LLVM::LLVMArrayType>(elem_type);
