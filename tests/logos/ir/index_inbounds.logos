@@ -1,13 +1,14 @@
 package index_inbounds;
-// A bounds-checked element address is `inbounds`, as rustc emits it; an index through
-// a raw pointer is not checked and stays a plain GEP.
+// An element address is `inbounds`, as rustc emits it: bounds-checked, or through a
+// raw pointer (Rust's `*p.add(i)`), and so is the pointer `add` / `sub` / `offset`.
 fn get(a: &[i64; 8], i: usize) -> i64 { return a[i]; }
 fn put(a: &mut [i64; 8], i: usize, v: i64) { a[i] = v; }
 fn sget(s: &[i64], i: usize) -> i64 { return s[i]; }
 fn raw(p: *const i64, i: i64) -> i64 { unsafe { return p[i]; } }
+fn step(p: *const i64, n: usize) -> *const i64 { unsafe { return p.add(n).sub(1usize); } }
 fn main() -> i32 {
     let mut a: [i64; 8] = [1i64; 8];
     put(&mut a, 3usize, 5i64);
     let s: &[i64] = &a;
-    return (get(&a, 3usize) + sget(s, 2usize) + raw(&a[0] as *const i64, 1i64)) as i32;
+    return (get(&a, 3usize) + sget(s, 2usize) + raw(step(&a[0] as *const i64, 2usize), 1i64)) as i32;
 }

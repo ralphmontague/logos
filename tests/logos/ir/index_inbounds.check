@@ -1,7 +1,7 @@
-; FileCheck spec for index_inbounds.logos (pre-optimization IR). The element address
-; of an index that passed its bounds check is `inbounds`, as rustc emits it, so LLVM's
-; alias and loop analyses may assume it does not wrap. A raw pointer's index has no
-; check and keeps a plain GEP.
+; FileCheck spec for index_inbounds.logos (pre-optimization IR). An element address is
+; `inbounds`, as rustc emits it, so LLVM's alias and loop analyses may assume it does
+; not wrap: after a bounds check, and through a raw pointer, whose element access is UB
+; outside the object (Rust's `*p.add(i)`). Pointer `add` / `sub` are inbounds as in Rust.
 
 ; CHECK-LABEL: define {{.*}}@"index_inbounds$get__f__ref_arr8_i64__usize"(
 ; CHECK: call void @llvm.trap()
@@ -13,6 +13,9 @@
 ; CHECK: call void @llvm.trap()
 ; CHECK: getelementptr inbounds i64, ptr %{{[0-9]+}}, i64 %1
 ; CHECK-LABEL: define {{.*}}@"index_inbounds$raw__f__pcst_i64__i64"(
-; CHECK-NOT: getelementptr inbounds
-; CHECK: getelementptr i64, ptr %0, i64 %1
+; CHECK-NOT: llvm.trap
+; CHECK: getelementptr inbounds i64, ptr %0, i64 %1
+; CHECK-LABEL: define {{.*}}@"index_inbounds$step__f__pcst_i64__usize"(
+; CHECK: getelementptr inbounds i64, ptr %0, i64 %1
+; CHECK: getelementptr inbounds i64, ptr %{{[0-9]+}}, i64 -1
 ; CHECK-LABEL: define {{.*}}@main()

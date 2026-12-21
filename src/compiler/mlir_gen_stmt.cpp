@@ -2952,7 +2952,6 @@ void MLIRGenImpl::gen_index_write(lir_view::SIndexWriteView v) {
     auto idx = gen_expr(v.index());
     if (!idx || !val) return;
     // Bounds: a slice's {ptr, len} pair, or the array slot's LLVM array type.
-    bool checked = false;
     {
         mlir::Value blen;
         if (slit != var_slice_.end()) blen = slice_len_of_pair(it->second);
@@ -2960,7 +2959,7 @@ void MLIRGenImpl::gen_index_write(lir_view::SIndexWriteView v) {
         else if (auto al = it->second.getDefiningOp<mlir::LLVM::AllocaOp>();
                  al && al.getElemType() == slice_llvm_type())
             blen = slice_len_of_pair(it->second);   // a slice LOCAL: its slot is the {ptr, len} pair
-        checked = index_bounds_check(idx, idx_ty, blen);
+        index_bounds_check(idx, idx_ty, blen);
     }
     val = coerce_int(val, elem_type);
 
@@ -2971,7 +2970,7 @@ void MLIRGenImpl::gen_index_write(lir_view::SIndexWriteView v) {
         idx = builder_.create<mlir::arith::ExtUIOp>(loc_, builder_.getI64Type(), idx);
     llvm::SmallVector<mlir::LLVM::GEPArg> indices{idx};
     auto gep = inbounds_gep(builder_.create<mlir::LLVM::GEPOp>(
-        loc_, ptr_type(), elem_type, base_ptr, indices), checked);
+        loc_, ptr_type(), elem_type, base_ptr, indices), true);
 
     // Struct/datatype element assignment is a byte-level copy: gen_expr of a
     // struct-typed r-value returns a pointer to the struct bytes, not the
