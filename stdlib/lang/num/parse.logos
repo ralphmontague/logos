@@ -39,6 +39,7 @@ impl str {
 
 // Returns the digit value of byte `b` interpreted in `radix`, or -1
 // when `b` is not a valid digit in that radix.
+#[inline]
 fn parse_digit(b: u8, radix: i64) -> i64 {
     let mut d: i64 = -1i64;
     if b >= 48u8 && b <= 57u8           { d = (b as i64) - 48i64; }
@@ -95,7 +96,10 @@ pub fn i32_from_str_radix(s: &str, radix: u32) -> Result<i32, ParseIntError> {
 /// Parses `s` as an `i64` in the given `radix`, mirroring `i64::from_str_radix`.
 /// Accepts a leading `+`/`-`; errors: `Empty`, `InvalidDigit`, `PosOverflow`/`NegOverflow`.
 /// `radix` is not validated (no panic outside `2..=36`, unlike Rust).
-/// Trap: `i64::MIN` itself is rejected as `NegOverflow` (magnitude is capped at `i64::MAX`).
+// Rust's accumulation: `acc * radix` then `+ d` (or `- d` when negative), each checked by its
+// overflow flag, so `i64::MIN` parses as Rust's does. It used to test `acc > (MAX - d) / r`: a
+// division per digit, which made a split-and-parse loop 2.4x rustc's cycles (bench/parity/strparse).
+#[inline]
 pub fn i64_from_str_radix(s: &str, radix: u32) -> Result<i64, ParseIntError> {
     if s.len() == 0 {
         return Result::<i64, ParseIntError>::Err(
@@ -112,25 +116,38 @@ pub fn i64_from_str_radix(s: &str, radix: u32) -> Result<i64, ParseIntError> {
     }
     let r: i64 = radix as i64;
     let mut acc: i64 = 0i64;
-    // i64 max = 9223372036854775807; min = -9223372036854775808.
-    // Overflow-check by comparing acc against (MAX - d) / r per step.
-    let i64_max: i64 = 9223372036854775807i64;
+    // Rust's `can_not_overflow`: at most 15 digits of radix <= 16 stay below 16^15 < 2^63, so
+    // the short strings every split-and-parse loop sees take no overflow test at all.
+    if radix <= 16u32 && s.len() - i <= 15 {
+        while i < s.len() {
+            let d: i64 = parse_digit(s[i], r);
+            if d < 0i64 {
+                return Result::<i64, ParseIntError>::Err(
+                    ParseIntError::new(IntErrorKind::InvalidDigit));
+            }
+            acc = wrapping_add::<i64>(wrapping_mul::<i64>(acc, r), d);
+            i = i + 1;
+        }
+        return Result::<i64, ParseIntError>::Ok(if neg { wrapping_sub::<i64>(0i64, acc) } else { acc });
+    }
     while i < s.len() {
         let d: i64 = parse_digit(s[i], r);
         if d < 0i64 {
             return Result::<i64, ParseIntError>::Err(
                 ParseIntError::new(IntErrorKind::InvalidDigit));
         }
-        if acc > (i64_max - d) / r {
+        let m: (i64, bool) = acc.overflowing_mul(r);
+        let a: (i64, bool) = if neg { m.0.overflowing_sub(d) } else { m.0.overflowing_add(d) };
+        if m.1 || a.1 {
             let kind: IntErrorKind = if neg { IntErrorKind::NegOverflow }
                                     else { IntErrorKind::PosOverflow };
             return Result::<i64, ParseIntError>::Err(
                 ParseIntError::new(kind));
         }
-        acc = acc * r + d;
+        acc = a.0;
         i = i + 1;
     }
-    return Result::<i64, ParseIntError>::Ok(if neg { 0i64 - acc } else { acc });
+    return Result::<i64, ParseIntError>::Ok(acc);
 }
 
 /// Parses `s` as a `u32` in the given `radix`, mirroring `u32::from_str_radix`.
@@ -217,8 +234,26 @@ pub fn i32_from_str(s: &str) -> Result<i32, ParseIntError> {
     return i32_from_str_radix(s, 10u32);
 }
 /// Parses `s` as a base-10 `i64`; `s.parse::<i64>()` lowers here.
+// `s.parse::<i64>()`: a string of at most 15 digits (after a sign) is parsed here, in the
+// caller, with radix 10 a constant and no overflow test (below 10^15 < 2^63); anything else is
+// i64_from_str_radix, errors included. A split-and-parse loop called a general parser per
+// word (bench/parity/strparse).
+#[inline]
 pub fn i64_from_str(s: &str) -> Result<i64, ParseIntError> {
-    return i64_from_str_radix(s, 10u32);
+    let n: usize = s.len();
+    if n == 0 || n > 16 { return i64_from_str_radix(s, 10u32); }
+    let first: u8 = s[0];
+    let mut i: usize = 0;
+    if first == 45u8 || first == 43u8 { i = 1; }
+    if i == n || n - i > 15 { return i64_from_str_radix(s, 10u32); }
+    let mut acc: i64 = 0i64;
+    while i < n {
+        let d: u8 = wrapping_sub::<u8>(s[i], 48u8);
+        if d > 9u8 { return i64_from_str_radix(s, 10u32); }
+        acc = wrapping_add::<i64>(wrapping_mul::<i64>(acc, 10i64), d as i64);
+        i = i + 1;
+    }
+    return Result::<i64, ParseIntError>::Ok(if first == 45u8 { wrapping_sub::<i64>(0i64, acc) } else { acc });
 }
 /// Parses `s` as a base-10 `u32`; `s.parse::<u32>()` lowers here.
 pub fn u32_from_str(s: &str) -> Result<u32, ParseIntError> {
@@ -239,6 +274,7 @@ impl FromStr for i32 {
 }
 impl FromStr for i64 {
     type Err = ParseIntError;
+    #[inline]
     fn from_str(s: &str) -> Result<i64, ParseIntError> { return i64_from_str(s); }
 }
 impl FromStr for u32 {

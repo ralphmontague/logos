@@ -1,0 +1,5 @@
+; The parse::<i64> instance in this module holds the radix-10 digit loop itself
+; (i64_from_str inlined); the general parser is only its fallback.
+; CHECK-LABEL: define {{.*}}@"{{[^"]*}}str__parse__g__slice_str__i64"(
+; CHECK: mul i64 %{{[^,]+}}, 10
+; CHECK: ret

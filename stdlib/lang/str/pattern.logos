@@ -150,11 +150,13 @@ pub trait Pattern: Sized {
 }
 
 /// `s[a..b]` with no boundary check (Rust's `get_unchecked`). Safety: `a <= b <= s.len()`, both on char boundaries.
+#[inline]
 pub unsafe fn str_slice_unchecked<'a>(s: &'a str, a: usize, b: usize) -> &'a str {
     return str_from_raw(s.as_ptr().add(a), b - a);
 }
 
 // The leftmost `b` in `bytes[from..to]`, as an offset from `from` (Rust's `memchr`).
+#[inline]
 fn memchr_in(b: u8, h: &str, from: usize, to: usize) -> Option<usize> {
     let mut i: usize = from;
     unsafe {
@@ -252,6 +254,22 @@ unsafe impl<'a> Searcher<'a> for CharSearcher<'a> {
         }
     }
     fn next_match(&mut self) -> Option<(usize, usize)> {
+        // An ASCII needle is its one byte: the first such byte IS the match, with no
+        // re-check behind it (`split(' ')`'s searcher; bench/parity/strparse).
+        if self.utf8_size == 1u8 {
+            if self.finger > self.finger_back { return Option::None; }
+            match memchr_in(self.utf8_encoded[0], self.haystack, self.finger, self.finger_back) {
+                Option::Some(index) => {
+                    let found: usize = self.finger + index;
+                    self.finger = found + 1;
+                    return Option::Some((found, found + 1));
+                }
+                Option::None => {
+                    self.finger = self.finger_back;
+                    return Option::None;
+                }
+            }
+        }
         loop {
             if self.finger > self.finger_back { return Option::None; }
             let last_byte: u8 = self.utf8_encoded[self.utf8_size() - 1];
