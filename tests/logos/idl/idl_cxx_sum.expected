@@ -1,0 +1,12 @@
+make 4: circle 4 kind C
+make 5: rect 5x6 kind R
+area circle 12
+area rect 56
+total 68
+pair circle 2, rect 7x8
+view rect 1 R
+view pair 0
+view partial 0
+empty 0 none 1
+node 1 leaf 0 branch 3 top
+codes 0x5000000000411 0x5000000000412 category 0x5000000000410

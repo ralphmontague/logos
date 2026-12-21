@@ -35,6 +35,7 @@
 #include <array>
 #include <concepts>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <expected>
 #include <map>
@@ -82,7 +83,22 @@ concept SchemaView = requires(const V& v) {
     { v.idl_map_ } -> std::convertible_to<TinyMapView>;
 };
 
+// A generated schema enum (a sum over schemas): one variant's view, picked by
+// the document's code.
+template <typename E>
+concept SumView = requires(const E& e, const TinyMapView& m) {
+    { E::idl_category } -> std::convertible_to<uint64_t>;
+    { e.idl_map() } -> std::convertible_to<TinyMapView>;
+    { E::idl_read(m) } -> std::same_as<E>;
+};
+
+// The handlers of a sum's `visit`, one lambda per variant:
+// `s.visit(overloaded{[](const Circle& c) {..}, [](const Rect& r) {..}})`.
+template <typename... F> struct overloaded : F... { using F::operator()...; };
+
 namespace detail {
+// A sum visited holding no variant.
+[[noreturn]] inline void empty_visit() noexcept { std::abort(); }
 inline logos::writ::Arena& arena(MemHolder* h) noexcept { return h->arena(); }
 inline uint64_t kind(AnyVal v) noexcept { return logos::writ::kind_code(v); }
 template <typename T> T boxed(AnyVal v) noexcept { T x; std::memcpy(&x, v.resolve(), sizeof(T)); return x; }
@@ -217,6 +233,17 @@ template <SchemaView V> struct Wire<V> {
     static logos::expected<AnyVal> make(MemHolder* h, const V& x) noexcept {
         if (x.idl_map_.is_null()) return AnyVal{};
         return detail::into(x.idl_map_.to_anyval(), x.idl_map_.holder(), h);
+    }
+};
+
+// A generated schema enum: the variant the document's code names (another
+// value, or a document of none of its codes, reads as holding none).
+template <SumView E> struct Wire<E> {
+    static E read(AnyVal v, MemHolder* h) noexcept { return E::idl_read(logos::writ::as_tinymap(v, h)); }
+    static logos::expected<AnyVal> make(MemHolder* h, const E& x) noexcept {
+        const TinyMapView m = x.idl_map();
+        if (m.is_null()) return AnyVal{};
+        return detail::into(m.to_anyval(), m.holder(), h);
     }
 };
 

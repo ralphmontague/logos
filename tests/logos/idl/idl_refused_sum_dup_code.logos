@@ -1,0 +1,16 @@
+// refused: schema enum `idl_dup.Twice`: variants `A` and `B` share the code
+// A sum's variant is its document's code: two variants of one schema could not
+// be told apart, so the C++ backend refuses the sum.
+package idl_dup;
+use logos.lang.writ.container;
+use logos.lang.writ.wmap;
+
+pub schema S : code(0x0005000000000431) { v: i64 = 0 }
+pub schema enum Twice : category(0x0005000000000430) {
+    A(S),
+    B(S),
+}
+
+export Twice;
+
+fn main() -> i32 { return 0i32; }

@@ -1078,6 +1078,17 @@ struct LProgram {
         std::vector<std::pair<std::string, TypeRef>> fields;
     };
     std::vector<IdlSchema> idl_schemas;
+    // A `schema enum` the description names (a field's type or argument, a
+    // result, a channel, or `export E;`): its type at the instance, its
+    // category, and each variant's name, schema at the instance and code. The
+    // variants' schemas are among idl_schemas.
+    struct IdlSum {
+        TypeRef type = nullptr;
+        uint64_t category = 0;
+        struct Variant { std::string name; TypeRef schema = nullptr; uint64_t code = 0; };
+        std::vector<Variant> variants;
+    };
+    std::vector<IdlSum> idl_sums;
     // ADR 0030 S8 row 6: trait items mono found no impl for (a `T::m(..)` at a
     // concrete Self). Left here — not reported — when the driver will run
     // another mono round (MonoOpts::defer_trait_item_misses); the driver reports
