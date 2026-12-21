@@ -1,12 +1,15 @@
 arith 8402944
 boxtree 525822
 btree 8191
+byteparse 1041426
 closures 25325
 dot 11486808064
 dyntrait 5820888
+enummatch 1581
 fannkuch 1638
 fib 32
 fnv 7233013363239612198
+grid 19
 hashcount 496
 iterchain 1375594
 knuc 6141

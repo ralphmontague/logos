@@ -7855,9 +7855,10 @@ GONE-FILE  stdlib/lcm/deem/facthistory.logos  deleted at P5: FactHistory, the ep
 #                ALL 14727 -> 14728 (+1), NOIMPORTED 10167 -> 10168 (+1), TIERCOMMIT 147 -> 147 — ADR 0067 R4b: infallible_is_never.
 #                ALL 14728 -> 14731 (+3), NOIMPORTED 10168 -> 10171 (+3), TIERCOMMIT 147 -> 147 — ADR 0067 R5: no_mangle_lifetime_generic, fail/no_mangle_generic_rejected, fail/export_name_generic_rejected.
 #                ALL 14731 -> 14742 (+11), NOIMPORTED 10171 -> 10182 (+11), TIERCOMMIT 147 -> 158 (+11) — series codegen-perf: ir/program_fns_internal, ir/index_inbounds; bench_compiles_parity_{boxtree,closures,dyntrait,hashcount,iterchain,optres,sortvec,strbuild,vecstruct} (nine idiomatic bench/parity twins).
-REGISTRY-ALL         14742
-REGISTRY-NOIMPORTED  10182
-REGISTRY-TIERCOMMIT  158
+#                ALL 14742 -> 14747 (+5), NOIMPORTED 10182 -> 10187 (+5), TIERCOMMIT 158 -> 163 (+5) — series codegen-perf-2: ir/niche_ptr_word, ir/str_lit_const; bench_compiles_parity_{byteparse,enummatch,grid}.
+REGISTRY-ALL         14747
+REGISTRY-NOIMPORTED  10187
+REGISTRY-TIERCOMMIT  163
 RENAMED-FIXTURE  tests/imported/fail/regions/regions-creating-enums.logos  tests/imported/pass/regions/regions-creating-enums.logos  `&Ast::Num(3i64)` (no Box in the imported shape) is a promoted constant once const promotion takes enum values; rustc 1.98.1 compiles it, exit 0
 RENAMED-FIXTURE  tests/imported/admit/regions/outlives-with-missing.logos  tests/imported/fail/regions/outlives-with-missing.logos  2026-09-13f: the bc_admits row it carried (lifereg.R17) was CLOSED, so the program leaves the admit shelf and becomes an ordinary fail fixture pinning the undeclared where SUBJECT refused as an unknown type
 RENAMED-FIXTURE  tests/imported/admit/lifetimes/constructor-lifetime-early-binding-error.logos  tests/imported/fail/lifetimes/constructor-lifetime-early-binding-error.logos  2026-09-13f: the bc_admits row it carried (lifereg.R17) was CLOSED, so the program leaves the admit shelf and becomes an ordinary fail fixture pinning a constructor turbofish's lifetime-argument count
