@@ -1,0 +1,11 @@
+; FileCheck spec for program_fns_internal.logos, optimized IR at -O2. A program's own
+; functions are internal, as rustc makes a binary crate's items: `tri`'s `n`, 256 at
+; every call, is folded into its body and the parameter is gone. A name the program
+; chose (`#[no_mangle]`) and `main` stay external; a mono instance stays weak_odr (an
+; archive may define the same instance, and the two must stay one function).
+
+; CHECK-DAG: define internal {{.*}}@"program_fns_internal$tri__f__i64__i64"(i64 %{{[0-9]+}})
+; CHECK-DAG: srem i64 %{{[0-9]+}}, 256
+; CHECK-DAG: define noundef i64 @program_fns_internal_kept(i64
+; CHECK-DAG: define noundef i32 @main()
+; CHECK-DAG: define weak_odr {{.*}}@"program_fns_internal$pick__g__T__T__bool__i64"(

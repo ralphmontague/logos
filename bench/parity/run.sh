@@ -2,7 +2,8 @@
 # rustc-parity micro-benchmark oracle (perf-based).
 #
 # For each <name>.logos / <name>.rs pair (algorithm-identical twins) builds:
-#   lg-rel    logosc -O2 -C overflow-checks=off          (generic / SSE2 baseline)
+#   lg-rel    logosc -O2 -C overflow-checks=off -C target-cpu=generic  (SSE2 baseline;
+#             logosc defaults to the host CPU since a73ef2e4a)
 #   rustc     rustc  -O                                   (generic / SSE2 baseline)
 #   lg-nat    logosc -O2 -C overflow-checks=off -C target-cpu=native   (AVX-512…)
 #   rc-nat    rustc  -O -C target-cpu=native
@@ -38,7 +39,7 @@ kcyc(){ local bin="$1" r="$2" lo=999999999999999 hi=999999999999999 t
 
 printf "%-11s %7s %7s %7s %8s\n" "bench" "i-base" "c-base" "c-nat" "nat-spd"
 for lf in "$here"/*.logos; do b="$(basename "$lf" .logos)"
-  "$logosc" -O2 -C overflow-checks=off -c "$lf" -o "$here/$b.o" 2>&1|flt|grep -iE error && continue
+  "$logosc" -O2 -C overflow-checks=off -C target-cpu=generic -c "$lf" -o "$here/$b.o" 2>&1|flt|grep -iE error && continue
   link "$here/$b.o" "$here/$b.lr"
   "$logosc" -O2 -C overflow-checks=off -C target-cpu=native -c "$lf" -o "$here/$b.o" 2>&1|flt|grep -iE error && continue
   link "$here/$b.o" "$here/$b.ln"

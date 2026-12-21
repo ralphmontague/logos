@@ -1652,7 +1652,7 @@ mlir::Value MLIRGenImpl::gen_lvalue_addr(lir_view::ExprRef e) {
         auto slice = gen_expr(sv.slice());
         auto index = gen_expr(sv.index());
         if (!slice || !index) return nullptr;
-        index_bounds_check(index, index_ty, slice_len_of_pair(slice));
+        const bool checked = index_bounds_check(index, index_ty, slice_len_of_pair(slice));
         TypeRef elem_tr = e.type(pool_impl());
         auto stype = slice_llvm_type();
         llvm::SmallVector<mlir::LLVM::GEPArg> pi{int32_t(0), int32_t(0)};
@@ -1671,7 +1671,7 @@ mlir::Value MLIRGenImpl::gen_lvalue_addr(lir_view::ExprRef e) {
         mlir::Type stride = place_slot_type(elem_tr);
         if (!stride) stride = builder_.getI32Type();
         llvm::SmallVector<mlir::LLVM::GEPArg> di{gep_idx};
-        return builder_.create<mlir::LLVM::GEPOp>(loc_, ptr_type(), stride, data_ptr, di);
+        return inbounds_gep(builder_.create<mlir::LLVM::GEPOp>(loc_, ptr_type(), stride, data_ptr, di), checked);
     }
     case ec::Code::IndexRead: {
         lir_view::EIndexReadView irv{e};
@@ -1701,11 +1701,11 @@ mlir::Value MLIRGenImpl::gen_lvalue_addr(lir_view::ExprRef e) {
             TypeRef pit = irv.index().type(pool_impl());
             // `&[mut] [T; N]` value: N bounds the index (array_len_of_type peels
             // the reference, not a raw pointer, which stays unchecked).
-            index_bounds_check(pidx, pit, array_len_of_type(recv_t));
+            const bool checked = index_bounds_check(pidx, pit, array_len_of_type(recv_t));
             if (pit && LogosType::is_unsigned_repr_kind(pit.kind()) && pidx.getType() != builder_.getI64Type())
                 pidx = builder_.create<mlir::arith::ExtUIOp>(loc_, builder_.getI64Type(), pidx);
             llvm::SmallVector<mlir::LLVM::GEPArg> pgi{pidx};
-            return builder_.create<mlir::LLVM::GEPOp>(loc_, ptr_type(), pstride, pbase, pgi);
+            return inbounds_gep(builder_.create<mlir::LLVM::GEPOp>(loc_, ptr_type(), pstride, pbase, pgi), checked);
         }
         mlir::Value base = gen_lvalue_addr(recv);
         if (!base) return nullptr;
@@ -1770,12 +1770,12 @@ mlir::Value MLIRGenImpl::gen_lvalue_addr(lir_view::ExprRef e) {
         auto idx = gen_expr(irv.index());
         if (!idx) return nullptr;
         TypeRef it = irv.index().type(pool_impl());
-        index_bounds_check(idx, it, blen);
+        const bool checked = index_bounds_check(idx, it, blen);
         bool uns = it && LogosType::is_unsigned_repr_kind(it.kind());
         if (uns && idx.getType() != builder_.getI64Type())
             idx = builder_.create<mlir::arith::ExtUIOp>(loc_, builder_.getI64Type(), idx);
         llvm::SmallVector<mlir::LLVM::GEPArg> gi{idx};
-        return builder_.create<mlir::LLVM::GEPOp>(loc_, ptr_type(), stride, base, gi);
+        return inbounds_gep(builder_.create<mlir::LLVM::GEPOp>(loc_, ptr_type(), stride, base, gi), checked);
     }
     default:
         return nullptr;
@@ -2673,15 +2673,15 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::EAddrOfTempView v, TypeRef resu
             if (!idx) return nullptr;
             TypeRef ir_idx_t = ir_index.type(pool_impl());
             // `[T; N]` or `&[mut] [T; N]` receiver: N bounds the index (null for a raw pointer).
-            index_bounds_check(idx, ir_idx_t, array_len_of_type(ir_recv_t, base_ptr));
+            const bool checked = index_bounds_check(idx, ir_idx_t, array_len_of_type(ir_recv_t, base_ptr));
             bool idx_unsigned = ir_idx_t &&
                 LogosType::is_unsigned_repr_kind(ir_idx_t.kind());
             if (idx_unsigned && idx.getType() != builder_.getI64Type())
                 idx = builder_.create<mlir::arith::ExtUIOp>(
                     loc_, builder_.getI64Type(), idx);
             llvm::SmallVector<mlir::LLVM::GEPArg> indices{idx};
-            return builder_.create<mlir::LLVM::GEPOp>(
-                loc_, ptr_type(), elem_type, base_ptr, indices);
+            return inbounds_gep(builder_.create<mlir::LLVM::GEPOp>(
+                loc_, ptr_type(), elem_type, base_ptr, indices), checked);
         }
     }
     // SL-sl-03: `o.take()` → autoref'd `(&mut o).take()` — for a tagged-enum
@@ -4441,6 +4441,7 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::EIndexReadView v, TypeRef type)
     auto idx = gen_expr(idx_ref);
     if (!idx || !arr_ptr) return nullptr;
     // Bounds: a static array length, or a slice local's {ptr, len} pair.
+    bool checked = false;
     {
         mlir::Value blen = array_len_of_type(recv_t, arr_ptr);
         if (!blen && slice_ref_pointee_of(recv_t) &&
@@ -4449,7 +4450,7 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::EIndexReadView v, TypeRef type)
             if (var_slice_.count(bn))
                 if (auto sc = scope_.find(bn); sc != scope_.end()) blen = slice_len_of_pair(sc->second);
         }
-        index_bounds_check(idx, idx_t, blen);
+        checked = index_bounds_check(idx, idx_t, blen);
     }
     bool idx_unsigned = idx_t && LogosType::is_unsigned_repr_kind(idx_t.kind());
     if (idx_unsigned && idx.getType() != builder_.getI64Type())
@@ -4501,8 +4502,8 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::EIndexReadView v, TypeRef type)
     if (type && TypeRef(type).kind() == LogosType::Kind::Tuple)
         if (auto tt = tuple_llvm_type(type)) elem_type = tt;
     llvm::SmallVector<mlir::LLVM::GEPArg> indices{idx};
-    auto gep = builder_.create<mlir::LLVM::GEPOp>(
-        loc_, ptr_type(), elem_type, arr_ptr, indices);
+    auto gep = inbounds_gep(builder_.create<mlir::LLVM::GEPOp>(
+        loc_, ptr_type(), elem_type, arr_ptr, indices), checked);
     // Inline struct slot: array element IS the struct (sizeof(Struct) per
     // slot). Downstream code consumes structs by pointer, so return the
     // slot address rather than loading the aggregate.
@@ -5868,7 +5869,7 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::ESliceIndexView v, TypeRef type
     auto slice = gen_expr(v.slice());
     auto index = gen_expr(v.index());
     if (!slice || !index) return nullptr;
-    index_bounds_check(index, index_ty, slice_len_of_pair(slice));
+    const bool checked = index_bounds_check(index, index_ty, slice_len_of_pair(slice));
     auto stype = slice_llvm_type();
     // Load ptr from field 0
     llvm::SmallVector<mlir::LLVM::GEPArg> pi{int32_t(0), int32_t(0)};
@@ -5895,8 +5896,8 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::ESliceIndexView v, TypeRef type
     mlir::Type slot = place_slot_type(type);
     if (!slot) slot = builder_.getI32Type();
     llvm::SmallVector<mlir::LLVM::GEPArg> di{gep_idx};
-    auto elem_ptr = builder_.create<mlir::LLVM::GEPOp>(
-        loc_, ptr_type(), slot, data_ptr, di);
+    auto elem_ptr = inbounds_gep(builder_.create<mlir::LLVM::GEPOp>(
+        loc_, ptr_type(), slot, data_ptr, di), checked);
     if (mlir::isa<mlir::LLVM::LLVMStructType>(slot))
         return elem_ptr;
     return builder_.create<mlir::LLVM::LoadOp>(loc_, slot, elem_ptr);

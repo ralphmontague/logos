@@ -507,6 +507,42 @@ static void collect_defined(llvm::Module& m, const LowerEmitOpts& o) {
                 ->push_back(g.getName().str());
 }
 
+// A program's object is linked against archives that were built before it, so
+// nothing outside it calls one of its Logos-mangled functions: rustc gives a binary
+// crate's items internal linkage for the same reason. Internal, a function is seen
+// whole by the optimiser: IPSCCP folds an argument every caller passes the same
+// constant (bench/parity spectral's `n`), dead-argument elimination and inlining of
+// a single caller follow.
+//
+// Only an external definition is the program's own (a non-generic item of its
+// packages). A mono instance (weak_odr) or glue (linkonce_odr) may also be defined
+// by an archive, and the two copies must stay one function: an internal copy would
+// have an address of its own. Kept external besides: `main` and
+// every name the program or the runtime chose (`extern`, `#[no_mangle]`,
+// `#[export_name]`: no `$`, which only the mangler writes), the `__`-prefixed runtime
+// records, anything in an explicit section (gathered by section, never by reference).
+// Variables keep their linkage: a stdlib static re-emitted here is one object with
+// the archive's copy.
+static int internalize_program_functions(llvm::Module& m) {
+    llvm::SmallVector<llvm::GlobalValue*, 8> used_vec;
+    llvm::collectUsedGlobalVariables(m, used_vec, /*CompilerUsed=*/false);
+    llvm::collectUsedGlobalVariables(m, used_vec, /*CompilerUsed=*/true);
+    const llvm::SmallPtrSet<const llvm::GlobalValue*, 8> used(used_vec.begin(), used_vec.end());
+    int n = 0;
+    for (auto& f : m) {
+        if (f.isDeclaration() || f.hasLocalLinkage() || f.hasSection() || used.count(&f)) continue;
+        if (f.getLinkage() != llvm::GlobalValue::ExternalLinkage) continue;
+        const llvm::StringRef name = f.getName();
+        if (name.starts_with("__") || name.find('$') == llvm::StringRef::npos) continue;
+        f.setLinkage(llvm::GlobalValue::InternalLinkage);
+        f.setVisibility(llvm::GlobalValue::DefaultVisibility);
+        f.setComdat(nullptr);
+        f.setDSOLocal(true);
+        ++n;
+    }
+    return n;
+}
+
 int physical_cores() {
     static const int n = [] {
 #if defined(__linux__)
@@ -594,7 +630,12 @@ int lower_and_emit_object(lir::LProgram& prog,
 
     auto target_machine = make_target_machine(*llvm_module, opts);
     if (!target_machine) return 1;
-    if (opts.opt_level > 0) optimise(*llvm_module, *target_machine, opts, OptStage::PerModule);
+    if (opts.opt_level > 0) {
+        if (opts.internalize_program && llvm_module->getFunction("main") &&
+            !llvm_module->getFunction("main")->isDeclaration())
+            internalize_program_functions(*llvm_module);
+        optimise(*llvm_module, *target_machine, opts, OptStage::PerModule);
+    }
 
     // Post-optimization IR dump (counterpart to the PRE-opt --emit-llvm above).
     if (opts.emit_llvm_opt) { llvm_module->print(llvm::outs(), nullptr); return 0; }

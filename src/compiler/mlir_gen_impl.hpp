@@ -2023,7 +2023,15 @@ private:
     // `len` is i64; the index is widened by its signedness, compared unsigned,
     // so a negative index traps too. The len sources: a static array type
     // (behind & too), a slice's {ptr, len} pair, an array alloca's LLVM type.
-    void index_bounds_check(mlir::Value idx, TypeRef idx_t, mlir::Value len);
+    // Traps unless idx < len; true when it emitted that check (len known). A GEP whose
+    // index passed it addresses an element of the object: mark it with inbounds_gep.
+    bool index_bounds_check(mlir::Value idx, TypeRef idx_t, mlir::Value len);
+    // The bounds-checked element GEP is `inbounds`, as rustc emits it: LLVM's alias and
+    // loop analyses may then assume the address does not wrap. Returns `gep`.
+    static mlir::Value inbounds_gep(mlir::LLVM::GEPOp gep, bool checked) {
+        if (checked) gep.setInbounds(true);
+        return gep;
+    }
     mlir::Value array_len_of_type(TypeRef t, mlir::Value storage = nullptr);
     mlir::Value slice_len_of_pair(mlir::Value pair_ptr);
     mlir::Value array_len_of_alloca(mlir::Value base);

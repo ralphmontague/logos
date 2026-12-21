@@ -26,6 +26,45 @@ Columns: **i-base** = instruction ratio lg-rel/rustc (codegen density, baseline)
 = logos native speedup vs its own baseline. Ratio ≈ 1.0 = parity; < 1 = logos
 faster/denser.
 
+## Baseline (2026-12-20, Zen5; rustc 1.100.1, series codegen-perf)
+
+`run.sh` had compared logosc at the host CPU with rustc at the baseline since
+a73ef2e4a made `-C target-cpu=native` logosc's default: the June i-base/c-base
+columns for arith and dot (0.26×, 0.37×) were that, not codegen. lg-rel now passes
+`-C target-cpu=generic`.
+
+| bench     | i-base | c-base | c-nat | nat-spd | note |
+|-----------|--------|--------|-------|---------|------|
+| arith     | 0.99×  | 0.87×  | 0.68× | 2.04×   | |
+| btree     | 0.96×  | 0.91×  | 0.91× | 0.99×   | |
+| dot       | 1.00×  | 1.05×  | 0.99× | 2.04×   | |
+| fannkuch  | 1.22×  | 0.98×  | 1.01× | 0.95×   | the instruction surplus no longer costs cycles |
+| fib       | 1.03×  | 0.99×  | 0.99× | 1.00×   | |
+| fnv       | 0.99×  | 1.00×  | 1.00× | 1.00×   | |
+| knuc      | 0.64×  | 0.52×  | 0.59× | 0.95×   | |
+| mandel    | 0.98×  | 0.94×  | 0.99× | 1.00×   | |
+| nbody     | 0.99×  | 1.07×  | 1.22× | 1.04×   | open |
+| revcomp   | 1.00×  | 1.02×  | 3.74× | 1.06×   | rustc's LLVM vectorizes the swap loop; LLVM 20 does not |
+| spectral  | 0.98×  | 1.00×  | 1.00× | 1.00×   | was 1.40×: `sdiv` → `lshr` once `n` is folded |
+| structsum | 1.06×  | 1.03×  | 0.96× | 1.11×   | |
+
+**spectral.** A program's own functions are now internal at -O1+, as rustc makes a
+binary crate's items (`internalize_program_functions` in compile_pipeline.cpp).
+IPSCCP then folds `n = 256` into `a_times_u`, the loop bounds are known, and
+`s*(s+1)/2` is proved non-negative: the `sdiv` the June note blamed on missing
+value ranges becomes a shift (test `ir/program_fns_internal`).
+
+**revcomp at native is the LLVM version, not logosc's IR.** rustc 1.100.1 is built
+on LLVM 23; logosc on LLVM 20. rustc's vectorizer turns the two-pointer swap into a
+vector loop; LLVM 20 reports "unsafe dependent memory operations" and unrolls it
+instead. clang-20 does the same on the C version of the kernel, and so does
+`opt-20 -O2` on logosc's IR with every GEP marked `inbounds`. Closing it takes a
+newer LLVM. (logosc now marks a bounds-checked element GEP `inbounds`, as rustc
+does: test `ir/index_inbounds`.)
+
+Read every c-nat ratio with that in mind: the two compilers' LLVMs differ by three
+releases.
+
 ## Baseline (2026-06-29, Zen5 12c/24t; logosc with the SLP + math-intrinsic fixes)
 
 | bench     | i-base | c-base | c-nat | nat-spd | note                                  |

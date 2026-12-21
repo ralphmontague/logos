@@ -8,6 +8,10 @@
 #   tick  = (Ir with T ticks - Ir with 0 ticks) / T, ratio at most TICK_X100
 #   first = Ir with 0 ticks, ratio at most FIRST_X100 (linear load is 4x)
 # Instructions, not time: the box may be loaded.
+# One binary per shape, run four times: n and t come from the command line. Were
+# they constants, each (n, t) would be its own program, and the optimiser may
+# compile the load of the t = 0 program differently (its one `step` call inlined):
+# the difference would then measure the two compilations, not T ticks.
 set -u
 LOGOSC="${1:?logosc}"; LIB="${2:?lib dir}"
 N=1500; T=20
@@ -18,7 +22,7 @@ for t in valgrind cc; do
 done
 D=$(mktemp -d); trap 'rm -rf "$D"' EXIT
 
-prog() { # shape-body extra-init n t
+prog() { # shape-body extra-init
 cat <<EOF
 package demo;
 use logos.std.wql.wql;
@@ -29,8 +33,20 @@ use logos.mem.collections.zset;
 struct A { pub a: i64, pub b: i64 }
 struct B { pub a: i64, pub c: i64 }
 pub deem j(xs: &[A], ys: &[B]) { $1 }
+extern fn logos_argc() -> i32;
+extern fn logos_argv() -> *const *const u8;
+fn arg(k: i64) -> i64 {
+    unsafe {
+        if (logos_argc() as i64) <= k { return 0i64; }
+        let p: *const *const u8 = (logos_argv() as i64 + 8i64 * k) as *const *const u8;
+        let s: *const u8 = p[0];
+        let mut v: i64 = 0i64; let mut i: i64 = 0i64;
+        while s[i] != 0u8 { v = v * 10i64 + (s[i] as i64 - 48i64); i = i + 1i64; }
+        return v;
+    }
+}
 fn main() -> i32 {
-    let n: i64 = $3i64; let t: i64 = $4i64;
+    let n: i64 = arg(1i64); let t: i64 = arg(2i64);
     let mut c: JCircuit = JCircuit::new();
     let mut d: JDeltaIn = JDeltaIn::new();
     let mut i: i64 = 0i64;
@@ -47,14 +63,18 @@ fn main() -> i32 {
 }
 EOF
 }
-one() { # tag body init n t
+build() { # tag body init -> $D/tag, or a reason in $D/tag.err
     local s="$D/$1.logos" o="$D/$1"
-    prog "$2" "$3" "$4" "$5" > "$s"
-    LOGOS_LIB_DIR="$LIB" "$LOGOSC" -O2 "$s" -o "$o.o" > "$o.log" 2>&1 || { echo "compile failed" > "$o.ir"; cat "$o.log" >> "$o.ir"; return; }
+    prog "$2" "$3" > "$s"
+    LOGOS_LIB_DIR="$LIB" "$LOGOSC" -O2 "$s" -o "$o.o" > "$o.log" 2>&1 || { echo "compile failed" > "$o.err"; cat "$o.log" >> "$o.err"; return; }
     local A=(); for a in "$LIB"/liblstdlib*.a "$LIB"/liblogos-*.a; do [ -f "$a" ] && A+=("$a"); done
     for a in "$LIB"/*.a; do case "$(basename "$a")" in liblstdlib*|liblogos-*) ;; *) A+=("$a");; esac; done
-    cc "$o.o" -Wl,--start-group "${A[@]}" -Wl,--end-group -lpthread -lm -lstdc++ -Wl,--gc-sections -Wl,--allow-multiple-definition -o "$o" 2>> "$o.log" || { echo "link failed" > "$o.ir"; return; }
-    valgrind --tool=callgrind --callgrind-out-file=/dev/null "$o" 2>&1 > /dev/null | awk '/Collected/ {print $NF}' > "$o.ir"
+    cc "$o.o" -Wl,--start-group "${A[@]}" -Wl,--end-group -lpthread -lm -lstdc++ -Wl,--gc-sections -Wl,--allow-multiple-definition -o "$o" 2>> "$o.log" || { echo "link failed" > "$o.err"; return; }
+}
+one() { # tag n t
+    local o="$D/$1"
+    if [ -f "$o.err" ]; then cp "$o.err" "${o}_$2_$3.ir"; return; fi
+    valgrind --tool=callgrind --callgrind-out-file=/dev/null "$o" "$2" "$3" 2>&1 > /dev/null | awk '/Collected/ {print $NF}' > "${o}_$2_$3.ir"
 }
 
 REACH='rel path(a: i64, b: i64) { from xs e select (e.a, e.b); from path p join xs e on p.b == e.a select (p.a, e.b); } from path p where p.a == 0i64 select (p.b)'
@@ -66,8 +86,9 @@ YI='d.ys.insert(j_row_ys(\&B { a: i, c: i }), 1i64);'
 YI=${YI//\\/}
 names=(reach keyed distinct anti left); bodies=("$REACH" "$KEYED" "$DIST" "$ANTI" "$LEFT"); inits=("" "$YI" "" "$YI" "$YI")
 for s in 0 1 2 3 4; do
+    build "${names[$s]}" "${bodies[$s]}" "${inits[$s]}"
     for n in $N $((N*4)); do for t in 0 $T; do
-        one "${names[$s]}_${n}_$t" "${bodies[$s]}" "${inits[$s]}" "$n" "$t"
+        one "${names[$s]}" "$n" "$t"
     done; done
 done
 
