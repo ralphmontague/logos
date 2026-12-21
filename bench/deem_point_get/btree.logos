@@ -22,8 +22,7 @@ fn main() -> i32 {
             match pt(&m, q) { Result::Ok(v) => { if v.len() == 1usize { s = s + v.get(0usize); } } Result::Err(_e) => { return 1i32; } }
         }
         if MODE == 2 {
-            let p: *const i64 = unsafe { m.get(&q) };
-            if p != 0 as *const i64 { s = s + unsafe { *p }; }
+            match m.get(&q) { Option::Some(v) => { s = s + *v; } Option::None => { } }
         }
         q = q + 1i64;
     }
