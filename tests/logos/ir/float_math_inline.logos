@@ -1,0 +1,17 @@
+package float_math_inline;
+// f64::sqrt and f64::max reach the caller as LLVM intrinsics: the math wrappers
+// are #[inline] (as Rust's) and libm's fmax maps to llvm.maxnum. Before: each
+// was an out-of-line call per element.
+
+#[inline(never)]
+fn norm_max(v: &Vec<f64>) -> f64 {
+    let mut m: f64 = 0.0;
+    for x in v.iter() { m = m.max(x.sqrt()); }
+    return m;
+}
+
+fn main() -> i32 {
+    let mut v: Vec<f64> = Vec::new();
+    v.push(4.0); v.push(9.0);
+    return norm_max(&v) as i32;
+}

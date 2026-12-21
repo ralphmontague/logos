@@ -1,0 +1,5 @@
+; CHECK-LABEL: define {{.*}}@"float_math_inline$norm_max__
+; CHECK-NOT: call {{.*}}math
+; CHECK-DAG: @llvm.sqrt.f64
+; CHECK-DAG: @llvm.maxnum.f64
+; CHECK: ret double
