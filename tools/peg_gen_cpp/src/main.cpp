@@ -21,7 +21,9 @@ static void usage(std::string_view argv0) {
         "                     standalone C++ constants header at <f>\n"
         "  --import-dir <d>   Also look for %import grammars in <d> (repeatable)\n"
         "  --check-schema <f> Cross-check every %schema block against the ADR-0011\n"
-        "                     `schema` items in <f> (repeatable). Emits nothing.\n"
+        "                     `schema` items in <f> (repeatable); a %nodes grammar\n"
+        "                     against the item at code(schema::ast(N)) of each node\n"
+        "                     an action builds. Emits nothing.\n"
         "  --help             Show this message",
         argv0);
 }

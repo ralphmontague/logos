@@ -112,11 +112,20 @@ add_custom_command(
     DEPENDS peg_gen_cpp ${CMAKE_CURRENT_SOURCE_DIR}/test/charclass.peg
     COMMENT "Generating cls_parser from test/charclass.peg"
 )
-add_executable(peg_gen_cpp_semantics test/semantics_test.cpp ${SEM_PARSER_CPP} ${CLS_PARSER_CPP})
+set(SCH_PARSER_CPP ${CMAKE_CURRENT_BINARY_DIR}/sem/sch_parser.cpp)
+add_custom_command(
+    OUTPUT  ${CMAKE_CURRENT_BINARY_DIR}/sem/sch_parser.hpp ${SCH_PARSER_CPP}
+    COMMAND $<TARGET_FILE:peg_gen_cpp>
+            ${CMAKE_CURRENT_SOURCE_DIR}/test/schema.peg
+            --out-dir ${CMAKE_CURRENT_BINARY_DIR}/sem
+    DEPENDS peg_gen_cpp ${CMAKE_CURRENT_SOURCE_DIR}/test/schema.peg
+    COMMENT "Generating sch_parser from test/schema.peg"
+)
+add_executable(peg_gen_cpp_semantics test/semantics_test.cpp ${SEM_PARSER_CPP} ${CLS_PARSER_CPP} ${SCH_PARSER_CPP})
 target_include_directories(peg_gen_cpp_semantics PRIVATE
     ${CMAKE_SOURCE_DIR}/include ${CMAKE_CURRENT_BINARY_DIR}/sem)
 target_link_libraries(peg_gen_cpp_semantics PRIVATE logos_writ logos_core)
-set_source_files_properties(${SEM_PARSER_CPP} ${CLS_PARSER_CPP} PROPERTIES
+set_source_files_properties(${SEM_PARSER_CPP} ${CLS_PARSER_CPP} ${SCH_PARSER_CPP} PROPERTIES
     COMPILE_OPTIONS "-Wno-unused-variable;-Wno-unused-but-set-variable;-Wno-unused-label")
 
 # ── The AST constants header is GENERATED from logos.peg ──────────────────────

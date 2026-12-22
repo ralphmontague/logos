@@ -214,6 +214,11 @@ SINGLETONS = {
           ['{bash}', '{src}/tests/peg/nodes/run.sh', '{build}/tools/peg_gen_cpp/peg_gen_cpp', '{build}/bin/peg_gen_logos',
            '{src}/tools/peg_gen_cpp/grammars', '{src}/stdlib/mem/wql/grammars', '{src}/tools/peg_gen_logos/schema_test'],
           'lint;tier_commit'),
+        # --check-schema on a %nodes grammar: each node an action builds is the item at
+        # code(schema::ast(N)), its written fields that item's fields at their keys.
+        T('peg_nodes_schema_check',
+          ['{bash}', '{src}/tests/peg/schema_nodes/run.sh', '{build}/tools/peg_gen_cpp/peg_gen_cpp'],
+          'lint;tier_commit'),
         # The generator's own unit tests and the generated writ_parser roundtrip
         # (built by the peg_gen_cpp CMake targets, unregistered ).
         # A construct a generator cannot generate is an error, not a `// TODO` comment.
