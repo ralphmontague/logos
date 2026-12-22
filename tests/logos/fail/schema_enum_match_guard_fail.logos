@@ -1,0 +1,23 @@
+// An arm guard in a `match` over a `schema enum` was dropped by the if-chain
+// the match lowers to, its arm taken unconditionally: refused until carried.
+package test;
+use logos.lang.writ.container;
+use logos.lang.writ.anyval;
+use logos.lang.writ.wmap;
+
+schema Lit : code(0x0002000000000000) { v: i56 = 0 }
+schema Bin : code(0x0002000000000001) { lhs: i56 = 0, rhs: i56 = 1 }
+
+schema enum Expr : category(0x0002000000000000) {
+    L(Lit),
+    B(Bin),
+}
+
+fn eval(e: &Expr) -> i64 {
+    match e {
+        Expr::L(l) if l.v > 0i56 => { return l.v as i64; }
+        _ => { return 0i64; }
+    }
+}
+
+fn main() -> i32 { return 0i32; }

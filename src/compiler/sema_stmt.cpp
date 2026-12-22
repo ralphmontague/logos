@@ -9387,6 +9387,7 @@ lir_view::StmtRef SemaChecker::lower_schema_enum_match(TinyMapView node,
     struct Arm { uint64_t vcode; std::string binding; TypeRef vty; TinyMapView body; bool is_expr; };
     std::vector<Arm> arms;
     std::optional<TinyMapView> wild_body; bool wild_is_expr = false;
+    std::set<std::string> covered;   // the variants an arm names (exhaustiveness, below)
     if (node.has_key(la::ITEMS)) {
         auto al = arr_of(node.get(la::ITEMS.code));
         for (uint64_t i = 0; i < al.size(); ++i) {
@@ -9398,6 +9399,13 @@ lir_view::StmtRef SemaChecker::lower_schema_enum_match(TinyMapView node,
                 auto alts = arr_of(pat.get(la::ITEMS.code));
                 if (alts.size() == 1) pat = map_of(alts.get(0));
                 else { error("schema enum match: or-patterns not supported yet"); continue; }
+            }
+            // The arms lower to an if-chain on the code, which has no place for a
+            // guard: one was dropped, its arm taken unconditionally. Refused until
+            // the chain carries it.
+            if (arm.has_key(la::GUARD)) {
+                error("schema enum match: an arm guard (`if ..`) is not supported yet; test it inside the arm");
+                continue;
             }
             bool is_expr = arm.has_key(la::EXPR);
             TinyMapView body = is_expr ? map_of(arm.get(la::EXPR.code))
@@ -9452,8 +9460,17 @@ lir_view::StmtRef SemaChecker::lower_schema_enum_match(TinyMapView node,
                                   TypeRef(scrut_type).struct_name(), vname));
                 continue;
             }
+            covered.insert(vname);
             arms.push_back({vcode, binding, vty, body, is_expr});
         }
+    }
+    // Exhaustive, as an enum's match (Rust E0004): every variant has an arm, or
+    // `_` takes the rest. A document of none of the variants' codes takes no arm.
+    if (!wild_body && esi) {
+        std::string list;
+        for (auto& [vn, vt] : esi->schema_variants)
+            if (!covered.count(vn)) list += (list.empty() ? "" : ", ") + vn;
+        if (!list.empty()) error(std::format("match is not exhaustive — missing variant(s): {}", list));
     }
 
     std::optional<std::vector<lir_view::StmtRef>> else_blk;

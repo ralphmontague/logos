@@ -1,6 +1,7 @@
-// refused: schema enum `idl_dup.Twice`: variants `A` and `B` share the code
+// refused: schema enum 'Twice': variants 'A' and 'B' share the code
 // A sum's variant is its document's code: two variants of one schema could not
-// be told apart, so the C++ backend refuses the sum.
+// be told apart. Sema refuses the declaration (the C++ backend's own check is
+// for a description another producer wrote).
 package idl_dup;
 use logos.lang.writ.container;
 use logos.lang.writ.wmap;

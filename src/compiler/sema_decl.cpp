@@ -1995,6 +1995,34 @@ DeclBuilder SemaChecker::lower_struct_def(TinyMapView node) {
     if (sinfo->vis.is_public) sd.flag(stk::IS_PUB, true);
     // ADR 0065 W6: a schema's declaration, its type document's key 11 (mono
     // substitutes a generic instance's field types and folds its code).
+    // ADR 0011: a `schema enum`'s variant is its document's code, so two
+    // variants of one code could never be told apart (the second arm of a
+    // `match` would be dead). A generic one's codes exist per instance: two
+    // variants of one type are refused there.
+    if (sinfo->is_schema_enum && !cur_from_binary_) {
+        const auto saved_line = node_line_;
+        node_line_ = get_line(node);
+        std::map<std::string, std::string> seen;   // a variant's code (or type, generic) -> its name
+        const bool generic = !sinfo->type_params.empty();
+        for (auto& [vn, vt] : sinfo->schema_variants) {
+            if (!vt) continue;
+            std::string id;
+            if (generic) id = type_display(vt);
+            else if (auto [vpkg, vsi] = struct_of(vt); vsi && vsi->is_schema && !vsi->is_schema_enum)
+                id = std::format("{:#x}", schema_instance_code(vt, vsi->schema_type_code, vpkg));
+            else {
+                error(std::format("schema enum '{}': variant '{}' holds `{}`, which is not a schema",
+                                  sname, vn, type_display(vt)));
+                continue;
+            }
+            auto [it, fresh] = seen.emplace(id, vn);
+            if (!fresh)
+                error(std::format("schema enum '{}': variants '{}' and '{}' {} {}: a document's code could not "
+                                  "tell them apart", sname, it->second, vn,
+                                  generic ? "hold the same type" : "share the code", id));
+        }
+        node_line_ = saved_line;
+    }
     if (sinfo->is_schema && !sinfo->is_schema_enum) {
         std::vector<LSchemaField> sf;
         for (size_t i = 0; i < sinfo->schema_fields.size(); ++i) {
