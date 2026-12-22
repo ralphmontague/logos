@@ -538,7 +538,12 @@ mlir::OwningOpRef<mlir::ModuleOp> MLIRGenImpl::generate(const LProgram& prog) {
             }
             for (; specs_seen < dyn_vtable_specs_.size(); ++specs_seen)
                 for (const auto& m : dyn_vtable_specs_[specs_seen].second) name_sym(m);
-            // Globals, and the bodies mlir_gen made itself (shims, glue) once named.
+            // Globals, and the bodies mlir_gen made itself (shims, glue, closures) once named.
+            // One pass is not a fixpoint: a body named only by an op AFTER it in the module
+            // (a sort's `|a, b| a.cmp(b)` named by its `is_less` closure) is passed before it
+            // is named, so the loop runs again while a pass scans anything new; an
+            // available_externally body only it names (`i64::cmp`) stayed a declaration.
+            const size_t scanned_before = scanned.size();
             for (auto& op : mod.getBody()->getOperations()) {
                 if (mlir::isa<mlir::LLVM::GlobalOp>(op)) { scan(&op); continue; }
                 auto f = mlir::dyn_cast<mlir::func::FuncOp>(op);
@@ -549,7 +554,7 @@ mlir::OwningOpRef<mlir::ModuleOp> MLIRGenImpl::generate(const LProgram& prog) {
                 }
                 if (!f.isExternal() && named.contains(f.getName())) scan(&op);
             }
-            if (work.empty()) break;
+            if (work.empty() && scanned.size() == scanned_before) break;
         }
         if (any_lazy && std::getenv("LOGOS_TRACE_PHASES")) {
             size_t lazy_total = 0, lazy_kept = 0;
