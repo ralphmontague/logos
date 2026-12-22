@@ -1,0 +1,6 @@
+; CHECK-LABEL: define {{.*}}@"t$sum_words__f__slice_str"(
+; CHECK-NOT: call {{.*}}__next__g__
+; CHECK-NOT: call {{.*}}into_searcher
+; CHECK-NOT: call {{.*}}__next_match__f__
+; CHECK-NOT: call {{.*}}str__parse__g__
+; CHECK: ret i64

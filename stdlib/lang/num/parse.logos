@@ -239,21 +239,29 @@ pub fn i32_from_str(s: &str) -> Result<i32, ParseIntError> {
 // i64_from_str_radix, errors included. A split-and-parse loop called a general parser per
 // word (bench/parity/strparse).
 #[inline]
+// One call of the general parser, at the end: with one per way out (three), `s.parse::<i64>()`
+// cost 235 against LLVM's inline threshold of 225 and stayed a call per word.
 pub fn i64_from_str(s: &str) -> Result<i64, ParseIntError> {
     let n: usize = s.len();
-    if n == 0 || n > 16 { return i64_from_str_radix(s, 10u32); }
-    let first: u8 = s[0];
-    let mut i: usize = 0;
-    if first == 45u8 || first == 43u8 { i = 1; }
-    if i == n || n - i > 15 { return i64_from_str_radix(s, 10u32); }
-    let mut acc: i64 = 0i64;
-    while i < n {
-        let d: u8 = wrapping_sub::<u8>(s[i], 48u8);
-        if d > 9u8 { return i64_from_str_radix(s, 10u32); }
-        acc = wrapping_add::<i64>(wrapping_mul::<i64>(acc, 10i64), d as i64);
-        i = i + 1;
+    if n != 0 && n <= 16 {
+        let first: u8 = s[0];
+        let mut i: usize = 0;
+        if first == 45u8 || first == 43u8 { i = 1; }
+        if i != n && n - i <= 15 {
+            let mut acc: i64 = 0i64;
+            let mut digits: bool = true;
+            while i < n {
+                let d: u8 = wrapping_sub::<u8>(s[i], 48u8);
+                if d > 9u8 { digits = false; break; }
+                acc = wrapping_add::<i64>(wrapping_mul::<i64>(acc, 10i64), d as i64);
+                i = i + 1;
+            }
+            if digits {
+                return Result::<i64, ParseIntError>::Ok(if first == 45u8 { wrapping_sub::<i64>(0i64, acc) } else { acc });
+            }
+        }
     }
-    return Result::<i64, ParseIntError>::Ok(if first == 45u8 { wrapping_sub::<i64>(0i64, acc) } else { acc });
+    return i64_from_str_radix(s, 10u32);
 }
 /// Parses `s` as a base-10 `u32`; `s.parse::<u32>()` lowers here.
 pub fn u32_from_str(s: &str) -> Result<u32, ParseIntError> {
