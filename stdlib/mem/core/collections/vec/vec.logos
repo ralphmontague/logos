@@ -981,8 +981,8 @@ impl<T> Vec<T> {
 impl<T: Ord> Vec<T> {
     /// Stable ascending sort (Rust's `sort`).
     pub fn sort(&mut self) { self.sort_by(|a: &T, b: &T| -> Ordering { return a.cmp(b); }); }
-    /// Ascending sort (Rust's `sort_unstable`; this one is stable, which is allowed).
-    pub fn sort_unstable(&mut self) { self.sort(); }
+    /// Unstable ascending sort, in place (Rust's `sort_unstable`).
+    pub fn sort_unstable(&mut self) { self.as_mut_slice().sort_unstable(); }
     /// Binary search in a sorted vector: `Ok(index)` of a match, else `Err(insertion point)`.
     pub fn binary_search(&self, x: &T) -> Result<usize, usize> {
         let mut lo: usize = 0;
