@@ -8,6 +8,11 @@
 //     is a view class over a tiny map of its code: `make(doc)`, `view(object)`
 //     (its code and required fields, ADR 0065 W2), a getter and a setter per
 //     field (a retired one has neither);
+//   - every `schema enum` (a sum over schemas, ADR 0011) is a class holding one
+//     of its variants' views: `enum class Kind` (each variant at its code),
+//     `view(object)` (the document's code picks the variant), `kind()`, and an
+//     exhaustive `visit(f)`: a handler missing for a variant is a compile error
+//     naming it, as a Logos `match` would be;
 //   - every interface is a client class: a method per command, which builds the
 //     command document from its arguments and invokes it over a Channel; its
 //     result is a Reply<R>, owning the reply document R reads.
@@ -168,7 +173,7 @@ std::string base_of(std::string_view path) {   // `a.b.Name` -> `Name`
 struct Gen {
     // Every nominal the description defines (schemas, interfaces), by path:
     // whether some instance of it is generic.
-    std::map<std::string, bool> schema_paths, iface_paths;
+    std::map<std::string, bool> schema_paths, iface_paths, sum_paths;
     std::map<std::string, bool> tag_paths;        // a nominal named only as an argument
     std::set<std::string> schema_names;           // display names of the schemas the header defines
     std::string error;
@@ -203,7 +208,7 @@ struct Gen {
     std::string arg_type(const Ty& t) {
         if (t.k == Ty::Prim) return prim(t.name);
         if (t.k == Ty::Path) {
-            if (!schema_paths.count(t.name) && !iface_paths.count(t.name)) {
+            if (!schema_paths.count(t.name) && !iface_paths.count(t.name) && !sum_paths.count(t.name)) {
                 auto [it, fresh] = tag_paths.emplace(t.name, !t.args.empty());
                 if (!fresh && it->second != !t.args.empty())
                     fail(std::format("`{}` is named both with and without arguments", t.name));
@@ -247,7 +252,13 @@ struct Gen {
                 if (t.name == "logos.lang.writ.anyval.WAny" && t.args.empty()) return "::logos::writ::Object";
                 // The owned string (I5b) is a string on the wire, as `&str`.
                 if (t.name == "logos.mem.string.String" && t.args.empty()) return "std::string_view";
-                if (schema_paths.count(t.name)) return qualified(t, false);
+                if (schema_paths.count(t.name) || sum_paths.count(t.name)) return qualified(t, false);
+                // A reference to another node of the document (`WRef<S>`, ADR 0011): on the
+                // wire the node itself, read through the ref as its view.
+                if (t.name == "logos.mem.writ.el_ir.WRef") {
+                    if (t.args.size() != 1) { fail("`WRef` takes one argument"); return "void"; }
+                    return wire_type(t.args[0]);
+                }
                 fail(std::format("`{}` has no C++ mapping: not a schema of this description nor a wire type "
                                  "the backend knows (D6.2)", t.name));
                 return "void";
@@ -269,6 +280,8 @@ struct Field { std::string name; uint64_t key = 0, presence = 0; std::string typ
 struct Schema { std::string display; Ty ty; uint64_t code = 0; std::vector<Field> fields; };
 struct Method { std::string name; Schema* cmd = nullptr; std::string ret; size_t n_in = 0, n_out = 0; };
 struct Iface { std::string display; Ty ty; std::vector<Method> methods; };
+struct Variant { std::string name, schema; uint64_t code = 0; };
+struct Sum { std::string display; Ty ty; uint64_t category = 0; std::vector<Variant> variants; };
 
 // A field's `#[default]` value (its document's key 6: i64, f64, bool or a
 // string) as a C++ expression of `ct`; empty when the field has none.
@@ -315,6 +328,7 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
     }
     std::vector<Schema> schemas;   // commands first, in description order, then the named schemas
     std::vector<Iface> ifaces;
+    std::vector<Sum> sums;
     {
         auto is = arr_at(root, 1);
         for (uint64_t i = 0; i < is.size(); ++i) {
@@ -335,6 +349,19 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
             auto sm = map_in(ss, i);
             schemas.push_back(read_schema(str_at(sm, 0), logos::writ::as_tinymap(sm.get(1), sm.holder())));
         }
+        if (root.has_key(3)) {
+            auto us = arr_at(root, 3);
+            for (uint64_t i = 0; i < us.size(); ++i) {
+                auto um = map_in(us, i);
+                Sum su; su.display = str_at(um, 0); su.ty = parse_type(su.display); su.category = u64_at(um, 1);
+                auto vs = arr_at(um, 2);
+                for (uint64_t j = 0; j < vs.size(); ++j) {
+                    auto vm = map_in(vs, j);
+                    su.variants.push_back({str_at(vm, 0), str_at(vm, 1), u64_at(vm, 2)});
+                }
+                sums.push_back(std::move(su));
+            }
+        }
         size_t c = 0;   // the commands' schemas, now that the vector no longer moves
         for (auto& f : ifaces) for (auto& m : f.methods) m.cmd = &schemas[c++];
     }
@@ -348,11 +375,32 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
         if (f.ty.k != Ty::Path) { g.fail(std::format("interface `{}`: not a nominal", f.display)); continue; }
         g.iface_paths[f.ty.name] |= !f.ty.args.empty();
     }
+    for (auto& su : sums) {
+        if (su.ty.k != Ty::Path) { g.fail(std::format("schema enum `{}`: not a nominal", su.display)); continue; }
+        // A generic sum's instances would each be a specialization of one
+        // primary; none needs one yet.
+        if (!su.ty.args.empty()) { g.fail(std::format("schema enum `{}`: a generic one has no C++ mapping yet", su.display)); continue; }
+        g.sum_paths[su.ty.name] = false;
+        // The variant is the document's code: two variants of one code, or one
+        // of none, could not be told apart.
+        std::map<uint64_t, std::string> by_code;
+        for (auto& v : su.variants) {
+            if (v.code == 0) g.fail(std::format("schema enum `{}`: variant `{}` (`{}`) has no code", su.display, v.name, v.schema));
+            auto [it, fresh] = by_code.emplace(v.code, v.name);
+            if (!fresh) g.fail(std::format("schema enum `{}`: variants `{}` and `{}` share the code {:#x}: a document's "
+                                           "code could not tell them apart", su.display, it->second, v.name, v.code));
+            if (!g.schema_names.count(v.schema)) g.fail(std::format("schema enum `{}`: variant `{}` names `{}`, no schema "
+                                                                    "of this description", su.display, v.name, v.schema));
+        }
+        if (su.variants.empty()) g.fail(std::format("schema enum `{}` has no variant", su.display));
+    }
     for (auto& [p, gen] : g.schema_paths)
         if (g.iface_paths.count(p)) g.fail(std::format("`{}` is both a schema and an interface", p));
+    for (auto& [p, gen] : g.sum_paths)
+        if (g.schema_paths.count(p) || g.iface_paths.count(p)) g.fail(std::format("`{}` is a schema enum and also another nominal", p));
 
     // Each section's text, then the header in dependency order.
-    std::string views, clients, defs;
+    std::string views, sumtext, clients, defs;
     std::map<std::string, std::string> decls;   // namespace -> forward declarations
     auto declare = [&](const std::string& path, bool generic, const char* kw, const std::string& spec) {
         std::string& d = decls[ns_of(path)];
@@ -419,6 +467,72 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
                             "    if (!m || m->schema_type_code() != idl_code || (m->bitmap() & idl_required) != idl_required) return std::nullopt;\n"
                             "    return {}{{*m}};\n}}\n{}",
                             q, q, live == 0 ? 1 : live, q, q, q, q, bodies);
+    }
+
+    for (auto& su : sums) {
+        if (su.ty.k != Ty::Path || !su.ty.args.empty()) continue;
+        const std::string q = g.qualified(su.ty, false);
+        const std::string name = cxx_ident(base_of(su.ty.name));
+        declare(su.ty.name, false, "struct", "");
+        std::string kinds, alts, ctors, checks, cases, kind_cases, map_cases, read_cases, view_cases;
+        for (size_t k = 0; k < su.variants.size(); ++k) {
+            const Variant& v = su.variants[k];
+            const std::string vq = g.wire_type(parse_type(v.schema));
+            const std::string vn = cxx_ident(v.name);
+            const size_t ix = k + 1;   // 0 is std::monostate: no variant
+            kinds += std::format("{}        {} = {:#x}ull,   ///< `{}({})`\n", "", vn, v.code, v.name, v.schema);
+            alts += ", " + vq;
+            ctors += std::format("    {}({} v) noexcept : idl_v_(std::in_place_index<{}>, std::move(v)) {{}}\n", name, vq, ix);
+            checks += std::format("        static_assert(std::is_invocable_v<F&, const {}&>, \"{}::visit: no handler for "
+                                  "the variant `{}` ({})\");\n", vq, name, v.name, v.schema);
+            cases += std::format("        case {}: return f(*std::get_if<{}>(&idl_v_));\n", ix, ix);
+            kind_cases += std::format("        case {}: return Kind::{};\n", ix, vn);
+            map_cases += std::format("        case {}: return std::get_if<{}>(&idl_v_)->idl_map_;\n", ix, ix);
+            read_cases += std::format("        case {:#x}ull: return {}{{{}{{m}}}};\n", v.code, q, vq);
+            view_cases += std::format("        case {:#x}ull: if (auto v = {}::view(o)) return {}{{std::move(*v)}}; return std::nullopt;\n",
+                                      v.code, vq, q);
+        }
+        const std::string ns = ns_of(su.ty.name);
+        sumtext += std::format(
+            "namespace {} {{\n/// The schema enum `{}`: one of its variants' documents, told by the document's code.\n"
+            "struct {} {{\n"
+            "    static constexpr uint64_t idl_category = {:#x}ull;\n"
+            "    /// The variants, each at its schema's code.\n"
+            "    enum class Kind : uint64_t {{\n{}    }};\n"
+            "    std::variant<std::monostate{}> idl_v_;\n"
+            "    /// No variant: what a document of none of the variants' codes reads as.\n"
+            "    {}() noexcept = default;\n{}"
+            "    /// Whether a variant is held.\n"
+            "    explicit operator bool() const noexcept {{ return idl_v_.index() != 0; }}\n"
+            "    /// The variant held; none when none is.\n"
+            "    std::optional<Kind> kind() const noexcept;\n"
+            "    /// The variant held, if it is `T`.\n"
+            "    template <typename T> const T* get_if() const noexcept {{ return std::get_if<T>(&idl_v_); }}\n"
+            "    /// The held variant's document (null when none is).\n"
+            "    ::logos::writ::TinyMapView idl_map() const noexcept;\n"
+            "    /// `o` read as the variant its code names, by that schema's `view`; none otherwise.\n"
+            "    static std::optional<{}> view(const ::logos::writ::Object& o) noexcept;\n"
+            "    /// `m` as the variant its code names (as a field reads it); no variant otherwise.\n"
+            "    static {} idl_read(const ::logos::writ::TinyMapView& m) noexcept;\n"
+            "    /// `f` called with the variant held: it must take each one (exhaustive, as a\n"
+            "    /// Logos `match`). Holding none is a precondition violation (aborts).\n"
+            "    template <typename F> decltype(auto) visit(F&& f) const {{\n{}"
+            "        switch (idl_v_.index()) {{\n{}        default: ::logos::idl::detail::empty_visit();\n        }}\n"
+            "    }}\n"
+            "}};\n}}  // namespace {}\n\n",
+            ns, su.display, name, su.category, kinds, alts, name, ctors, q, q, checks, cases, ns);
+        defs += std::format("inline auto {0}::kind() const noexcept -> std::optional<Kind> {{\n"
+                            "    switch (idl_v_.index()) {{\n{1}        default: return std::nullopt;\n    }}\n}}\n"
+                            "inline auto {0}::idl_map() const noexcept -> ::logos::writ::TinyMapView {{\n"
+                            "    switch (idl_v_.index()) {{\n{2}        default: return {{}};\n    }}\n}}\n"
+                            "inline auto {0}::idl_read(const ::logos::writ::TinyMapView& m) noexcept -> {0} {{\n"
+                            "    if (m.is_null()) return {0}{{}};\n"
+                            "    switch (m.schema_type_code()) {{\n{3}        default: return {0}{{}};\n    }}\n}}\n"
+                            "inline auto {0}::view(const ::logos::writ::Object& o) noexcept -> std::optional<{0}> {{\n"
+                            "    auto m = o.try_tiny_map();\n"
+                            "    if (!m) return std::nullopt;\n"
+                            "    switch (m->schema_type_code()) {{\n{4}        default: return std::nullopt;\n    }}\n}}\n",
+                            q, kind_cases, map_cases, read_cases, view_cases);
     }
 
     for (auto& f : ifaces) {
@@ -495,7 +609,7 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
         "// Generated by logos-idl --cxx from {} (ADR 0064 I4). Do not edit.\n"
         "#pragma once\n#include <logos/idl/runtime.hpp>\n\n", source);
     for (auto& [ns, d] : decls) out += std::format("namespace {} {{\n{}}}  // namespace {}\n\n", ns, d, ns);
-    out += views + clients + defs;
+    out += views + sumtext + clients + defs;
     if (out_path.empty()) { std::fputs(out.c_str(), stdout); return 0; }
     std::FILE* fp = std::fopen(out_path.c_str(), "wb");
     if (!fp) { std::fprintf(stderr, "logos-idl: --cxx: cannot write %s\n", out_path.c_str()); return 1; }

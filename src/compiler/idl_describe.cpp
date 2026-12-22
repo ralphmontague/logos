@@ -10,7 +10,12 @@
 //               5 result (a type's display name) }
 //   channel   { 0 name, 1 the element type's display name }
 //   schema    { 0 display name, 1 its schema document (key 11) }: every schema a
-//             command's field, a result or a channel names, nested, commands aside (I4)
+//             command's field, a result or a channel names, nested, commands aside (I4),
+//             and every one `export S;` names
+//   3 sums (only when there is one): [ sum ], every `schema enum` named so
+//   sum       { 0 display name, 1 category, 2 variants: [ { 0 name, 1 its schema's
+//             display name, 2 its code } ] }: a closed union over schemas, its
+//             variant told by the document's own code (no stored discriminant)
 //
 // A type is named by its display form; its full ADR 0060 document (layout) is
 // what a peer exchanges at SESSION_START (I6), not part of this document.
@@ -58,11 +63,13 @@ int emit_idl_description(lir::LProgram& prog, const std::string& out_path, IdlTa
     std::unordered_map<std::string, lir_view::StructView> decls;   // `pkg::Name` -> declaration
     for (auto& sd : prog.structs)
         if (sd) decls.emplace(std::string(sd.pkg()) + "::" + std::string(sd.name()), sd);
-    // A description of no interface is a file that forgot its exports: an
-    // `#[interface]` trait enters the description only by `export I<..>;` (D5).
-    if (prog.idl_described.empty()) {
+    // A description of nothing is a file that forgot its exports: an
+    // `#[interface]` trait enters the description only by `export I<..>;` (D5),
+    // a schema read without one by `export S;`.
+    if (prog.idl_described.empty() && prog.idl_schemas.empty() && prog.idl_sums.empty()) {
         std::fprintf(stderr, "logos-idl: %s exports no interface: name each one a client may hold with "
-                             "`export I<..>;` (ADR 0064 D5)\n", source.c_str());
+                             "`export I<..>;` (ADR 0064 D5), each schema a peer reads with `export S;`\n",
+                     source.c_str());
         return 1;
     }
     auto doc = logos::writ::make_doc_single_chunk().get();
@@ -116,7 +123,21 @@ int emit_idl_description(lir::LProgram& prog, const std::string& out_path, IdlTa
         schemas.push_back(tiny(doc, {{0, str_of(doc, name_of(sc.type))}, {1, sd}}));
     }
     const AnyVal ss = array(doc, schemas);
-    const AnyVal root = tiny(doc, {{0, AnyVal::from_value<uint32_t>(1u)}, {1, is}, {2, ss}});
+    std::vector<std::pair<uint8_t, AnyVal>> top{{0, AnyVal::from_value<uint32_t>(1u)}, {1, is}, {2, ss}};
+    if (!prog.idl_sums.empty()) {
+        std::vector<AnyVal> sums;
+        for (const auto& su : prog.idl_sums) {
+            std::vector<AnyVal> vs;
+            for (const auto& v : su.variants)
+                vs.push_back(tiny(doc, {{0, str_of(doc, v.name)}, {1, str_of(doc, name_of(v.schema))},
+                                        {2, doc.box<uint64_t>(v.code).get()}}));
+            const AnyVal va = array(doc, vs);
+            sums.push_back(tiny(doc, {{0, str_of(doc, name_of(su.type))}, {1, doc.box<uint64_t>(su.category).get()},
+                                      {2, va}}));
+        }
+        top.emplace_back(3, array(doc, sums));
+    }
+    const AnyVal root = tiny(doc, top);
     WritAccess::set_root_offset(doc, root);
     auto packed = logos::writ::compactify(doc).get();
     if (target == IdlTarget::Cxx) {   // the backend reads the image, as a peer's backend would

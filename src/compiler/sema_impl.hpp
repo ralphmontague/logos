@@ -7641,6 +7641,10 @@ private:
     std::map<std::string, IdlIface> idl_ifaces_;
     struct IdlExportReq { std::string iface; std::vector<TypeRef> args; uint32_t line = 0; std::string file; };
     std::vector<IdlExportReq> idl_exports_;
+    // `export S;` of a schema or a `schema enum`: described with what it names,
+    // with or without an interface.
+    struct IdlSchemaExportReq { TypeRef type; uint32_t line = 0; std::string file; };
+    std::vector<IdlSchemaExportReq> idl_schema_exports_;
     std::set<std::string> idl_schema_seen_;   // ADR 0064 I4: the description's schemas, by display name
     void describe_idl_exports_(lir::LProgram& prog);
     bool is_lang_struct_(TypeRef t, const LangItem* li);

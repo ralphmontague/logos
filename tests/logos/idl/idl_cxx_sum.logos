@@ -1,0 +1,129 @@
+// A sum over schemas (`schema enum`, ADR 0011) through `logos-idl --cxx`: the
+// C++ client (idl_cxx_sum_client.cpp) gets, per sum, a class holding one
+// variant's view, picked by the document's code; `visit` takes a handler per
+// variant (a missing one does not compile). The server takes a sum as an
+// argument, answers one as a result, and reads two through `WRef<Shape>`
+// fields; `export Node;` describes a sum no interface names (a peer reading
+// such documents, Memoria's nodes).
+#![no_main]
+package idl_sum;
+use logos.lang.idl;
+use logos.lang.writ.container;
+use logos.lang.writ.anyval;
+use logos.lang.writ.wmap;
+use logos.lang.writ.objdata;
+use logos.lang.slice;
+use logos.lang.ptr;
+use logos.lang.cell.RefCell as RefCell;
+use logos.lang.rc;
+use logos.lang.option;
+use logos.lang.result;
+use logos.mem.idl;
+use logos.mem.writ.el_ir;
+
+pub schema Circle : code(0x0005000000000401) { r: i64 = 0 }
+pub schema Rect : code(0x0005000000000402) { w: i64 = 0, h: i64 = 1 }
+
+pub schema enum Shape : category(0x0005000000000400) {
+    C(Circle),
+    R(Rect),
+}
+
+// Two shapes, each another node of the document.
+pub schema Pair : code(0x0005000000000403) { a: WRef<Shape> = 0, b: WRef<Shape> = 1 }
+
+// Named by no interface: described by `export Node;` alone.
+pub schema Leaf : code(0x0005000000000411) { v: i64 = 0 }
+pub schema Branch : code(0x0005000000000412) { n: i64 = 0, tag: &str = 1 }
+pub schema enum Node : category(0x0005000000000410) {
+    L(Leaf),
+    B(Branch),
+}
+
+#[interface]
+pub trait Shapes {
+    /// An even `k`: a circle of radius k; an odd one: a k by k+1 rectangle.
+    fn make(&self, k: i64) -> Shape;
+    /// 3r² for a circle, wh for a rectangle.
+    fn area(&self, s: Shape) -> i64;
+    /// The two areas' sum, each read through its `WRef<Shape>`.
+    fn total(&self, p: Pair) -> i64;
+}
+
+export Shapes;
+export Node;
+
+fn area_of(s: Shape) -> i64 {
+    match s {
+        Shape::C(c) => { return 3i64 * c.r * c.r; }
+        Shape::R(r) => { return r.w * r.h; }
+    }
+}
+
+struct Sv { doc: Writ }
+
+impl Shapes for Sv {
+    fn make(&self, k: i64) -> Shape {
+        if k % 2i64 == 0i64 {
+            let c = self.doc.make::<Circle>();
+            c.r = k;
+            return (&*c.m).view::<Shape>();
+        }
+        let r = self.doc.make::<Rect>();
+        r.w = k;
+        r.h = k + 1i64;
+        return (&*r.m).view::<Shape>();
+    }
+    fn area(&self, s: Shape) -> i64 { return area_of(s); }
+    fn total(&self, p: Pair) -> i64 {
+        let a: WRef<Shape> = p.a;
+        let b: WRef<Shape> = p.b;
+        return area_of(a.any().view::<Shape>()) + area_of(b.any().view::<Shape>());
+    }
+}
+
+struct Server { t: Rc<RefCell<Exports>>, sv: Rc<Sv>, id: [u64; 4] }
+
+static mut SRV: *mut Server = 0 as *mut Server;
+
+fn srv() -> &'static Server {
+    unsafe {
+        if SRV.is_null() {
+            let t: Rc<RefCell<Exports>> = Rc::new(RefCell::new(Exports::new([0u64, 0u64, 0x7700000000000002u64])));
+            let sv: Rc<Sv> = Rc::new(Sv { doc: writ_new(1024i64) });
+            let r: Ref<dyn Shapes> = t.borrow_mut().export::<dyn Shapes, Sv>(sv.clone(), Shapes__serve::<Sv>);
+            let b: Box<Server> = Box::new(Server { t: t, sv: sv, id: r.id });
+            SRV = Box::into_raw(b);
+        }
+        return &*SRV;
+    }
+}
+
+/// The server's object id, the four words into `out`.
+#[no_mangle]
+pub unsafe extern "C" fn idl_sum_bootstrap(out: *mut u64) {
+    let id: [u64; 4] = srv().id;
+    *out = id[0];
+    *out.add(1usize) = id[1];
+    *out.add(2usize) = id[2];
+    *out.add(3usize) = id[3];
+}
+
+/// The command image `cmd` to the object `obj`; the reply image into `out`.
+/// Its length, or a negative error (as idl_cxx_kv's).
+#[no_mangle]
+pub unsafe extern "C" fn idl_sum_serve(obj: *const u64, cmd: *const u8, len: usize, out: *mut u8, cap: usize) -> i64 {
+    let req: Writ = match writ_from_bytes(slice_from_raw::<u8>(cmd, len)) { Option::Some(w) => w, Option::None => { return -4i64; } };
+    let h: Writ = writ_new(1024i64);
+    let id: [u64; 4] = [*obj, *obj.add(1usize), *obj.add(2usize), *obj.add(3usize)];
+    let v: WAny = match call(&*srv().t, id, req.root(), &h) {
+        Result::Ok(v) => v,
+        Result::Err(CallError::NoCommand) => { return -1i64; }
+        Result::Err(CallError::NoObject) => { return -2i64; }
+        Result::Err(CallError::BadPipeline) => { return -5i64; }
+    };
+    let img: WritImage = match wimage_write(v) { Result::Ok(i) => i, Result::Err(_) => { return -3i64; } };
+    if (img.len() as usize) > cap { return -3i64; }
+    copy_nonoverlapping(img.as_ptr(), out, img.len() as usize);
+    return img.len();
+}

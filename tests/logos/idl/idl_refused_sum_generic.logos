@@ -1,0 +1,15 @@
+// refused: schema enum `idl_gsum.Box<i64>`: a generic one has no C++ mapping yet
+// A generic sum's instances would be specializations of one primary template;
+// until one is needed, the C++ backend refuses it by name rather than guess.
+package idl_gsum;
+use logos.lang.writ.container;
+use logos.lang.writ.wmap;
+
+pub schema Item<T: WritField> : code(0x0005000000000441) { v: T = 0 }
+pub schema enum Box<T: WritField> : category(0x0005000000000440) {
+    I(Item<T>),
+}
+
+export Box<i64>;
+
+fn main() -> i32 { return 0i32; }

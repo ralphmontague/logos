@@ -11743,11 +11743,50 @@ bool SemaChecker::is_lang_struct_(TypeRef t, const LangItem* li) {
 // its command the schema at the instance with the instance's own code (the
 // code `make` writes). A generic method has no single command: refused here.
 void SemaChecker::describe_idl_exports_(lir::LProgram& prog) {
-    if (idl_exports_.empty()) return;
+    if (idl_exports_.empty() && idl_schema_exports_.empty()) return;
     auto saved_file = file_; auto saved_line = node_line_; auto saved_pkg = cur_package_; auto saved_ctx = ctx_;
     const LangItem* li_ref = lang_item("idl_ref");
     const LangItem* li_in  = lang_item("idl_in");
     const LangItem* li_out = lang_item("idl_out");
+    auto conc = [&](TypeRef t, const SemaSubst& m) {
+        return t ? normalize_concrete_projections_(m.empty() ? t : subst_type_sema(t, m)) : t;
+    };
+    // A schema a wire type names joins the description's schemas (I4), once; a
+    // `schema enum` its sums, and its variants' schemas the schemas.
+    std::function<void(TypeRef)> schemas = [&](TypeRef x) {
+        if (!x || is_lang_struct_(x, li_ref)) return;
+        for (auto a : TypeRef(x).type_args()) schemas(a);
+        if (TypeRef(x).pointee()) schemas(TypeRef(x).pointee());
+        if (TypeRef(x).elem()) schemas(TypeRef(x).elem());
+        if (TypeRef(x).kind() != LogosType::Kind::Struct) return;
+        auto [xpkg, xsi] = struct_of(x);
+        if (!xsi || !xsi->is_schema || !idl_schema_seen_.insert(type_display(x)).second) return;
+        SemaSubst xs;
+        auto xa = TypeRef(x).type_args();
+        for (size_t k = 0; k < xsi->type_params.size() && k < xa.size(); ++k) xs[xsi->type_params[k].name] = xa[k];
+        if (xsi->is_schema_enum) {
+            lir::LProgram::IdlSum su;
+            su.type = x;
+            su.category = xsi->schema_type_code;
+            for (auto& [vn, vt] : xsi->schema_variants) {
+                TypeRef v = conc(vt, xs);
+                auto [vpkg, vsi] = struct_of(v);
+                const uint64_t code = vsi ? schema_instance_code(v, vsi->schema_type_code, vpkg) : 0;
+                su.variants.push_back({vn, v, code});
+            }
+            const size_t at = prog.idl_sums.size();
+            prog.idl_sums.push_back(std::move(su));
+            for (size_t k = 0; k < prog.idl_sums[at].variants.size(); ++k) schemas(prog.idl_sums[at].variants[k].schema);
+            return;
+        }
+        lir::LProgram::IdlSchema ds;
+        ds.type = x;
+        ds.code = schema_instance_code(x, xsi->schema_type_code, xpkg);
+        for (auto& f : xsi->schema_fields) ds.fields.emplace_back(std::string(f.name), conc(f.type, xs));
+        const size_t at = prog.idl_schemas.size();
+        prog.idl_schemas.push_back(std::move(ds));
+        for (size_t k = 0; k < prog.idl_schemas[at].fields.size(); ++k) schemas(prog.idl_schemas[at].fields[k].second);
+    };
     std::deque<IdlExportReq> work(idl_exports_.begin(), idl_exports_.end());
     std::set<std::string> seen;
     while (!work.empty()) {
@@ -11798,9 +11837,6 @@ void SemaChecker::describe_idl_exports_(lir::LProgram& prog) {
         const IdlIface& ii = it->second;
         SemaSubst sub;
         for (size_t k = 0; k < ii.type_params.size() && k < req.args.size(); ++k) sub[ii.type_params[k]] = req.args[k];
-        auto conc = [&](TypeRef t, const SemaSubst& m) {
-            return t ? normalize_concrete_projections_(m.empty() ? t : subst_type_sema(t, m)) : t;
-        };
         // An object reference in a signature: its interface at its arguments joins the description.
         std::function<void(TypeRef)> refs = [&](TypeRef x) {
             if (!x) return;
@@ -11813,26 +11849,6 @@ void SemaChecker::describe_idl_exports_(lir::LProgram& prog) {
             }
             for (auto a : TypeRef(x).type_args()) refs(a);
             if (TypeRef(x).pointee()) refs(TypeRef(x).pointee());
-        };
-        // A schema a wire type names joins the description's schemas (I4), once.
-        std::function<void(TypeRef)> schemas = [&](TypeRef x) {
-            if (!x || is_lang_struct_(x, li_ref)) return;
-            for (auto a : TypeRef(x).type_args()) schemas(a);
-            if (TypeRef(x).pointee()) schemas(TypeRef(x).pointee());
-            if (TypeRef(x).elem()) schemas(TypeRef(x).elem());
-            if (TypeRef(x).kind() != LogosType::Kind::Struct) return;
-            auto [xpkg, xsi] = struct_of(x);
-            if (!xsi || !xsi->is_schema || !idl_schema_seen_.insert(type_display(x)).second) return;
-            lir::LProgram::IdlSchema ds;
-            ds.type = x;
-            ds.code = schema_instance_code(x, xsi->schema_type_code, xpkg);
-            SemaSubst xs;
-            auto xa = TypeRef(x).type_args();
-            for (size_t k = 0; k < xsi->type_params.size() && k < xa.size(); ++k) xs[xsi->type_params[k].name] = xa[k];
-            for (auto& f : xsi->schema_fields) ds.fields.emplace_back(std::string(f.name), conc(f.type, xs));
-            const size_t at = prog.idl_schemas.size();
-            prog.idl_schemas.push_back(std::move(ds));
-            for (size_t k = 0; k < prog.idl_schemas[at].fields.size(); ++k) schemas(prog.idl_schemas[at].fields[k].second);
         };
         for (const auto& m : ii.methods) {
             ctx_ = std::format("export {}: method '{}'", out.name, m.name);
@@ -11903,7 +11919,12 @@ void SemaChecker::describe_idl_exports_(lir::LProgram& prog) {
         }
         prog.idl_described.push_back(std::move(out));
     }
+    for (const auto& se : idl_schema_exports_) {
+        file_ = se.file; node_line_ = se.line;
+        schemas(se.type);
+    }
     idl_exports_.clear();
+    idl_schema_exports_.clear();
     file_ = saved_file; node_line_ = saved_line; cur_package_ = saved_pkg; ctx_ = saved_ctx;
 }
 
@@ -13304,9 +13325,26 @@ void SemaChecker::lower_module_items(TinyMapView mod, lir::LProgram& prog) {
             const std::string iname = tn && tn.has_key(la::NAME) && (tc == la::GENERIC_INST || tc == la::TYPE_REF)
                                           ? std::string(str_of(tn.get(la::NAME.code))) : std::string();
             const SemaTraitInfo* ti = iname.empty() ? nullptr : resolve_trait(iname);
+            if ((!ti || !ti->is_interface) && !iname.empty()) {
+                // `export S;` of a schema or a `schema enum` (a sum over schemas):
+                // the description carries it, and what it names, with or without
+                // an interface (a peer reading documents of these schemas).
+                if (auto [spkg, ssi] = find_struct_by_name(iname); ssi && ssi->is_schema) {
+                    TypeRef st = resolve_type(tn);
+                    if (!st || TypeRef(st).kind() == LogosType::Kind::Error) continue;
+                    if (type_contains_typevar(st)) {
+                        error(std::format("`export {}`: `{}` names a type parameter; an export is one instantiation",
+                                          iname, type_display(st)));
+                        continue;
+                    }
+                    idl_schema_exports_.push_back({st, node_line_, file_});
+                    continue;
+                }
+            }
             if (!ti || !ti->is_interface) {
                 error(std::format("`export {}`: an export names an `#[interface]` trait with its arguments, "
-                                  "`export Container<UsersCfg>;`", iname.empty() ? std::string("..") : iname));
+                                  "`export Container<UsersCfg>;`, or a schema or `schema enum`, `export Node;`",
+                                  iname.empty() ? std::string("..") : iname));
                 continue;
             }
             IdlExportReq ex;
