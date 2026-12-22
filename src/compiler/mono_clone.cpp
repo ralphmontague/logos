@@ -3057,15 +3057,28 @@ lir_view::ExprRef Mono::subst_expr(lir_view::ExprRef eref, const SubstMap& s,
                         // `W<T, U = i64>`) has fewer than the struct, so a method's own
                         // parameter sits inside the struct's count.
                         size_t n_impl_tp = sit_ptr.type_param_count();
+                        // An impl parameter the impl's self type does not name (`U` of
+                        // `impl<T, U> Tr<U> for V<T>`): no struct instance fixes it, so the
+                        // method is not one of `V<i64>`'s. The call is a full instance of the
+                        // template at all of its arguments, as a method-level tail is (the
+                        // scan enqueues it so: an impl whose parameters are not the struct's).
+                        bool impl_param_unfixed = false;
                         if (auto* smt0 = find_struct_method_templates_unguarded(struct_part))
                             for (auto& [mk0, mf0] : *smt0)
                                 if (mf0 && mf0.name() == nc.callee) {
-                                    if (mf0.impl_target_pattern(out_.type_pool.impl()) && !mf0.impl_type_params().empty())
+                                    if (TypeRef itp0 = mf0.impl_target_pattern(out_.type_pool.impl());
+                                        itp0 && !mf0.impl_type_params().empty()) {
                                         n_impl_tp = mf0.impl_type_params().size();
+                                        std::vector<std::string> named;
+                                        collect_pattern_typevars(itp0, named);
+                                        for (auto& itp : mf0.impl_type_params())
+                                            if (std::find(named.begin(), named.end(), std::string(itp.name())) == named.end())
+                                                impl_param_unfixed = true;
+                                    }
                                     break;
                                 }
                         bool has_method_level_tail =
-                            nc.type_args.size() > n_impl_tp;
+                            nc.type_args.size() > n_impl_tp || impl_param_unfixed;
                         if (all_concrete && !has_method_level_tail) {
                             size_t n_args    = std::min(n_impl_tp, nc.type_args.size());
                             std::vector<TypeRef> args(

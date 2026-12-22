@@ -8252,11 +8252,32 @@ const SemaChecker::SemaFuncInfo* SemaChecker::resolve_trait_item_(std::string_vi
     // trait whose impl's Self matches (`impl Tr for W<i64>` is not `W<u8>`'s).
     // The trait is NAMED here (`Tr::m(x)`, a desugaring's lang item), so it
     // need not be in scope (Rust: a path names its trait).
+    // Where the trait's arguments are given but C-OBL could not pick one impl
+    // (an argument still holds a literal's variable: `v == vec![1, 2]` at
+    // `v: Vec<i64>` asks `PartialEq<Vec<{integer}>>`), an impl whose written
+    // arguments cannot take them at their head is not the one: Vec's
+    // `PartialEq<&[U]>`, declared first, is not `PartialEq<Vec<_>>`. An impl
+    // that wrote no arguments (the trait's default) is not judged here.
+    auto args_fit = [&](const SemaFuncInfo* fi) {
+        if (trait_args.empty() || fi->trait_type_args.size() != trait_args.size()) return true;
+        for (size_t i = 0; i < trait_args.size(); ++i)
+            if (fi->trait_type_args[i] && trait_args[i] &&
+                !probe_self_head_match_(fi->trait_type_args[i], trait_args[i], true))
+                return false;
+        return true;
+    };
+    const SemaFuncInfo* own = nullptr;
     for (auto* fi : methods_of_(self, name))
         if (same_trait(fi) && (!fi->owner_self || self_pattern_match_(fi->owner_self, self))) {
+            if (!own) own = fi;
+            if (!args_fit(fi)) continue;
             if (key_out) *key_out = fi->base_name;
             return fi;
         }
+    if (own) {
+        if (key_out) *key_out = own->base_name;
+        return own;
+    }
     // A blanket impl (`impl<T: B> Tr for T`) names no owner: its own keys.
     std::vector<std::string> keys;
     const auto ck = TypeRef(self).kind();
