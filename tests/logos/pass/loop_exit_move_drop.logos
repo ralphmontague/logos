@@ -1,0 +1,63 @@
+// A local of a loop body moved on a branch that leaves the loop (`break` / `continue`) and again on the
+// fall-through path drops once: the leaving branch does not reach the body's end, so it gives the local no
+// drop flag (it gave one, never cleared by the later move, and the body's end dropped a moved value).
+// rustc 1.100.1 --edition 2024 prints the .expected stdout (the Rust twin is this text without the package
+// and use lines).
+package loop_exit_move_drop;
+use logos.std.fmt; use logos.lang.mem;
+struct D { n: i64 }
+impl Drop for D { fn drop(&mut self) { println!("drop D{}", self.n); } }
+fn eat(d: D) { println!("eat D{}", d.n); }
+fn cont() {
+    let mut k: i64 = 3;
+    while k > 0 { k = k - 1; let x = D { n: k + 10 }; if k == 1 { eat(x); continue; } eat(x); }
+}
+fn brk() {
+    let mut k: i64 = 3;
+    loop { k = k - 1; let x = D { n: k + 20 }; if k == 0 { eat(x); break; } eat(x); }
+}
+fn nested() {
+    let mut k: i64 = 3;
+    while k > 0 { k = k - 1; { let x = D { n: k + 30 }; if k == 1 { eat(x); continue; } eat(x); } }
+}
+fn arm() {
+    let mut k: i64 = 3;
+    while k > 0 {
+        k = k - 1;
+        let x = D { n: k + 40 };
+        match k { 1 => { eat(x); continue; } _ => {} }
+        eat(x);
+    }
+}
+fn expr_arm() {
+    let mut k: i64 = 3;
+    while k > 0 {
+        k = k - 1;
+        let x = D { n: k + 50 };
+        let y: i64 = if k == 1 { eat(x); continue } else { k };
+        println!("y {}", y);
+        eat(x);
+    }
+}
+fn kept() {
+    // moved on the leaving branch only: the fall-through path still drops it at the body's end
+    let mut k: i64 = 3;
+    while k > 0 { k = k - 1; let x = D { n: k + 60 }; if k == 1 { eat(x); continue; } println!("keep {}", k); }
+}
+fn outer() {
+    // a local OUTSIDE the loop, moved on a `break` branch: still flagged (the branch reaches its drop)
+    let x = D { n: 70 };
+    let mut k: i64 = 3;
+    while k > 0 { k = k - 1; if k == 1 { eat(x); break; } }
+    println!("outer end");
+}
+fn main() {
+    cont(); println!("-");
+    brk(); println!("-");
+    nested(); println!("-");
+    arm(); println!("-");
+    expr_arm(); println!("-");
+    kept(); println!("-");
+    outer();
+    println!("end");
+}

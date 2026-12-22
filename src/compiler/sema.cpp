@@ -5613,17 +5613,41 @@ void SemaChecker::elaborate_cond_moves(const std::set<std::string>& pre,
     // emit_frame_drops expands one level per distinct flag (at most four). One
     // flag per path let the five leaves one arm moves overflow that bound and
     // leak on every other arm.
+    // A branch that leaves a loop reaches the drops of the frames below the loop's body only: a
+    // local of the body (or deeper) went out of scope at that `break` / `continue`, dropped by its
+    // unwind with this branch's moves. Counting the branch for such a local gave it a flag that a
+    // later move on the fall-through path never cleared — a double drop
+    // (`loop { let x = d(); if c { eat(x); continue; } eat(x); }`).
+    auto root_frame = [&](const std::string& n) -> size_t {
+        std::string root = n.substr(0, n.find('.'));
+        for (size_t i = scope_.size(); i-- > 0; ) {
+            if (scope_[i].vars.count(root)) return i;
+            if (scope_[i].closure_boundary) break;
+        }
+        return SIZE_MAX;
+    };
+    auto reaching_for = [&](const std::string& n) {
+        std::vector<CondMoveBranch*> r;
+        const size_t rf = root_frame(n);
+        for (auto& b : reaching)
+            if (b.floor == SIZE_MAX || rf == SIZE_MAX || rf < b.floor) r.push_back(&b);
+        return r;
+    };
     std::map<std::string, std::string> shared_enum_flag;   // root.#d + branch signature → flag
     for (auto& n : cand) {
+        auto rb = reaching_for(n);
+        if (rb.empty()) continue;
         bool all = true;
-        for (auto& b : reaching) if (!branch_moved(b, n)) { all = false; break; }
+        for (auto* b : rb) if (!branch_moved(*b, n)) { all = false; break; }
         // Moved on every reaching path AND not already flagged by an inner
         // merge: the union suppression is exact, leave it alone.
         if (all && !has_cond_move_flag(n)) { note_static_move(n); continue; }
+        if (!all && rb.size() < 2) continue;   // the one path that reaches its drops keeps it
         std::string fl, key;
         if (auto hp = n.find(".#"); hp != std::string::npos && !has_cond_move_flag(n)) {
             key = n.substr(0, n.find('.', hp + 2)) + '|';
-            for (auto& b : reaching) key += branch_moved(b, n) ? '1' : '0';
+            for (auto& b : reaching)
+                key += std::find(rb.begin(), rb.end(), &b) == rb.end() ? '-' : branch_moved(b, n) ? '1' : '0';
             if (auto it = shared_enum_flag.find(key); it != shared_enum_flag.end() &&
                 alias_cond_move_flag(n, it->second))
                 fl = it->second;
@@ -5631,7 +5655,8 @@ void SemaChecker::elaborate_cond_moves(const std::set<std::string>& pre,
         if (fl.empty()) fl = cond_move_flag_for(n);
         if (fl.empty()) continue;
         if (!key.empty()) shared_enum_flag.emplace(key, fl);
-        for (auto& b : reaching) {
+        for (auto* bp : rb) {
+            auto& b = *bp;
             if (!branch_moved(b, n)) continue;   // #121: a prefix move counts
             bool handled = false;
             for (size_t i = b.clear_mark; i < b.clear_end && i < flag_clear_log_.size(); ++i)
@@ -5646,12 +5671,14 @@ void SemaChecker::elaborate_cond_moves(const std::set<std::string>& pre,
     // A path moved before the join and re-initialised on some reaching branches only (`let d = x; if c { x = v; }`)
     // is live after it on those: its flag is set at their end and cleared at the others'.
     for (auto& n : pre) {
+        auto rb = reaching_for(n);
         size_t live = 0;
-        for (auto& b : reaching) live += !branch_moved(b, n);
-        if (live == 0 || live == reaching.size()) continue;   // still moved / re-initialised on every path
+        for (auto* b : rb) live += !branch_moved(*b, n);
+        if (live == 0 || live == rb.size()) continue;   // still moved / re-initialised on every path
         std::string fl = cond_move_flag_for(n);
         if (fl.empty()) continue;
-        for (auto& b : reaching) {
+        for (auto* bp : rb) {
+            auto& b = *bp;
             bool handled = false;
             for (size_t i = b.clear_mark; i < b.clear_end && i < flag_clear_log_.size(); ++i)
                 if (flag_clear_log_[i] == n) { handled = true; break; }

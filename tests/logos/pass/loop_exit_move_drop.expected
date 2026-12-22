@@ -1,0 +1,50 @@
+exit: 0
+stdout:
+eat D12
+drop D12
+eat D11
+drop D11
+eat D10
+drop D10
+-
+eat D22
+drop D22
+eat D21
+drop D21
+eat D20
+drop D20
+-
+eat D32
+drop D32
+eat D31
+drop D31
+eat D30
+drop D30
+-
+eat D42
+drop D42
+eat D41
+drop D41
+eat D40
+drop D40
+-
+y 2
+eat D52
+drop D52
+eat D51
+drop D51
+y 0
+eat D50
+drop D50
+-
+keep 2
+drop D62
+eat D61
+drop D61
+keep 0
+drop D60
+-
+eat D70
+drop D70
+outer end
+end
