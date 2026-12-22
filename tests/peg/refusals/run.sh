@@ -5,7 +5,9 @@
 # left; an unknown regex token got no matcher; a bad `$N` became a comment).
 # Both generators are held to it: peg_gen_cpp and the reference peg_gen_logos.
 # A %memo name must be a rule of the grammar. Two %fields keys of one slot
-# must not meet on one node CODE.
+# must not meet on one node CODE. A rule name names one rule (two definitions
+# of one name hung peg_gen_cpp's FIRST-set fixpoint): each generator runs under
+# a timeout, so a hang is a failure, not a stuck test.
 # usage: run.sh <peg_gen_cpp> <peg_gen_logos>
 set -u
 gens=("$1" "$2"); work=$(mktemp -d); trap 'rm -rf "$work"' EXIT; bad=0
@@ -25,7 +27,8 @@ G
 expect() {   # $1 = case, $2 = "ok" or a message fragment the refusal must carry
     for gen in "${gens[@]}"; do
         g=$(basename "$gen")
-        "$gen" "$work/$1.peg" --out-dir "$work" > "$work/$1.$g.out" 2>&1; rc=$?
+        timeout 60 "$gen" "$work/$1.peg" --out-dir "$work" > "$work/$1.$g.out" 2>&1; rc=$?
+        [ $rc -eq 124 ] && echo "(timed out: the generator hung)" >> "$work/$1.$g.out"
         if [ "$2" = ok ]; then
             [ $rc -eq 0 ] || { echo "FAIL $1 ($g): refused a well-formed grammar"; cat "$work/$1.$g.out"; bad=1; }
         elif [ $rc -eq 0 ] || ! grep -qF -- "$2" "$work/$1.$g.out"; then
@@ -49,6 +52,10 @@ mk slot_shared_ok "" "" '    top <- IDENT COLON IDENT => { CODE: PAIR, NAME: $1,
 expect slot_shared_ok ok
 mk slot_shared_meet "" "" '    top <- IDENT COLON IDENT => { CODE: PAIR, NAME: $1, VALUE: $3 } / IDENT => { CODE: PAIR, ALIAS: $1 }'
 expect slot_shared_meet "VALUE and ALIAS share slot 2 and meet on PAIR"
+mk dup_rule "" "" '    top <- part => { CODE: ITEM, NAME: $1 }
+    part <- IDENT => { CODE: ITEM, NAME: $1 }
+    part <- COLON IDENT => { CODE: ITEM, NAME: $2 }'
+expect dup_rule "rule 'part' is defined twice"
 if [ $bad -ne 0 ]; then exit 1; fi
-echo "peg_codegen_refusals: 8 cases x 2 generators OK"
+echo "peg_codegen_refusals: 9 cases x 2 generators OK"
 exit 0

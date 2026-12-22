@@ -684,6 +684,7 @@ private:
     // generator, and SILENTLY DISCARDED at runtime — the node simply never
     // carries the field, with no diagnostic anywhere.
     std::map<int64_t, std::string> node_codes_;   // %nodes code → its name (duplicates refused)
+    std::map<std::string, size_t, std::less<>> rule_lines_;   // rule name → its line (duplicates refused)
 
     void parse_name_decls(ArrayView& out, bool is_field_keys = false) {
         expect(TK::LBrace, "{");
@@ -829,6 +830,13 @@ private:
 
     TinyMap parse_rule() {
         Token name = expect(TK::Ident, "rule name");
+        // A rule name names one rule: both backends key rules by name. A second
+        // definition made the FIRST-set fixpoint swap two sets forever (this
+        // generator hung) or became a second function of one name (peg_gen_logos).
+        if (auto [it, fresh] = rule_lines_.try_emplace(std::string(name.text), name.line); !fresh)
+            error(name, std::format("rule '{}' is defined twice (first at line {}): merge its "
+                                    "alternatives into one rule (`{} <- a / b`)",
+                                    name.text, it->second, name.text));
 
         // Optional group tag: `rule_name :group X: <- …`.  Field names in this
         // rule's action blocks resolve first to the named group, then global.
