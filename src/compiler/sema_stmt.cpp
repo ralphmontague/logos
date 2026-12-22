@@ -1213,6 +1213,31 @@ int SemaChecker::expr_arm_div_kind(const lir::LExprPtr& v) const {
     return kind;
 }
 
+size_t SemaChecker::loop_exit_floor_(const std::vector<lir_view::StmtRef>* blk,
+                                     const lir::LExprPtr* val) const {
+    std::string_view lbl;
+    auto take = [&](lir_view::StmtRef s) {
+        if (!s) return;
+        if (s.kind() == lir_schema::stmt::Code::Break) lbl = lir_view::SBreakView{s}.label();
+        else if (s.kind() == lir_schema::stmt::Code::Continue) lbl = lir_view::SContinueView{s}.label();
+    };
+    if (blk && !blk->empty()) take(stmt_ref_of(blk->back()));
+    else if (val && *val && val->kind() == lir_schema::expr::Code::BlockExpr)
+        if (auto b = lir_view::EBlockExprView{*val}.block()) b.each_stmt(take);
+    // As push_stmt_with_unwind: a labeled one crosses one loop body per enclosing loop below its
+    // target; an unknown label (diagnosed elsewhere) leaves the innermost.
+    size_t cross = 0;
+    if (!lbl.empty())
+        for (size_t k = loop_break_frames_.size(); k-- > 0; ++cross)
+            if (loop_break_frames_[k].label == lbl) break;
+    if (cross >= loop_break_frames_.size()) cross = 0;
+    for (size_t i = scope_.size(); i-- > 0; ) {
+        if (scope_[i].loop_boundary) { if (cross == 0) return i; --cross; }
+        if (scope_[i].closure_boundary) return SIZE_MAX;
+    }
+    return SIZE_MAX;
+}
+
 // #122 — see the header comment on the declaration. Return's value expression
 // MUST be evaluated BEFORE the drops (it may borrow variables that the drops
 // would release): hoist it into a temporary, then drop, then return the temp.
@@ -10177,7 +10202,7 @@ SemaChecker::MatchCore SemaChecker::lower_match_core(TinyMapView node, MatchForm
             out.pat = std::move(pat);
             out.guard = std::move(guard);
             join.end(nullptr, nullptr, div == 0 ? BranchExit::FallsThrough
-                                     : div == 1 ? BranchExit::Returns : BranchExit::LeavesLoop);
+                                     : div == 1 ? BranchExit::Returns : BranchExit::LeavesLoop, &out.value);
             if (div != 1) arm_slot.push_back(mc.arms.size());
             mc.arms.push_back(std::move(out));
         }

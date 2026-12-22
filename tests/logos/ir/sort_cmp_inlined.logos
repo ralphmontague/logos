@@ -1,0 +1,15 @@
+// `v.sort()` on `[i64]` gets the body of `i64::cmp` (`#[inline]`, an archive's): the
+// stdlib sort names it only from the closure `|a, b| a.cmp(b)` of its instance, and
+// mlir_gen's on-demand emission left a closure body named by an op placed AFTER it
+// in the module unscanned, so the available_externally body stayed a declaration
+// and every comparison was a call (3x the cycles of the inlined sort).
+package t;
+
+#[inline(never)]
+pub fn sort_it(v: &mut [i64]) { v.sort(); }
+
+fn main() -> i32 {
+    let mut a: [i64; 3] = [3, 1, 2];
+    sort_it(&mut a[..]);
+    return (a[0] - 1) as i32;
+}

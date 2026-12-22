@@ -1098,7 +1098,7 @@ impl<T: Copy> SliceToVec<T> for [T] {
 
 /// The stable `[T]` sorts (Rust's `<[T]>::sort_by` family, in `alloc`: they take a buffer of `len` elements).
 pub trait SliceSort<T> {
-    /// Stable sort by the comparator `cmp` (a merge sort, O(n log n)).
+    /// Stable sort by the comparator `cmp` (a stable quicksort through a buffer, O(n log n)).
     fn sort_by<F: FnMut(&T, &T) -> Ordering>(&mut self, cmp: F);
     /// Stable sort by a key, the key computed per comparison.
     fn sort_by_key<K: Ord, F: FnMut(&T) -> K>(&mut self, key: F);
@@ -1106,100 +1106,305 @@ pub trait SliceSort<T> {
     fn sort_by_cached_key<K: Ord, F: FnMut(&T) -> K>(&mut self, key: F);
 }
 
+// ── The stable sort (Rust's driftsort, reduced) ──────────────────────────────────────────
+//
+// A stable quicksort through a scratch buffer, as Rust's `stable_quicksort`: the pivot is a
+// recursive median of three, the partition copies `< pivot` to the front of the scratch and
+// the rest to its back (in order, then reversed back), so it is stable; a run of elements equal
+// to an ancestor pivot is split off by a `<=` partition; slices of at most 32 go to Rust's
+// `small_sort_general` (sort4/sort8 networks into scratch, insertion, a bidirectional merge
+// back). Rust detects runs and merges them (powersort); here only a slice that is wholly one
+// run is caught, and at the depth limit the slice is merge-sorted. A comparator panic does not
+// unwind (it longjmps or aborts), so no guard restores the slice.
+
+#[inline]
+unsafe fn ss_mv_<T>(src: *const T, dst: *mut T) { logos.lang.ptr::write(dst, logos.lang.ptr::read(src)); }
+#[inline]
+unsafe fn ss_sel_<T>(c: bool, a: *const T, b: *const T) -> *const T { if c { return a; } return b; }
+
+// v[0..n] by insertion, stable; v[0..done] is sorted already.
+unsafe fn ss_insertion_<T, F: FnMut(&T, &T) -> bool>(v: *mut T, done: usize, n: usize, is_less: &mut F) {
+    let mut i: usize = if done < 1 { 1 } else { done };
+    while i < n {
+        ss_insert_tail_(v, i, is_less);
+        i = i + 1;
+    }
+}
+
+// v[0..i] sorted: insert v[i].
+unsafe fn ss_insert_tail_<T, F: FnMut(&T, &T) -> bool>(v: *mut T, i: usize, is_less: &mut F) {
+    if !(*is_less)(&*v.add(i), &*v.add(i - 1)) { return; }
+    let x: T = logos.lang.ptr::read(v.add(i) as *const T);
+    let mut j: usize = i;
+    loop {
+        ss_mv_(v.add(j - 1) as *const T, v.add(j));
+        j = j - 1;
+        if j == 0 { break; }
+        if !(*is_less)(&x, &*v.add(j - 1)) { break; }
+    }
+    logos.lang.ptr::write(v.add(j), x);
+}
+
+// Rust's `sort4_stable`: v[0..4] sorted into dst[0..4], five compares, no branch on the data.
+unsafe fn ss_sort4_<T, F: FnMut(&T, &T) -> bool>(v: *const T, dst: *mut T, is_less: &mut F) {
+    let c1: bool = (*is_less)(&*v.add(1), &*v);
+    let c2: bool = (*is_less)(&*v.add(3), &*v.add(2));
+    let a: *const T = v.add(c1 as usize);
+    let b: *const T = v.add((!c1) as usize);
+    let c: *const T = v.add(2usize + (c2 as usize));
+    let d: *const T = v.add(2usize + ((!c2) as usize));
+    let c3: bool = (*is_less)(&*c, &*a);
+    let c4: bool = (*is_less)(&*d, &*b);
+    let min: *const T = ss_sel_(c3, c, a);
+    let max: *const T = ss_sel_(c4, b, d);
+    let ul: *const T = ss_sel_(c3, a, ss_sel_(c4, c, b));
+    let ur: *const T = ss_sel_(c4, d, ss_sel_(c3, b, c));
+    let c5: bool = (*is_less)(&*ur, &*ul);
+    let lo: *const T = ss_sel_(c5, ur, ul);
+    let hi: *const T = ss_sel_(c5, ul, ur);
+    ss_mv_(min, dst); ss_mv_(lo, dst.add(1usize)); ss_mv_(hi, dst.add(2usize)); ss_mv_(max, dst.add(3usize));
+}
+
+// Rust's `bidirectional_merge`: the sorted src[0..len/2] and src[len/2..len] into dst, from both
+// ends at once. A comparator that is no total order leaves the cursors uncrossed: that panics
+// (as Rust) and no element is duplicated.
+unsafe fn ss_bidi_merge_<T, F: FnMut(&T, &T) -> bool>(src: *const T, len: usize, dst: *mut T, is_less: &mut F) {
+    let half: usize = len / 2;
+    let mut l: *const T = src;
+    let mut r: *const T = src.add(half);
+    let mut o: *mut T = dst;
+    let mut lr: *const T = src.add(half - 1);
+    let mut rr: *const T = src.add(len - 1);
+    let mut orr: *mut T = dst.add(len - 1);
+    let mut k: usize = 0;
+    while k < half {
+        let tl: bool = !(*is_less)(&*r, &*l);
+        ss_mv_(ss_sel_(tl, l, r), o);
+        r = r.add((!tl) as usize); l = l.add(tl as usize); o = o.add(1usize);
+        let tr: bool = (*is_less)(&*rr, &*lr);
+        ss_mv_(ss_sel_(tr, lr, rr), orr);
+        rr = rr.sub((!tr) as usize); lr = lr.sub(tr as usize); orr = orr.sub(1usize);
+        k = k + 1;
+    }
+    let le: *const T = lr.add(1usize);
+    let re: *const T = rr.add(1usize);
+    if len % 2 != 0 {
+        let ln: bool = (l as usize) < (le as usize);
+        ss_mv_(ss_sel_(ln, l, r), o);
+        l = l.add(ln as usize); r = r.add((!ln) as usize);
+    }
+    if l != le || r != re { panic("user-provided comparison function does not correctly implement a total order"); }
+}
+
+// Rust's `small_sort_general_with_scratch`: v[0..len] (len <= 32), scratch of len + 16.
+unsafe fn ss_small_<T, F: FnMut(&T, &T) -> bool>(v: *mut T, len: usize, s: *mut T, is_less: &mut F) {
+    if len < 2 { return; }
+    let half: usize = len / 2;
+    let mut pre: usize = 1;
+    if len >= 16 {
+        ss_sort4_(v as *const T, s.add(len), is_less);
+        ss_sort4_(v.add(4usize) as *const T, s.add(len + 4), is_less);
+        ss_bidi_merge_(s.add(len) as *const T, 8usize, s, is_less);
+        ss_sort4_(v.add(half) as *const T, s.add(len + 8), is_less);
+        ss_sort4_(v.add(half + 4) as *const T, s.add(len + 12), is_less);
+        ss_bidi_merge_(s.add(len + 8) as *const T, 8usize, s.add(half), is_less);
+        pre = 8;
+    } else if len >= 8 {
+        ss_sort4_(v as *const T, s, is_less);
+        ss_sort4_(v.add(half) as *const T, s.add(half), is_less);
+        pre = 4;
+    } else {
+        ss_mv_(v as *const T, s);
+        ss_mv_(v.add(half) as *const T, s.add(half));
+    }
+    let mut i: usize = pre;
+    while i < half {
+        ss_mv_(v.add(i) as *const T, s.add(i));
+        ss_insert_tail_(s, i, is_less);
+        i = i + 1;
+    }
+    let s2: *mut T = s.add(half);
+    let n2: usize = len - half;
+    i = pre;
+    while i < n2 {
+        ss_mv_(v.add(half + i) as *const T, s2.add(i));
+        ss_insert_tail_(s2, i, is_less);
+        i = i + 1;
+    }
+    ss_bidi_merge_(s as *const T, len, v, is_less);
+}
+
+unsafe fn ss_median3_<T, F: FnMut(&T, &T) -> bool>(v: *mut T, a: usize, b: usize, c: usize, is_less: &mut F) -> usize {
+    let x: bool = (*is_less)(&*v.add(b), &*v.add(a));
+    let y: bool = (*is_less)(&*v.add(c), &*v.add(a));
+    if x == y {
+        let z: bool = (*is_less)(&*v.add(c), &*v.add(b));
+        if z != x { return c; }
+        return b;
+    }
+    return a;
+}
+
+// Rust's `median3_rec`: the pseudo-median of three samples of n each, recursively.
+unsafe fn ss_median3_rec_<T, F: FnMut(&T, &T) -> bool>(v: *mut T, a0: usize, b0: usize, c0: usize, n: usize, is_less: &mut F) -> usize {
+    let mut a: usize = a0; let mut b: usize = b0; let mut c: usize = c0;
+    if n * 8 >= 64 {
+        let n8: usize = n / 8;
+        a = ss_median3_rec_(v, a, a + n8 * 4, a + n8 * 7, n8, is_less);
+        b = ss_median3_rec_(v, b, b + n8 * 4, b + n8 * 7, n8, is_less);
+        c = ss_median3_rec_(v, c, c + n8 * 4, c + n8 * 7, n8, is_less);
+    }
+    return ss_median3_(v, a, b, c, is_less);
+}
+
+unsafe fn ss_pivot_<T, F: FnMut(&T, &T) -> bool>(v: *mut T, n: usize, is_less: &mut F) -> usize {
+    let n8: usize = n / 8;
+    if n < 64 { return ss_median3_(v, 0, n8 * 4, n8 * 7, is_less); }
+    return ss_median3_rec_(v, 0, n8 * 4, n8 * 7, n8, is_less);
+}
+
+// One element into the scratch: a left one at the front, a right one from the back.
+#[inline]
+unsafe fn ss_put_<T>(e: *const T, s: *mut T, l: bool, lt: &mut usize, back: &mut usize) {
+    *back = *back - ((!l) as usize);
+    let dst: usize = if l { *lt } else { *back };
+    ss_mv_(e, s.add(dst));
+    *lt = *lt + (l as usize);
+}
+
+// Stable partition of v[0..n] through the scratch: the elements `< pivot` (or, with `le`,
+// `<= pivot`) first, then the rest, each part in order. The pivot (v[pp]) goes right of a `<`
+// split and left of a `<=` one, so each split makes progress. `pv` is its copy, compared with (no store
+// into the scratch can change it). Returns the left count. The slice
+// is read only until every comparison is done.
+unsafe fn ss_partition_<T, F: FnMut(&T, &T) -> bool>(v: *mut T, n: usize, s: *mut T, pp: usize, pv: &T, le: bool, is_less: &mut F) -> usize {
+    let p: *const T = v.add(pp) as *const T;
+    let mut lt: usize = 0;
+    let mut back: usize = n;
+    let mut i: usize = 0;
+    if le {
+        while i < pp { let e: *const T = v.add(i) as *const T; ss_put_(e, s, !(*is_less)(pv, &*e), &mut lt, &mut back); i = i + 1; }
+        ss_put_(p, s, true, &mut lt, &mut back); i = i + 1;
+        while i < n { let e: *const T = v.add(i) as *const T; ss_put_(e, s, !(*is_less)(pv, &*e), &mut lt, &mut back); i = i + 1; }
+    } else {
+        while i < pp { let e: *const T = v.add(i) as *const T; ss_put_(e, s, (*is_less)(&*e, pv), &mut lt, &mut back); i = i + 1; }
+        ss_put_(p, s, false, &mut lt, &mut back); i = i + 1;
+        while i < n { let e: *const T = v.add(i) as *const T; ss_put_(e, s, (*is_less)(&*e, pv), &mut lt, &mut back); i = i + 1; }
+    }
+    // The left part in order; the right one lies reversed in scratch[lt..n].
+    logos.lang.ptr::copy_nonoverlapping::<T>(s as *const T, v, lt);
+    let mut k: usize = 0;
+    while k < n - lt { ss_mv_(s.add(n - 1 - k) as *const T, v.add(lt + k)); k = k + 1; }
+    return lt;
+}
+
+// Bottom-up merge sort of v[0..n] through tmp (n elements): the depth-limit fallback.
+unsafe fn ss_merge_sort_<T, F: FnMut(&T, &T) -> bool>(a: *mut T, n: usize, tmp: *mut T, is_less: &mut F) {
+    let run: usize = 16;
+    let mut s0: usize = 0;
+    while s0 < n {
+        let e: usize = if s0 + run < n { s0 + run } else { n };
+        ss_insertion_(a.add(s0), 1, e - s0, is_less);
+        s0 = e;
+    }
+    let mut src: *mut T = a;
+    let mut dst: *mut T = tmp;
+    let mut width: usize = run;
+    while width < n {
+        let mut lo: usize = 0;
+        while lo < n {
+            let mid: usize = if lo + width < n { lo + width } else { n };
+            let hi: usize = if lo + 2 * width < n { lo + 2 * width } else { n };
+            let mut i: usize = lo;
+            let mut j: usize = mid;
+            let mut k: usize = lo;
+            if mid < hi && hi - mid == width {
+                ss_bidi_merge_(src.add(lo) as *const T, 2 * width, dst.add(lo), is_less);
+                i = mid; j = hi;
+            }
+            while i < mid && j < hi {
+                let r: bool = (*is_less)(&*src.add(j), &*src.add(i));
+                if r { ss_mv_(src.add(j) as *const T, dst.add(k)); j = j + 1; } else { ss_mv_(src.add(i) as *const T, dst.add(k)); i = i + 1; }
+                k = k + 1;
+            }
+            if i < mid { logos.lang.ptr::copy_nonoverlapping::<T>(src.add(i) as *const T, dst.add(k), mid - i); k = k + (mid - i); }
+            if j < hi { logos.lang.ptr::copy_nonoverlapping::<T>(src.add(j) as *const T, dst.add(k), hi - j); }
+            lo = hi;
+        }
+        let t: *mut T = src; src = dst; dst = t;
+        width = width * 2;
+    }
+    if src != a { logos.lang.ptr::copy_nonoverlapping::<T>(src as *const T, a, n); }
+}
+
+// Rust's `stable_quicksort`: v[0..n] with a scratch of n + 16; `ancestor` is the pivot of the
+// split that made this slice its right part (every element here is >= it), or null.
+unsafe fn ss_quicksort_<T, F: FnMut(&T, &T) -> bool>(v0: *mut T, n0: usize, s: *mut T, limit0: u32, anc: *const T, is_less: &mut F) {
+    let mut v: *mut T = v0;
+    let mut n: usize = n0;
+    let mut limit: u32 = limit0;
+    let mut ancestor: *const T = anc;
+    loop {
+        if n <= 32 { ss_small_(v, n, s, is_less); return; }
+        if limit == 0 { ss_merge_sort_(v, n, s, is_less); return; }
+        limit = limit - 1;
+        let pp: usize = ss_pivot_(v, n, is_less);
+        // A copy: the partition moves the pivot. It is not dropped (the slice owns it).
+        let pivot: T = logos.lang.ptr::read(v.add(pp) as *const T);
+        let mut le: bool = !ancestor.is_null() && !(*is_less)(&*ancestor, &pivot);
+        let mut mid: usize = 0;
+        if !le {
+            mid = ss_partition_(v, n, s, pp, &pivot, false, is_less);
+            le = mid == 0;
+        }
+        if le {
+            // Everything here is >= the pivot and the pivot is the least: split off the run
+            // equal to it, which needs no more sorting.
+            let m: usize = ss_partition_(v, n, s, pp, &pivot, true, is_less);
+            logos.lang.mem::forget(pivot);
+            v = v.add(m); n = n - m; ancestor = 0 as *const T;
+            continue;
+        }
+        ss_quicksort_(v.add(mid), n - mid, s, limit, &pivot as *const T, is_less);
+        logos.lang.mem::forget(pivot);
+        n = mid;
+    }
+}
+
+// Stable sort of v[0..n] by `is_less`.
+unsafe fn ss_sort_<T, F: FnMut(&T, &T) -> bool>(v: *mut T, n: usize, is_less: &mut F) {
+    if n < 2 { return; }
+    if n <= 20 { ss_insertion_(v, 1, n, is_less); return; }
+    // One run over the whole slice: sorted already, or strictly descending (reversed: stable).
+    let desc: bool = (*is_less)(&*v.add(1), &*v);
+    let mut e: usize = 2;
+    if desc {
+        while e < n && (*is_less)(&*v.add(e), &*v.add(e - 1)) { e = e + 1; }
+    } else {
+        while e < n && !(*is_less)(&*v.add(e), &*v.add(e - 1)) { e = e + 1; }
+    }
+    if e == n {
+        if desc {
+            let mut i: usize = 0;
+            let mut j: usize = n - 1;
+            while i < j { logos.lang.ptr::swap(v.add(i), v.add(j)); i = i + 1; j = j - 1; }
+        }
+        return;
+    }
+    let cap: usize = n + 16;
+    let s: *mut T = alloc(Layout::from_size_align_unchecked(cap * sizeof::<T>(), align_of::<T>())) as *mut T;
+    // Rust's limit: 2 * floor(log2(n)).
+    let limit: u32 = 2u32 * (63u32 - (n as u64).leading_zeros());
+    ss_quicksort_(v, n, s, limit, 0 as *const T, is_less);
+    dealloc(s as *mut u8, Layout::from_size_align_unchecked(cap * sizeof::<T>(), align_of::<T>()));
+}
+
 impl<T> SliceSort<T> for [T] {
     fn sort_by<F: FnMut(&T, &T) -> Ordering>(&mut self, mut cmp: F) {
         let n: usize = self.len();
         if n < 2 { return; }
-        unsafe {
-            let a: *mut T = self.as_ptr() as *mut T;
-            let tmp: *mut T = alloc(Layout::from_size_align_unchecked(n * sizeof::<T>(), align_of::<T>())) as *mut T;
-            // Runs of 16 by insertion sort, then bottom-up merges (stable throughout). A pair
-            // of runs already in order is copied without comparing element by element.
-            let run: usize = 16;
-            let mut s: usize = 0;
-            while s < n {
-                let e: usize = if s + run < n { s + run } else { n };
-                let mut i: usize = s + 1;
-                while i < e {
-                    let less: bool = match cmp(&a[i], &a[i - 1]) { Ordering::Less => true, _ => false };
-                    if less {
-                        let x: T = logos.lang.ptr::read(a.add(i) as *const T);
-                        let mut j: usize = i;
-                        loop {
-                            logos.lang.ptr::write(a.add(j), logos.lang.ptr::read(a.add(j - 1) as *const T));
-                            j = j - 1;
-                            if j == s { break; }
-                            let go: bool = match cmp(&x, &a[j - 1]) { Ordering::Less => true, _ => false };
-                            if !go { break; }
-                        }
-                        logos.lang.ptr::write(a.add(j), x);
-                    }
-                    i = i + 1;
-                }
-                s = e;
-            }
-            let mut src: *mut T = a;
-            let mut dst: *mut T = tmp;
-            let mut width: usize = run;
-            while width < n {
-                let mut lo: usize = 0;
-                while lo < n {
-                    let mid: usize = if lo + width < n { lo + width } else { n };
-                    let hi: usize = if lo + 2 * width < n { lo + 2 * width } else { n };
-                    let mut i: usize = lo;
-                    let mut j: usize = mid;
-                    let mut k: usize = lo;
-                    if mid < hi {
-                        let ordered: bool = match cmp(&src[mid], &src[mid - 1]) { Ordering::Less => false, _ => true };
-                        if ordered {
-                            copy_bytes(dst.add(lo) as *mut u8, src.add(lo) as *const u8, (hi - lo) * sizeof::<T>());
-                            i = mid; j = hi;
-                        }
-                    }
-                    // Two runs of one width merge from both ends at once (Rust's
-                    // `bidirectional_merge`): `width` steps, each placing the smallest at the front
-                    // and the largest at the back, no bounds test per element. With equal halves no
-                    // read leaves [lo, hi) whatever `cmp` answers; a comparator that is not a total
-                    // order leaves the cursors uncrossed, which panics (as Rust) before an element
-                    // is duplicated into the slice.
-                    if i < mid && hi - mid == width {
-                        let mut lb: usize = mid;
-                        let mut rb: usize = hi;
-                        let mut b: usize = hi;
-                        let mut t: usize = 0;
-                        while t < width {
-                            let take_r: bool = match cmp(&src[j], &src[i]) { Ordering::Less => true, _ => false };
-                            let pf: *mut T = if take_r { src.add(j) } else { src.add(i) };
-                            logos.lang.ptr::write(dst.add(k), logos.lang.ptr::read(pf as *const T));
-                            j = j + (take_r as usize);
-                            i = i + ((!take_r) as usize);
-                            k = k + 1;
-                            let take_l: bool = match cmp(&src[rb - 1], &src[lb - 1]) { Ordering::Less => true, _ => false };
-                            let pb: *mut T = if take_l { src.add(lb - 1) } else { src.add(rb - 1) };
-                            b = b - 1;
-                            logos.lang.ptr::write(dst.add(b), logos.lang.ptr::read(pb as *const T));
-                            lb = lb - (take_l as usize);
-                            rb = rb - ((!take_l) as usize);
-                            t = t + 1;
-                        }
-                        if i != lb || j != rb { panic("user-provided comparison function does not correctly implement a total order"); }
-                        i = mid; j = hi;
-                    }
-                    while i < mid && j < hi {
-                        let right_first: bool = match cmp(&src[j], &src[i]) { Ordering::Less => true, _ => false };
-                        if right_first { logos.lang.ptr::write(dst.add(k), src[j]); j = j + 1; } else { logos.lang.ptr::write(dst.add(k), src[i]); i = i + 1; }
-                        k = k + 1;
-                    }
-                    if i < mid { copy_bytes(dst.add(k) as *mut u8, src.add(i) as *const u8, (mid - i) * sizeof::<T>()); }
-                    if j < hi { copy_bytes(dst.add(k + (mid - i)) as *mut u8, src.add(j) as *const u8, (hi - j) * sizeof::<T>()); }
-                    lo = hi;
-                }
-                let t: *mut T = src; src = dst; dst = t;
-                width = width * 2;
-            }
-            if src != a { copy_bytes(a as *mut u8, src as *const u8, n * sizeof::<T>()); }
-            dealloc(tmp as *mut u8, Layout::from_size_align_unchecked(n * sizeof::<T>(), align_of::<T>()));
-        }
+        let mut is_less = |a: &T, b: &T| -> bool { return match cmp(a, b) { Ordering::Less => true, _ => false }; };
+        unsafe { ss_sort_(self.as_ptr() as *mut T, n, &mut is_less); }
     }
     fn sort_by_key<K: Ord, F: FnMut(&T) -> K>(&mut self, mut key: F) {
         self.sort_by(|a: &T, b: &T| -> Ordering { return key(a).cmp(&key(b)); });

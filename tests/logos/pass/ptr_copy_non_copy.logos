@@ -1,0 +1,37 @@
+// std.lang.ptr::copy / copy_nonoverlapping take any T, as in Rust: they are bitwise moves, and a type with Drop
+// (or a String) is moved with them the way Vec and sort move elements. Here four D values move from one Vec into
+// another with copy_nonoverlapping, then rotate in place with an overlapping copy; each drops exactly once.
+// rustc 1.100.1 --edition 2024 prints the .expected stdout (the Rust twin is this text without the package and use
+// lines, with `std::ptr::` paths).
+package ptr_copy_non_copy;
+use logos.std.fmt; use logos.lang.mem; use logos.lang.ptr; use logos.mem.collections.vec;
+struct D { n: i64, s: String }
+impl Drop for D { fn drop(&mut self) { println!("drop D{} {}", self.n, self.s); } }
+fn main() {
+    let mut v: Vec<D> = Vec::new();
+    let mut i = 1;
+    while i <= 4 { v.push(D { n: i, s: String::from("s") }); i += 1; }
+    let mut w: Vec<D> = Vec::with_capacity(4);
+    unsafe {
+        copy_nonoverlapping::<D>(v.as_ptr(), w.as_mut_ptr(), 4);
+        v.set_len(0);
+        w.set_len(4);
+        // rotate left by one: [D1 D2 D3 D4] -> [D2 D3 D4 D1]; the copy overlaps
+        let p: *mut D = w.as_mut_ptr();
+        let first: D = read::<D>(p as *const D);
+        copy::<D>(p.add(1) as *const D, p, 3);
+        write::<D>(p.add(3), first);
+    }
+    let mut k: usize = 0;
+    while k < w.len() { println!("w[{}] = D{}", k, w[k].n); k += 1; }
+    let ss: Vec<String> = vec![String::from("a"), String::from("bc")];
+    let mut tt: Vec<String> = Vec::with_capacity(2);
+    unsafe {
+        let mut ss = ss;
+        copy_nonoverlapping::<String>(ss.as_ptr(), tt.as_mut_ptr(), 2);
+        ss.set_len(0);
+        tt.set_len(2);
+    }
+    println!("{}{}", tt[0], tt[1]);
+    println!("end");
+}

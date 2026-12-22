@@ -1,0 +1,1 @@
+; CHECK: define available_externally {{.*}}@"logos_lang..logos.lang.cmp$$i64__cmp__f__ref_i64__ref_i64"(

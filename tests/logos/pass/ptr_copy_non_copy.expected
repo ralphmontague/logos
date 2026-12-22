@@ -1,0 +1,12 @@
+exit: 0
+stdout:
+w[0] = D2
+w[1] = D3
+w[2] = D4
+w[3] = D1
+abc
+end
+drop D2 s
+drop D3 s
+drop D4 s
+drop D1 s

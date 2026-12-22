@@ -6089,6 +6089,11 @@ private:
         std::set<std::string> moves;
         size_t clear_mark = 0;   // flag_clear_log_ size before this branch
         size_t clear_end  = 0;   // ... and after it
+        // A branch that leaves a loop (`break` / `continue`) leaves every frame from the loop's body
+        // up: scope_ index of that body frame. Its locals do not reach the join's drops on this
+        // path (the terminator's own unwind dropped them, by this branch's moves). SIZE_MAX: the
+        // branch reaches every frame's drops.
+        size_t floor = SIZE_MAX;
     };
     void elaborate_cond_moves(const std::set<std::string>& pre,
                               std::vector<CondMoveBranch>& reaching);
@@ -6127,13 +6132,17 @@ private:
                 statics_post.assign(statics_pre.size(), {});
             } else statics_set_(statics_pre);
         }
-        void end(std::vector<lir_view::StmtRef>* blk, lir::LExprPtr* val, BranchExit ex) {
+        // `exit_of`: the arm value whose terminator names the loop left, when `val` is not given yet.
+        void end(std::vector<lir_view::StmtRef>* blk, lir::LExprPtr* val, BranchExit ex,
+                 const lir::LExprPtr* exit_of = nullptr) {
+            const size_t floor = ex == BranchExit::LeavesLoop
+                ? s.loop_exit_floor_(blk, val ? val : exit_of) : SIZE_MAX;
             if (ex != BranchExit::Returns)
-                for (size_t i = 0; i < statics_post.size() && i < s.scope_.size(); ++i)
+                for (size_t i = 0; i < statics_post.size() && i < s.scope_.size() && i < floor; ++i)
                     statics_post[i].insert(s.scope_[i].cond_move_static_moves.begin(),
                                            s.scope_[i].cond_move_static_moves.end());
             if (ex != BranchExit::Returns)
-                reaching.push_back({blk, val, s.moved_vars_, mark, s.flag_clear_log_.size()});
+                reaching.push_back({blk, val, s.moved_vars_, mark, s.flag_clear_log_.size(), floor});
             if (ex == BranchExit::FallsThrough) {
                 any_falls_through = true;
                 post.insert(s.moved_vars_.begin(), s.moved_vars_.end());
@@ -13956,6 +13965,9 @@ private:
     // merge's static suppression LEAKED the value on the break path
     // (`loop { let k = if c { x } else { break; }; … }`, 1 created 0 dropped).
     int expr_arm_div_kind(const lir::LExprPtr& v) const;
+    // The scope_ index of the loop-body frame that the `break` / `continue` ending `blk` (or the
+    // arm value `val`) leaves; SIZE_MAX when there is none short of a closure boundary.
+    size_t loop_exit_floor_(const std::vector<lir_view::StmtRef>* blk, const lir::LExprPtr* val) const;
     // Set by lower_return when its value lowering hoisted statement-temporaries:
     // the value must be pre-bound to this local so lower_stmt can emit
     // `let __t…; let __rv = <value>; drop __t…; return __rv;` — the temp drops
