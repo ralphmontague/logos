@@ -475,10 +475,245 @@ pub trait SliceMethods<T> {
     fn rotate_left(&mut self, k: usize);
     /// Rotates right by `k`: `self[len - k]` becomes the first element. Panics if `k > len`.
     fn rotate_right(&mut self, k: usize);
-    /// Unstable sort by the comparator `cmp`, in place (a heapsort, O(n log n), no allocation).
+    /// Unstable sort by the comparator `cmp`, in place (Rust's ipnsort: a quicksort, O(n log n), no allocation).
     fn sort_unstable_by<F: FnMut(&T, &T) -> Ordering>(&mut self, cmp: F);
     /// Unstable sort by a key, in place.
     fn sort_unstable_by_key<K: Ord, F: FnMut(&T) -> K>(&mut self, key: F);
+}
+
+// ── sort_unstable: Rust's ipnsort ───────────────────────────────────────────
+// Rust 1.100's `slice::sort::unstable` (ipnsort): a slice of at most 20 by insertion; one run
+// over the whole slice is reversed or left; else a quicksort with Rust's pivot (a recursive
+// pseudo-median) and the branchless cyclic Lomuto partition, a heapsort at the depth limit,
+// and below 21 elements a sorting network and insertion. Rust's small sort goes to 32 and
+// merges two such halves through a stack array; Logos has no uninitialised stack array of a
+// generic T, so this one stops where no merge is needed. It does not allocate. A comparator
+// panic does not unwind (it longjmps or aborts), so no guard restores the slice.
+
+#[inline]
+unsafe fn us_mv_<T>(src: *const T, dst: *mut T) { logos.lang.ptr::write(dst, logos.lang.ptr::read(src)); }
+
+// v[0..i] sorted: insert v[i].
+unsafe fn us_insert_tail_<T, F: FnMut(&T, &T) -> bool>(v: *mut T, i: usize, is_less: &mut F) {
+    if !(*is_less)(&*v.add(i), &*v.add(i - 1)) { return; }
+    let x: T = logos.lang.ptr::read(v.add(i) as *const T);
+    let mut j: usize = i;
+    loop {
+        us_mv_(v.add(j - 1) as *const T, v.add(j));
+        j = j - 1;
+        if j == 0 { break; }
+        if !(*is_less)(&x, &*v.add(j - 1)) { break; }
+    }
+    logos.lang.ptr::write(v.add(j), x);
+}
+
+// v[0..n] by insertion; v[0..done] is sorted already.
+unsafe fn us_insertion_<T, F: FnMut(&T, &T) -> bool>(v: *mut T, done: usize, n: usize, is_less: &mut F) {
+    let mut i: usize = if done < 1 { 1 } else { done };
+    while i < n {
+        us_insert_tail_(v, i, is_less);
+        i = i + 1;
+    }
+}
+
+// Rust's `heapsort`: the depth-limit fallback, O(n log n) in place.
+unsafe fn us_heapsort_<T, F: FnMut(&T, &T) -> bool>(v: *mut T, n: usize, is_less: &mut F) {
+    let mut i: usize = n + n / 2;
+    while i > 0 {
+        i = i - 1;
+        let mut node: usize = 0;
+        let mut end: usize = n;
+        if i < n { logos.lang.ptr::swap(v, v.add(i)); end = i; } else { node = i - n; }
+        loop {
+            let mut child: usize = 2 * node + 1;
+            if child >= end { break; }
+            if child + 1 < end { child = child + ((*is_less)(&*v.add(child), &*v.add(child + 1)) as usize); }
+            if !(*is_less)(&*v.add(node), &*v.add(child)) { break; }
+            logos.lang.ptr::swap(v.add(node), v.add(child));
+            node = child;
+        }
+    }
+}
+
+unsafe fn us_median3_<T, F: FnMut(&T, &T) -> bool>(v: *mut T, a: usize, b: usize, c: usize, is_less: &mut F) -> usize {
+    let x: bool = (*is_less)(&*v.add(a), &*v.add(b));
+    let y: bool = (*is_less)(&*v.add(a), &*v.add(c));
+    if x == y {
+        let z: bool = (*is_less)(&*v.add(b), &*v.add(c));
+        if z != x { return c; }
+        return b;
+    }
+    return a;
+}
+
+// Rust's `median3_rec`: the pseudo-median of three samples of n each, recursively.
+unsafe fn us_median3_rec_<T, F: FnMut(&T, &T) -> bool>(v: *mut T, a0: usize, b0: usize, c0: usize, n: usize, is_less: &mut F) -> usize {
+    let mut a: usize = a0; let mut b: usize = b0; let mut c: usize = c0;
+    if n * 8 >= 64 {
+        let n8: usize = n / 8;
+        a = us_median3_rec_(v, a, a + n8 * 4, a + n8 * 7, n8, is_less);
+        b = us_median3_rec_(v, b, b + n8 * 4, b + n8 * 7, n8, is_less);
+        c = us_median3_rec_(v, c, c + n8 * 4, c + n8 * 7, n8, is_less);
+    }
+    return us_median3_(v, a, b, c, is_less);
+}
+
+// Rust's `choose_pivot` (n >= 8).
+unsafe fn us_pivot_<T, F: FnMut(&T, &T) -> bool>(v: *mut T, n: usize, is_less: &mut F) -> usize {
+    let n8: usize = n / 8;
+    if n < 64 { return us_median3_(v, 0, n8 * 4, n8 * 7, is_less); }
+    return us_median3_rec_(v, 0, n8 * 4, n8 * 7, n8, is_less);
+}
+
+// Rust's `partition_lomuto_branchless_cyclic` over v[0..n] (n >= 1) against `pivot` (outside
+// v): the elements `is_less(e, pivot)` first. Returns their count. v[0] is held out as the gap
+// value and every step moves one element left and one into the gap, with no branch on the data.
+unsafe fn us_lomuto_<T, F: FnMut(&T, &T) -> bool>(v: *mut T, n: usize, pivot: &T, is_less: &mut F) -> usize {
+    let gap_value: T = logos.lang.ptr::read(v as *const T);
+    let mut gap: *mut T = v;
+    let mut lt: usize = 0;
+    let mut right: *mut T = v.add(1);
+    let end: *mut T = v.add(n);
+    let unroll_end: *mut T = v.add(n - 1);
+    while right < unroll_end {
+        let l1: bool = (*is_less)(&*right, pivot);
+        let left1: *mut T = v.add(lt);
+        logos.lang.ptr::copy::<T>(left1 as *const T, gap, 1);
+        us_mv_(right as *const T, left1);
+        gap = right; lt = lt + (l1 as usize); right = right.add(1);
+        let l2: bool = (*is_less)(&*right, pivot);
+        let left2: *mut T = v.add(lt);
+        logos.lang.ptr::copy::<T>(left2 as *const T, gap, 1);
+        us_mv_(right as *const T, left2);
+        gap = right; lt = lt + (l2 as usize); right = right.add(1);
+    }
+    loop {
+        let done: bool = right == end;
+        let r: *const T = if done { &gap_value as *const T } else { right as *const T };
+        let l: bool = (*is_less)(&*r, pivot);
+        let left: *mut T = v.add(lt);
+        logos.lang.ptr::copy::<T>(left as *const T, gap, 1);
+        us_mv_(r, left);
+        gap = right; lt = lt + (l as usize);
+        if done { break; }
+        right = right.add(1);
+    }
+    logos.lang.mem::forget(gap_value);
+    return lt;
+}
+
+// Rust's `partition`: v[0..n] around the pivot v[pp]; the elements `is_less(e, pivot)` come
+// first, then the pivot, then the rest. Returns the pivot's new index. The pivot is held in a
+// local while the rest is partitioned and written back after.
+unsafe fn us_partition_<T, F: FnMut(&T, &T) -> bool>(v: *mut T, n: usize, pp: usize, is_less: &mut F) -> usize {
+    logos.lang.ptr::swap(v, v.add(pp));
+    let pivot: T = logos.lang.ptr::read(v as *const T);
+    let lt: usize = if n > 1 { us_lomuto_(v.add(1), n - 1, &pivot, is_less) } else { 0 };
+    logos.lang.ptr::write(v, pivot);
+    logos.lang.ptr::swap(v, v.add(lt));
+    return lt;
+}
+
+// Rust's `swap_if_less`: v[a], v[b] in order, with no branch on the data.
+#[inline]
+unsafe fn us_swap_if_less_<T, F: FnMut(&T, &T) -> bool>(v: *mut T, a: usize, b: usize, is_less: &mut F) {
+    let pa: *mut T = v.add(a);
+    let pb: *mut T = v.add(b);
+    let sw: bool = (*is_less)(&*pb, &*pa);
+    let sa: *mut T = if sw { pb } else { pa };
+    let sb: *mut T = if sw { pa } else { pb };
+    let t: T = logos.lang.ptr::read(sb as *const T);
+    logos.lang.ptr::copy::<T>(sa as *const T, pa, 1);
+    logos.lang.ptr::write(pb, t);
+}
+
+// Rust's `sort9_optimal`: v[0..9] by an optimal sorting network (25 compare-swaps).
+unsafe fn us_sort9_<T, F: FnMut(&T, &T) -> bool>(v: *mut T, is_less: &mut F) {
+    us_swap_if_less_(v, 0, 3, is_less); us_swap_if_less_(v, 1, 7, is_less); us_swap_if_less_(v, 2, 5, is_less); us_swap_if_less_(v, 4, 8, is_less);
+    us_swap_if_less_(v, 0, 7, is_less); us_swap_if_less_(v, 2, 4, is_less); us_swap_if_less_(v, 3, 8, is_less); us_swap_if_less_(v, 5, 6, is_less);
+    us_swap_if_less_(v, 0, 2, is_less); us_swap_if_less_(v, 1, 3, is_less); us_swap_if_less_(v, 4, 5, is_less); us_swap_if_less_(v, 7, 8, is_less);
+    us_swap_if_less_(v, 1, 4, is_less); us_swap_if_less_(v, 3, 6, is_less); us_swap_if_less_(v, 5, 7, is_less); us_swap_if_less_(v, 0, 1, is_less);
+    us_swap_if_less_(v, 2, 4, is_less); us_swap_if_less_(v, 3, 5, is_less); us_swap_if_less_(v, 6, 8, is_less); us_swap_if_less_(v, 2, 3, is_less);
+    us_swap_if_less_(v, 4, 5, is_less); us_swap_if_less_(v, 6, 7, is_less); us_swap_if_less_(v, 1, 2, is_less); us_swap_if_less_(v, 3, 4, is_less);
+    us_swap_if_less_(v, 5, 6, is_less);
+}
+
+// Rust's `sort13_optimal`: v[0..13] by an optimal sorting network (45 compare-swaps).
+unsafe fn us_sort13_<T, F: FnMut(&T, &T) -> bool>(v: *mut T, is_less: &mut F) {
+    us_swap_if_less_(v, 0, 12, is_less); us_swap_if_less_(v, 1, 10, is_less); us_swap_if_less_(v, 2, 9, is_less); us_swap_if_less_(v, 3, 7, is_less);
+    us_swap_if_less_(v, 5, 11, is_less); us_swap_if_less_(v, 6, 8, is_less); us_swap_if_less_(v, 1, 6, is_less); us_swap_if_less_(v, 2, 3, is_less);
+    us_swap_if_less_(v, 4, 11, is_less); us_swap_if_less_(v, 7, 9, is_less); us_swap_if_less_(v, 8, 10, is_less); us_swap_if_less_(v, 0, 4, is_less);
+    us_swap_if_less_(v, 1, 2, is_less); us_swap_if_less_(v, 3, 6, is_less); us_swap_if_less_(v, 7, 8, is_less); us_swap_if_less_(v, 9, 10, is_less);
+    us_swap_if_less_(v, 11, 12, is_less); us_swap_if_less_(v, 4, 6, is_less); us_swap_if_less_(v, 5, 9, is_less); us_swap_if_less_(v, 8, 11, is_less);
+    us_swap_if_less_(v, 10, 12, is_less); us_swap_if_less_(v, 0, 5, is_less); us_swap_if_less_(v, 3, 8, is_less); us_swap_if_less_(v, 4, 7, is_less);
+    us_swap_if_less_(v, 6, 11, is_less); us_swap_if_less_(v, 9, 10, is_less); us_swap_if_less_(v, 0, 1, is_less); us_swap_if_less_(v, 2, 5, is_less);
+    us_swap_if_less_(v, 6, 9, is_less); us_swap_if_less_(v, 7, 8, is_less); us_swap_if_less_(v, 10, 11, is_less); us_swap_if_less_(v, 1, 3, is_less);
+    us_swap_if_less_(v, 2, 4, is_less); us_swap_if_less_(v, 5, 6, is_less); us_swap_if_less_(v, 9, 10, is_less); us_swap_if_less_(v, 1, 2, is_less);
+    us_swap_if_less_(v, 3, 4, is_less); us_swap_if_less_(v, 5, 7, is_less); us_swap_if_less_(v, 6, 8, is_less); us_swap_if_less_(v, 2, 3, is_less);
+    us_swap_if_less_(v, 4, 5, is_less); us_swap_if_less_(v, 6, 7, is_less); us_swap_if_less_(v, 8, 9, is_less); us_swap_if_less_(v, 3, 4, is_less);
+    us_swap_if_less_(v, 5, 6, is_less);
+}
+
+// Rust's `small_sort_network` without its merge: a network over the first 13 or 9, then
+// insertion.
+unsafe fn us_small_<T, F: FnMut(&T, &T) -> bool>(v: *mut T, n: usize, is_less: &mut F) {
+    if n < 2 { return; }
+    let mut pre: usize = 1;
+    if n >= 13 { us_sort13_(v, is_less); pre = 13; }
+    else if n >= 9 { us_sort9_(v, is_less); pre = 9; }
+    us_insertion_(v, pre, n, is_less);
+}
+
+// Rust's unstable `quicksort`: `anc` is the pivot of the split that made this slice its right
+// part (every element here is >= it), or null.
+unsafe fn us_quicksort_<T, F: FnMut(&T, &T) -> bool>(v0: *mut T, n0: usize, anc: *const T, limit0: u32, is_less: &mut F) {
+    let mut v: *mut T = v0;
+    let mut n: usize = n0;
+    let mut limit: u32 = limit0;
+    let mut ancestor: *const T = anc;
+    loop {
+        if n <= 20 { us_small_(v, n, is_less); return; }
+        if limit == 0 { us_heapsort_(v, n, is_less); return; }
+        limit = limit - 1;
+        let pp: usize = us_pivot_(v, n, is_less);
+        if !ancestor.is_null() && !(*is_less)(&*ancestor, &*v.add(pp)) {
+            // The pivot equals its ancestor, so it is the least here: split off the elements
+            // equal to it, which need no more sorting.
+            let mut le = |a: &T, b: &T| -> bool { return !(*is_less)(b, a); };
+            let m: usize = us_partition_(v, n, pp, &mut le);
+            v = v.add(m + 1); n = n - m - 1; ancestor = 0 as *const T;
+            continue;
+        }
+        let m: usize = us_partition_(v, n, pp, is_less);
+        us_quicksort_(v, m, ancestor, limit, is_less);
+        ancestor = v.add(m) as *const T;
+        v = v.add(m + 1); n = n - m - 1;
+    }
+}
+
+// Unstable sort of v[0..n] by `is_less` (Rust's `sort::unstable::sort`).
+unsafe fn us_sort_<T, F: FnMut(&T, &T) -> bool>(v: *mut T, n: usize, is_less: &mut F) {
+    if n < 2 { return; }
+    if n <= 20 { us_insertion_(v, 1, n, is_less); return; }
+    // One run over the whole slice: sorted already, or strictly descending (reversed).
+    let desc: bool = (*is_less)(&*v.add(1), &*v);
+    let mut e: usize = 2;
+    if desc {
+        while e < n && (*is_less)(&*v.add(e), &*v.add(e - 1)) { e = e + 1; }
+    } else {
+        while e < n && !(*is_less)(&*v.add(e), &*v.add(e - 1)) { e = e + 1; }
+    }
+    if e == n {
+        if desc {
+            let mut i: usize = 0;
+            let mut j: usize = n - 1;
+            while i < j { logos.lang.ptr::swap(v.add(i), v.add(j)); i = i + 1; j = j - 1; }
+        }
+        return;
+    }
+    // Rust's limit: 2 * floor(log2(n)).
+    let limit: u32 = 2u32 * (63u32 - (n as u64).leading_zeros());
+    us_quicksort_(v, n, 0 as *const T, limit, is_less);
 }
 
 impl<T> SliceMethods<T> for [T] {
@@ -579,26 +814,8 @@ impl<T> SliceMethods<T> for [T] {
     fn sort_unstable_by<F: FnMut(&T, &T) -> Ordering>(&mut self, mut cmp: F) {
         let n: usize = self.len();
         if n < 2 { return; }
-        // One loop builds the max-heap (i >= n: sift down i - n) and then pops it (i < n: move the
-        // root to i, sift down 0 within i).
-        let mut i: usize = n + n / 2;
-        while i > 0 {
-            i = i - 1;
-            let mut node: usize = 0;
-            let mut end: usize = n;
-            if i < n { self.swap(0, i); end = i; } else { node = i - n; }
-            loop {
-                let mut child: usize = 2 * node + 1;
-                if child >= end { break; }
-                if child + 1 < end {
-                    if let Ordering::Less = cmp(&self[child], &self[child + 1]) { child = child + 1; }
-                }
-                let below: bool = match cmp(&self[node], &self[child]) { Ordering::Less => true, _ => false };
-                if !below { break; }
-                self.swap(node, child);
-                node = child;
-            }
-        }
+        let mut is_less = |a: &T, b: &T| -> bool { return match cmp(a, b) { Ordering::Less => true, _ => false }; };
+        unsafe { us_sort_(self.as_ptr() as *mut T, n, &mut is_less); }
     }
     fn sort_unstable_by_key<K: Ord, F: FnMut(&T) -> K>(&mut self, mut key: F) {
         self.sort_unstable_by(|a: &T, b: &T| -> Ordering { return key(a).cmp(&key(b)); });
