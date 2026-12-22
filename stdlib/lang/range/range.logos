@@ -523,6 +523,10 @@ impl FusedIterator for RangeI32 {}
 impl FusedIterator for RevRangeI32 {}
 impl FusedIterator for RangeI64 {}
 impl FusedIterator for RevRangeI64 {}
+impl TrustedFused for RangeI32 {}
+impl TrustedFused for RevRangeI32 {}
+impl TrustedFused for RangeI64 {}
+impl TrustedFused for RevRangeI64 {}
 
 // ── Range family — RangeFrom / RangeTo / RangeFull / RangeInclusive ──────────
 //
@@ -695,6 +699,10 @@ impl FusedIterator for RangeFromI32 {}
 impl FusedIterator for RangeFromI64 {}
 impl FusedIterator for RangeInclI32 {}
 impl FusedIterator for RangeInclI64 {}
+impl TrustedFused for RangeFromI32 {}
+impl TrustedFused for RangeFromI64 {}
+impl TrustedFused for RangeInclI32 {}
+impl TrustedFused for RangeInclI64 {}
 
 // Rust's `Range` / `RangeInclusive` / `RangeFrom` / `Rev` iterators are Clone (not Copy).
 impl Clone for RangeI32 { fn clone(&self) -> RangeI32 { return RangeI32 { current: self.current, end: self.end }; } }

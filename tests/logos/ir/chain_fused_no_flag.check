@@ -1,0 +1,5 @@
+; CHECK-LABEL: define {{.*}}@"t$chainsum__f__
+; CHECK-NOT: alloca
+; CHECK-NOT: phi i1
+; CHECK-NOT: select i1
+; CHECK: ret i64

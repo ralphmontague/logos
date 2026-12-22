@@ -426,6 +426,12 @@ impl<'a, T> Clone for VecIter<'a, T> {
     }
 }
 
+// Rust's `impl FusedIterator for slice::Iter` (a Vec's iterator is a slice's).
+impl<'a, T> FusedIterator for VecIter<'a, T> {}
+impl<'a, T> FusedIterator for VecIterMut<'a, T> {}
+impl<'a, T> TrustedFused for VecIter<'a, T> {}
+impl<'a, T> TrustedFused for VecIterMut<'a, T> {}
+
 impl<'a, T> Iterator for VecIter<'a, T> {
     type Item = &'a T;
     fn size_hint(&self) -> (usize, Option<usize>) { let n: usize = self.len(); return (n, Option::Some(n)); }
