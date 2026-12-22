@@ -407,6 +407,10 @@ impl<'a, T> SliceIterMut<'a, T> {
     }
 }
 
+// Rust's `impl FusedIterator for slice::IterMut`: past its end `idx >= back_idx` stays true.
+impl<'a, T> FusedIterator for SliceIterMut<'a, T> {}
+impl<'a, T> TrustedFused for SliceIterMut<'a, T> {}
+
 impl<'a, T> Iterator for SliceIterMut<'a, T> {
     type Item = &'a mut T;
     fn size_hint(&self) -> (usize, Option<usize>) { let n: usize = self.len(); return (n, Option::Some(n)); }

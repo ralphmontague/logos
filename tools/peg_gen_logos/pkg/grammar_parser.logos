@@ -660,6 +660,7 @@ fn parse_rules(doc: &Writ, lex: &mut Lexer, src: &str, out: &mut WArray<WAny>) {
     expect(lex, TK_LBRACE, "expected '{'");
     while !lex.at_end() && lex.peek(0i64).kind != TK_RBRACE {
         let r: *const WMap<Wu6, WAny> = parse_rule(doc, lex, src);
+        refuse_duplicate_rule(out, unsafe { &*r });
         out.push(wnode(r));
     }
     expect(lex, TK_RBRACE, "expected '}'");
@@ -775,6 +776,28 @@ fn refuse_duplicate_node_codes(nodes: &WArray<WAny>) {
                 perror(m.as_str());
             }
             j = j + 1i64;
+        }
+        i = i + 1i64;
+    }
+}
+
+// A rule name names one rule: a second definition of it (in any %rules block)
+// is refused, as peg_gen_cpp refuses it. Codegen keys rules by name: the second
+// definition became a second `rule_<name>` function, and peg_gen_cpp's FIRST-set
+// fixpoint swapped the two sets forever.
+fn refuse_duplicate_rule(rules: &WArray<WAny>, r: &WMap<Wu6, WAny>) {
+    let name: &str = r.get(NAME).as_string().as_str();
+    let n: i64 = rules.len();
+    let mut i: i64 = 0i64;
+    while i < n {
+        let a: &WMap<Wu6, WAny> = unsafe { &*(rules.get(i).resolve() as *const WMap<Wu6, WAny>) };
+        if str_eq(a.get(NAME).as_string().as_str(), name) {
+            let mut m: String = String::from("rule '");
+            m.push_str(name);
+            m.push_str("' is defined twice: merge its alternatives into one rule (`");
+            m.push_str(name);
+            m.push_str(" <- a / b`)");
+            perror(m.as_str());
         }
         i = i + 1i64;
     }

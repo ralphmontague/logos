@@ -1,0 +1,15 @@
+// `for w in text.split(' ') { .. w.parse::<i64>() .. }` inlines down to its
+// searcher: the split's `next`, `SplitInternal::next` and `CharSearcher::next_match`
+// (its ASCII arm; the multibyte one stays out of line) are `#[inline]` as
+// Rust's, and `i64_from_str` calls its general parser once, so `parse` fits
+// LLVM's threshold. Each was a call per word: 1.35x rustc's cycles.
+package t;
+
+#[inline(never)]
+pub fn sum_words(text: &str) -> i64 {
+    let mut t: i64 = 0;
+    for w in text.split(' ') { t = t + w.parse::<i64>().unwrap(); }
+    t
+}
+
+fn main() -> i32 { return (sum_words("12 345 6789") - 7146) as i32; }

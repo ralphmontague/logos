@@ -1,0 +1,18 @@
+// A `for` over `a.iter().chain(b.iter())`: a Vec's iterator is fused by
+// construction (`TrustedFused`), so `ChainIter::next` keeps no record of the
+// first half's end, and the loop carries no flag from one item to the next
+// (with it, each item paid a `select` on the flag: 2.2x the cycles).
+package t;
+
+#[inline(never)]
+pub fn chainsum(a: &Vec<i64>, b: &Vec<i64>) -> i64 {
+    let mut s: i64 = 0;
+    for x in a.iter().chain(b.iter()) { s = s ^ *x; }
+    s
+}
+
+fn main() -> i32 {
+    let a: Vec<i64> = vec![1, 2];
+    let b: Vec<i64> = vec![4];
+    return chainsum(&a, &b) as i32;
+}

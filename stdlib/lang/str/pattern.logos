@@ -253,6 +253,9 @@ unsafe impl<'a> Searcher<'a> for CharSearcher<'a> {
             return SearchStep::Reject(old_finger, self.finger);
         }
     }
+    // `#[inline]` as Rust's: `split(' ')` calls it once per piece, and its ASCII arm is a
+    // memchr and two stores (bench/parity/strparse).
+    #[inline]
     fn next_match(&mut self) -> Option<(usize, usize)> {
         // An ASCII needle is its one byte: the first such byte IS the match, with no
         // re-check behind it (`split(' ')`'s searcher; bench/parity/strparse).
@@ -270,6 +273,15 @@ unsafe impl<'a> Searcher<'a> for CharSearcher<'a> {
                 }
             }
         }
+        return self.next_match_multibyte_();
+    }
+}
+
+impl<'a> CharSearcher<'a> {
+    // `next_match` for a needle of 2-4 bytes: out of line, so the ASCII arm stays small
+    // enough to inline into a split's `next` (with it inline the split cost 410 against
+    // LLVM's threshold).
+    fn next_match_multibyte_(&mut self) -> Option<(usize, usize)> {
         loop {
             if self.finger > self.finger_back { return Option::None; }
             let last_byte: u8 = self.utf8_encoded[self.utf8_size() - 1];
@@ -333,6 +345,9 @@ impl<'a> DoubleEndedSearcher<'a> for CharSearcher<'a> {}
 
 impl Pattern for char {
     type Searcher<'a> = CharSearcher<'a>;
+    // `#[inline]` as Rust's: a needle known at the call (`split(' ')`) is then a known
+    // length, and `next_match` keeps only its arm.
+    #[inline]
     fn into_searcher<'a>(self, haystack: &'a str) -> CharSearcher<'a> {
         let mut utf8_encoded: [u8; 4] = [0u8; 4];
         let utf8_size: u8 = encode_into(self as u32, &mut utf8_encoded) as u8;
@@ -346,6 +361,7 @@ impl Pattern for char {
 }
 
 // `cp`'s UTF-8 bytes into `buf`, returning their count (1..=4).
+#[inline]
 fn encode_into(cp: u32, buf: &mut [u8; 4]) -> usize {
     if cp < 0x80u32 { buf[0] = cp as u8; return 1; }
     if cp < 0x800u32 {

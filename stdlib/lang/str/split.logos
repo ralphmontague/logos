@@ -155,6 +155,8 @@ impl<'a, P: Pattern> SplitInternal<'a, P> {
         return Option::None;
     }
 
+    // `#[inline]` as Rust's `SplitInternal::next`: a split loop is this and its searcher.
+    #[inline]
     fn next(&mut self) -> Option<&'a str> {
         if self.finished { return Option::None; }
         let haystack: &'a str = self.matcher.haystack();
@@ -380,90 +382,112 @@ impl<'a, P: Pattern> Clone for RMatchIndices<'a, P> where P::Searcher<'a>: Clone
 
 // Forward iterators; the reverse ones need a `ReverseSearcher`; both are double-ended where the searcher is
 // (Rust's `generate_pattern_iterators!`).
+// The pattern iterators forward to their `SplitInternal` / searcher, `#[inline]` as Rust's
+// (`generate_pattern_iterators!`): a split loop inlines down to its searcher.
 impl<'a, P: Pattern> Iterator for Split<'a, P> {
     type Item = &'a str;
+    #[inline]
     fn next(&mut self) -> Option<&'a str> { return self.0.next(); }
 }
 impl<'a, P: Pattern> DoubleEndedIterator for Split<'a, P> where P::Searcher<'a>: DoubleEndedSearcher<'a> {
+    #[inline]
     fn next_back(&mut self) -> Option<&'a str> { return self.0.next_back(); }
 }
 impl<'a, P: Pattern> FusedIterator for Split<'a, P> {}
 impl<'a, P: Pattern> Iterator for RSplit<'a, P> where P::Searcher<'a>: ReverseSearcher<'a> {
     type Item = &'a str;
+    #[inline]
     fn next(&mut self) -> Option<&'a str> { return self.0.next_back(); }
 }
 impl<'a, P: Pattern> DoubleEndedIterator for RSplit<'a, P> where P::Searcher<'a>: DoubleEndedSearcher<'a> {
+    #[inline]
     fn next_back(&mut self) -> Option<&'a str> { return self.0.next(); }
 }
 impl<'a, P: Pattern> FusedIterator for RSplit<'a, P> where P::Searcher<'a>: ReverseSearcher<'a> {}
 
 impl<'a, P: Pattern> Iterator for SplitTerminator<'a, P> {
     type Item = &'a str;
+    #[inline]
     fn next(&mut self) -> Option<&'a str> { return self.0.next(); }
 }
 impl<'a, P: Pattern> DoubleEndedIterator for SplitTerminator<'a, P> where P::Searcher<'a>: DoubleEndedSearcher<'a> {
+    #[inline]
     fn next_back(&mut self) -> Option<&'a str> { return self.0.next_back(); }
 }
 impl<'a, P: Pattern> FusedIterator for SplitTerminator<'a, P> {}
 impl<'a, P: Pattern> Iterator for RSplitTerminator<'a, P> where P::Searcher<'a>: ReverseSearcher<'a> {
     type Item = &'a str;
+    #[inline]
     fn next(&mut self) -> Option<&'a str> { return self.0.next_back(); }
 }
 impl<'a, P: Pattern> DoubleEndedIterator for RSplitTerminator<'a, P> where P::Searcher<'a>: DoubleEndedSearcher<'a> {
+    #[inline]
     fn next_back(&mut self) -> Option<&'a str> { return self.0.next(); }
 }
 impl<'a, P: Pattern> FusedIterator for RSplitTerminator<'a, P> where P::Searcher<'a>: ReverseSearcher<'a> {}
 
 impl<'a, P: Pattern> Iterator for SplitN<'a, P> {
     type Item = &'a str;
+    #[inline]
     fn next(&mut self) -> Option<&'a str> { return self.0.next(); }
 }
 impl<'a, P: Pattern> FusedIterator for SplitN<'a, P> {}
 impl<'a, P: Pattern> Iterator for RSplitN<'a, P> where P::Searcher<'a>: ReverseSearcher<'a> {
     type Item = &'a str;
+    #[inline]
     fn next(&mut self) -> Option<&'a str> { return self.0.next_back(); }
 }
 impl<'a, P: Pattern> FusedIterator for RSplitN<'a, P> where P::Searcher<'a>: ReverseSearcher<'a> {}
 
 impl<'a, P: Pattern> Iterator for SplitInclusive<'a, P> {
     type Item = &'a str;
+    #[inline]
     fn next(&mut self) -> Option<&'a str> { return self.0.next_inclusive(); }
 }
 impl<'a, P: Pattern> DoubleEndedIterator for SplitInclusive<'a, P> where P::Searcher<'a>: DoubleEndedSearcher<'a> {
+    #[inline]
     fn next_back(&mut self) -> Option<&'a str> { return self.0.next_back_inclusive(); }
 }
 impl<'a, P: Pattern> FusedIterator for SplitInclusive<'a, P> {}
 
 impl<'a, P: Pattern> Iterator for Matches<'a, P> {
     type Item = &'a str;
+    #[inline]
     fn next(&mut self) -> Option<&'a str> { return self.0.next(); }
 }
 impl<'a, P: Pattern> DoubleEndedIterator for Matches<'a, P> where P::Searcher<'a>: DoubleEndedSearcher<'a> {
+    #[inline]
     fn next_back(&mut self) -> Option<&'a str> { return self.0.next_back(); }
 }
 impl<'a, P: Pattern> FusedIterator for Matches<'a, P> {}
 impl<'a, P: Pattern> Iterator for RMatches<'a, P> where P::Searcher<'a>: ReverseSearcher<'a> {
     type Item = &'a str;
+    #[inline]
     fn next(&mut self) -> Option<&'a str> { return self.0.next_back(); }
 }
 impl<'a, P: Pattern> DoubleEndedIterator for RMatches<'a, P> where P::Searcher<'a>: DoubleEndedSearcher<'a> {
+    #[inline]
     fn next_back(&mut self) -> Option<&'a str> { return self.0.next(); }
 }
 impl<'a, P: Pattern> FusedIterator for RMatches<'a, P> where P::Searcher<'a>: ReverseSearcher<'a> {}
 
 impl<'a, P: Pattern> Iterator for MatchIndices<'a, P> {
     type Item = (usize, &'a str);
+    #[inline]
     fn next(&mut self) -> Option<(usize, &'a str)> { return self.0.next(); }
 }
 impl<'a, P: Pattern> DoubleEndedIterator for MatchIndices<'a, P> where P::Searcher<'a>: DoubleEndedSearcher<'a> {
+    #[inline]
     fn next_back(&mut self) -> Option<(usize, &'a str)> { return self.0.next_back(); }
 }
 impl<'a, P: Pattern> FusedIterator for MatchIndices<'a, P> {}
 impl<'a, P: Pattern> Iterator for RMatchIndices<'a, P> where P::Searcher<'a>: ReverseSearcher<'a> {
     type Item = (usize, &'a str);
+    #[inline]
     fn next(&mut self) -> Option<(usize, &'a str)> { return self.0.next_back(); }
 }
 impl<'a, P: Pattern> DoubleEndedIterator for RMatchIndices<'a, P> where P::Searcher<'a>: DoubleEndedSearcher<'a> {
+    #[inline]
     fn next_back(&mut self) -> Option<(usize, &'a str)> { return self.0.next(); }
 }
 impl<'a, P: Pattern> FusedIterator for RMatchIndices<'a, P> where P::Searcher<'a>: ReverseSearcher<'a> {}
@@ -503,9 +527,11 @@ pub struct LinesAny<'a>(Lines<'a>);
 impl<'a> Clone for LinesAny<'a> { fn clone(&self) -> LinesAny<'a> { return LinesAny(self.0.clone()); } }
 impl<'a> Iterator for LinesAny<'a> {
     type Item = &'a str;
+    #[inline]
     fn next(&mut self) -> Option<&'a str> { return self.0.next(); }
 }
 impl<'a> DoubleEndedIterator for LinesAny<'a> {
+    #[inline]
     fn next_back(&mut self) -> Option<&'a str> { return self.0.next_back(); }
 }
 impl<'a> FusedIterator for LinesAny<'a> {}

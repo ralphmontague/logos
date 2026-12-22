@@ -1,0 +1,59 @@
+// `ChainIter::next` has two bodies (series chain-fused): a first half that is
+// `TrustedFused` (a Vec's, a slice's, a range's iterator) is asked again after
+// its end, with no flag; any other is never asked again, as Rust's `Chain`,
+// which drops it. Both against the order and count of items, and the second
+// against an iterator that would yield again after its `None`.
+package t;
+use logos.lang.cell.Cell as Cell;
+
+// Yields 1, then None, then 2, then None for good: not fused. Counts its calls.
+struct Flaky<'c> { step: i64, calls: &'c Cell<i64> }
+impl<'c> Iterator for Flaky<'c> {
+    type Item = i64;
+    fn next(&mut self) -> Option<i64> {
+        self.calls.set(self.calls.get() + 1);
+        self.step += 1;
+        if self.step == 1 { return Option::Some(1); }
+        if self.step == 3 { return Option::Some(2); }
+        return Option::None;
+    }
+}
+
+fn main() -> i32 {
+    let a: Vec<i64> = vec![1, 2, 3];
+    let b: Vec<i64> = vec![10, 20];
+    // Fused first half: every item once, in order.
+    let mut got: Vec<i64> = Vec::new();
+    for x in a.iter().chain(b.iter()) { got.push(*x); }
+    let want: Vec<i64> = vec![1, 2, 3, 10, 20];
+    if got != want { return 1; }
+    // Past the end the chain stays done.
+    let mut c = a.iter().chain(b.iter());
+    let mut n: i64 = 0;
+    while let Option::Some(_) = c.next() { n += 1; }
+    if n != 5 { return 2; }
+    if c.next().is_some() || c.next().is_some() { return 3; }
+    // From both ends: the back takes the second half's last, the front the first's.
+    let mut d = a.iter().chain(b.iter());
+    if *d.next_back().unwrap() != 20 { return 4; }
+    if *d.next().unwrap() != 1 { return 5; }
+    let mut rest: i64 = 0;
+    for x in d { rest += *x; }
+    if rest != 2 + 3 + 10 { return 6; }
+    // An empty first half, and ranges (fused too).
+    let e: Vec<i64> = Vec::new();
+    let mut s: i64 = 0;
+    for x in e.iter().chain(b.iter()) { s += *x; }
+    if s != 30 { return 7; }
+    let mut r: i64 = 0;
+    for i in (0i64..3i64).chain(10i64..12i64) { r = r * 100 + i; }
+    if r != 1021011 { return 8; }
+    // A first half that is not fused: after its first None it is not asked
+    // again, so its late `2` never appears; one call past its end, no more.
+    let calls: Cell<i64> = Cell::new(0);
+    let mut out: Vec<i64> = Vec::new();
+    for x in (Flaky { step: 0, calls: &calls }).chain(b.iter().copied()) { out.push(x); }
+    if out.len() != 3 || out[0] != 1 || out[1] != 10 || out[2] != 20 { return 9; }
+    if calls.get() != 2 { return 10; }
+    return 0;
+}
