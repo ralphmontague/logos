@@ -1,0 +1,46 @@
+// A trait impl for a generic struct at concrete arguments (`impl Iterator for W<C>`) gets only the trait's
+// default methods whose where-clauses its Self meets: W<C> is not Clone, so it has no `cycle`, and its
+// item is no pair or iterator, so no `unzip` or `flatten`; none of them is lowered. G<K>, Clone through
+// `impl<A: Clone> Clone for G<A>`, keeps `cycle`. The same at a borrowed item (`W<SliceIter<'v, i64>>`).
+// rustc 1.100.1 --edition 2024 prints the .expected stdout (the Rust twin is this text with
+// `use std::slice::Iter as SliceIter;` for the package and use lines).
+package default_method_gate_generic_struct_impl;
+use logos.std.fmt; use logos.mem.collections.vec;
+struct C { n: i64 }
+impl Iterator for C {
+    type Item = i64;
+    fn next(&mut self) -> Option<i64> { self.n += 1; if self.n > 4 { return None; } return Some(self.n); }
+}
+struct W<A> { a: A }
+impl Iterator for W<C> {
+    type Item = i64;
+    fn next(&mut self) -> Option<i64> { return self.a.next(); }
+}
+impl<'v> Iterator for W<SliceIter<'v, i64>> {
+    type Item = &'v i64;
+    fn next(&mut self) -> Option<&'v i64> { return self.a.next(); }
+}
+struct K { n: i64 }
+impl Clone for K { fn clone(&self) -> K { K { n: self.n } } }
+impl Iterator for K {
+    type Item = i64;
+    fn next(&mut self) -> Option<i64> { self.n += 1; if self.n > 3 { return None; } return Some(self.n); }
+}
+struct G<A> { a: A }
+impl<A: Clone> Clone for G<A> { fn clone(&self) -> G<A> { G { a: self.a.clone() } } }
+impl Iterator for G<K> {
+    type Item = i64;
+    fn next(&mut self) -> Option<i64> { return self.a.next(); }
+}
+fn main() {
+    let v: Vec<i64> = W { a: C { n: 0 } }.map(|x: i64| -> i64 { x * 10 }).collect();
+    println!("{} {} {} {}", v[0], v[1], v[2], v[3]);
+    let s: i64 = W { a: C { n: 0 } }.sum();
+    println!("{} {}", s, W { a: C { n: 2 } }.count());
+    let data: Vec<i64> = vec![5, 6, 7];
+    let w = W { a: data.as_slice().iter() };
+    let t: i64 = w.map(|x: &i64| -> i64 { *x }).sum();
+    println!("{}", t);
+    let c: Vec<i64> = G { a: K { n: 0 } }.cycle().take(7).collect();
+    println!("{} {} {} {}", c.len(), c[0], c[3], c[6]);
+}

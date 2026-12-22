@@ -4110,6 +4110,17 @@ void SemaChecker::lower_impl_block(TinyMapView node, lir::LProgram& prog) {
                                    TypeRef(impl_target_typeref).kind() == LogosType::Kind::Array) {
                             // `impl<T, const N> Tr for [T; N]`: the header's type, as written.
                             self_type = impl_target_typeref;
+                        } else if (impl_target_typeref &&
+                                   (TypeRef(impl_target_typeref).kind() == LogosType::Kind::Struct ||
+                                    TypeRef(impl_target_typeref).kind() == LogosType::Kind::ZonedStruct ||
+                                    TypeRef(impl_target_typeref).kind() == LogosType::Kind::Enum) &&
+                                   !TypeRef(impl_target_typeref).type_args().empty()) {
+                            // `impl Iterator for W<C>`: a generic struct at concrete arguments is
+                            // named by its instance (`W$G1$C`), which no lookup by name finds. Its
+                            // Self is the header's type, as written; without it no `where Self: Clone`
+                            // of a default (`cycle`) was judged, and the default was lowered for an
+                            // impl it is no method of.
+                            self_type = impl_target_typeref;
                         }
                     }
                     if (self_type)
