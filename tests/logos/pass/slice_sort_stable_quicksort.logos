@@ -1,0 +1,89 @@
+// The stable sort (`sort`, `sort_by`, `sort_by_key`) is a stable quicksort through a buffer, as Rust's driftsort:
+// sorted and descending runs, few distinct keys (the `<=` partition of a run equal to an ancestor pivot), sizes
+// on both sides of the small-sort threshold, every result checked sorted and stable, and Strings, which the
+// partition moves bitwise and must drop once each.
+// rustc 1.100.1 --edition 2024 prints the .expected stdout (the Rust twin is this text with `use std::cmp::Ordering;`
+// for the package and use lines).
+package slice_sort_stable_quicksort;
+use logos.std.fmt; use logos.lang.cmp; use logos.mem.collections.vec;
+struct R { s: u64 }
+fn rnd(r: &mut R) -> u64 { r.s = r.s ^ (r.s << 13); r.s = r.s ^ (r.s >> 7); r.s = r.s ^ (r.s << 17); r.s }
+fn make(r: &mut R, n: usize, pat: u32) -> Vec<(i64, usize)> {
+    let mut v: Vec<(i64, usize)> = Vec::new();
+    let mut i: usize = 0;
+    while i < n {
+        let x: i64 = match pat {
+            0 => (rnd(r) % 1000000) as i64,
+            1 => (rnd(r) % 8) as i64,
+            2 => i as i64,
+            3 => (n - i) as i64,
+            4 => 5,
+            5 => (i % 37) as i64,
+            6 => if rnd(r) % 20 == 0 { (rnd(r) % 1000) as i64 } else { i as i64 },
+            _ => ((n - i) / 3) as i64,
+        };
+        v.push((x, i));
+        i += 1;
+    }
+    v
+}
+fn stable(v: &Vec<(i64, usize)>) -> bool {
+    let mut j: usize = 1;
+    while j < v.len() {
+        if v[j].0 < v[j - 1].0 { return false; }
+        if v[j].0 == v[j - 1].0 && v[j].1 < v[j - 1].1 { return false; }
+        j += 1;
+    }
+    true
+}
+struct Tag { k: u32, s: String }
+impl Drop for Tag { fn drop(&mut self) { if self.k == 0 && self.s.len() == 3 { println!("drop {}", self.s); } } }
+fn main() {
+    let mut r = R { s: 88172645463325252u64 };
+    let mut pat: u32 = 0;
+    while pat < 8 {
+        let mut bad: u32 = 0;
+        let mut cases: u32 = 0;
+        let mut n: usize = 0;
+        while n < 1400 {
+            let mut v = make(&mut r, n, pat);
+            if n % 2 == 0 { v.sort_by(|a: &(i64, usize), b: &(i64, usize)| -> Ordering { return a.0.cmp(&b.0); }); }
+            else { v.sort_by_key(|a: &(i64, usize)| -> i64 { return a.0; }); }
+            let mut sum: usize = 0;
+            let mut q: usize = 0;
+            while q < v.len() { sum += v[q].1; q += 1; }
+            if v.len() != n || !stable(&v) || (n > 0 && sum != n * (n - 1) / 2) { bad += 1; }
+            cases += 1;
+            n = if n < 70 { n + 1 } else { n + 97 };
+        }
+        println!("pattern {}: {} sizes, {} bad", pat, cases, bad);
+        pat += 1;
+    }
+    let mut w: Vec<i64> = Vec::new();
+    let mut i: i64 = 0;
+    while i < 3000 { w.push((i * 7919) % 10007); i += 1; }
+    w.sort();
+    let mut ok = true;
+    let mut j: usize = 1;
+    while j < w.len() { if w[j] < w[j - 1] { ok = false; } j += 1; }
+    println!("i64 sorted {} first {} last {}", ok, w[0], w[w.len() - 1]);
+    let mut t: Vec<Tag> = Vec::new();
+    let mut i: u32 = 0;
+    while i < 300 {
+        let x: u64 = rnd(&mut r) % 50;
+        let mut s = String::new();
+        s.push(((x / 10) as u8 + 97u8) as char);
+        s.push(((x % 10) as u8 + 48u8) as char);
+        t.push(Tag { k: 1, s: s });
+        i += 1;
+    }
+    t.push(Tag { k: 0, s: String::from("zzz") });
+    t.push(Tag { k: 0, s: String::from("aaa") });
+    t.sort_by(|a: &Tag, b: &Tag| -> Ordering { return a.s.cmp(&b.s); });
+    let mut ok2 = true;
+    let mut j: usize = 1;
+    while j < t.len() { if t[j].s < t[j - 1].s { ok2 = false; } j += 1; }
+    println!("strings sorted {} {} .. {}", ok2, t[0].s, t[t.len() - 1].s);
+    drop(t);
+    println!("end");
+}

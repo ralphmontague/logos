@@ -1,0 +1,15 @@
+exit: 0
+stdout:
+pattern 0: 84 sizes, 0 bad
+pattern 1: 84 sizes, 0 bad
+pattern 2: 84 sizes, 0 bad
+pattern 3: 84 sizes, 0 bad
+pattern 4: 84 sizes, 0 bad
+pattern 5: 84 sizes, 0 bad
+pattern 6: 84 sizes, 0 bad
+pattern 7: 84 sizes, 0 bad
+i64 sorted true first 0 last 10006
+strings sorted true a0 .. zzz
+drop aaa
+drop zzz
+end
