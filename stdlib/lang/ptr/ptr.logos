@@ -86,14 +86,17 @@ pub unsafe fn write<T>(dst: *mut T, src: T) {
 /// Copies `count` elements from `src` to `dst`; the regions may overlap.
 ///
 /// `memmove` semantics — the copy direction is chosen to handle overlap correctly.
-pub unsafe fn copy<T: Copy>(src: *const T, dst: *mut T, count: usize) {
+/// Any `T`, as in Rust: the copy is bitwise, so for a non-`Copy` `T` it is a move,
+/// and the caller decides which side still owns the values (`Vec::set_len`, `read`).
+pub unsafe fn copy<T>(src: *const T, dst: *mut T, count: usize) {
     unsafe { move_bytes(dst as *mut u8, src as *const u8, count * sizeof::<T>()); }
 }
 
 /// Copies `count` elements from `src` to `dst`; the regions must not overlap.
 ///
 /// Cheaper than `copy` — no overlap direction check. Overlapping regions are UB.
-pub unsafe fn copy_nonoverlapping<T: Copy>(src: *const T, dst: *mut T, count: usize) {
+/// Any `T`, as `copy`.
+pub unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize) {
     unsafe { copy_bytes(dst as *mut u8, src as *const u8, count * sizeof::<T>()); }
 }
 
