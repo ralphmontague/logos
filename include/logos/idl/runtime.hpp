@@ -27,6 +27,11 @@
 // it: a call's Reply<T> owns the reply document its value reads.
 #pragma once
 
+// Feature probe: a `schema enum` exported from an IDL description is a C++ sum
+// (`logos-idl --cxx`: its `Kind`, `kind()`, `get_if`, `visit`, `view()`, `idl_read()`;
+// the SumView concept and Wire<SumView> below). Since 0.198.0.
+#define LOGOS_IDL_SUMS 1
+
 #include <logos/writ/clone.hpp>
 #include <logos/writ/document.hpp>
 #include <logos/writ/typed_array.hpp>

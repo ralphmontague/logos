@@ -6,6 +6,11 @@
 // server's methods (noted per line).
 #include "idl_cxx_sum.hpp"
 
+// The probe a consumer tests before relying on the sums (runtime.hpp).
+#if !defined(LOGOS_IDL_SUMS) || LOGOS_IDL_SUMS != 1
+#error "logos/idl/runtime.hpp does not announce LOGOS_IDL_SUMS"
+#endif
+
 #include <cinttypes>
 #include <cstdio>
 #include <string>
