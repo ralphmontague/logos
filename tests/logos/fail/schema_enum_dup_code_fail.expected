@@ -1,0 +1,1 @@
+schema enum 'Expr': variants 'A' and 'B' share the code 0x2000000000000: a document's code could not tell them apart

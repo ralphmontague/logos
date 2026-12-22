@@ -1,0 +1,1 @@
+schema enum match: an arm guard (`if ..`) is not supported yet; test it inside the arm

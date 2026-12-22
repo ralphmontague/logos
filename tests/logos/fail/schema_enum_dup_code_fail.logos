@@ -1,0 +1,15 @@
+// A `schema enum`'s variant is its document's code: two variants of one
+// schema (one code) could never be told apart.
+package test;
+use logos.lang.writ.container;
+use logos.lang.writ.anyval;
+use logos.lang.writ.wmap;
+
+schema Lit : code(0x0002000000000000) { v: i56 = 0 }
+
+schema enum Expr : category(0x0002000000000000) {
+    A(Lit),
+    B(Lit),
+}
+
+fn main() -> i32 { return 0i32; }
