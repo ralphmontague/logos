@@ -4004,6 +4004,9 @@ fn emit_schema_action(cg: &mut Codegen, w: &mut CodeWriter, alt_idx: usize, node
     // grammar with no use for positions pays no slot and no write. The offset is
     // the alt's first token: a diagnostic points at where the construct BEGINS,
     // which is what a caret under a query needs.
+    if schema_field_type(cg, sidx, "span").len() > 0 {
+        panic("%schema: a `span` field (the stamped SRC_SPAN) has no stamp in peg_gen_logos; peg_gen_cpp has");
+    }
     if schema_field_type(cg, sidx, "soff").len() > 0 {
         let mut sl: String = String::new();
         sl.push_str(node_var); sl.push_str(".soff = fstart;");
@@ -4052,6 +4055,9 @@ fn emit_schema_group_action(cg: &mut Codegen, w: &mut CodeWriter, galt: usize, c
         let ival: i64 = cg.alts.borrow(galt).fields.borrow(fi).ival;
         if !str_eq(fname.as_str(), "CODE") {
             let ftype: String = schema_field_type(cg, sidx, fname.as_str());
+            if ekind == ARRAY_CAPTURE {
+                panic("%schema: `$...` in a group's action: the repetition array is the rule alternative's (`rcap`), not the group's");
+            }
             // Group capture var: `g<cap>_<index>_<id>`.
             let mut capvar: String = String::new();
             capvar.push_str("g"); capvar.push_str(cap); capvar.push_str("_");
@@ -4070,6 +4076,9 @@ fn emit_schema_group_action(cg: &mut Codegen, w: &mut CodeWriter, galt: usize, c
     // Same opt-in stamp as the rule-level action. A fold node (`a ('+' b)*`)
     // takes the position of the WHOLE expression, not of the operator: `fstart`
     // is the alt's first token, which is where the construct begins.
+    if schema_field_type(cg, sidx, "span").len() > 0 {
+        panic("%schema: a `span` field (the stamped SRC_SPAN) has no stamp in peg_gen_logos; peg_gen_cpp has");
+    }
     if schema_field_type(cg, sidx, "soff").len() > 0 {
         w.line("gnode.soff = fstart;");
     }
@@ -4110,6 +4119,22 @@ fn emit_schema_field(w: &mut CodeWriter, node_var: &str, capvar: &str, fname: &s
         m.push_str(fname);
         m.push_str("', which the node's %schema declaration does not have");
         panic(m.as_str());
+    }
+    if str_eq(ftype, "tok") {
+        let mut mt: String = String::new();
+        mt.push_str("%schema: field '");
+        mt.push_str(fname);
+        mt.push_str("' is \"tok\" (a raw token): peg_gen_logos has no raw-token field; peg_gen_cpp has");
+        panic(mt.as_str());
+    }
+    if ekind == ARRAY_CAPTURE && !ftype_is_list(ftype) && !str_eq(ftype, "WAny") {
+        let mut ma: String = String::new();
+        ma.push_str("%schema: field '");
+        ma.push_str(fname);
+        ma.push_str("': `$...` is the repetition's array; a \"");
+        ma.push_str(ftype);
+        ma.push_str("\" field holds one value (type it \"WAny\", or \"list <setter>\" with a `count`)");
+        panic(ma.as_str());
     }
     if !ftype_is_known(ftype) {
         let mut m2: String = String::new();
@@ -4174,6 +4199,10 @@ fn emit_schema_field(w: &mut CodeWriter, node_var: &str, capvar: &str, fname: &s
             l.push_str("hand_any("); l.push_str(capvar); l.push_str(");");
         } else if ekind == FOLD_CAPTURE {
             l.push_str("hand_any("); l.push_str(foldv); l.push_str(");");
+        } else if ekind == ARRAY_CAPTURE {
+            // `$...`: the repetition's array itself, even when empty (as %nodes
+            // mode writes it). It used to fall through to `WAny::from(0i56)`.
+            l.push_str("WAny::ref_to(rcap as *const WArray<WAny> as *const u8);");
         } else if ekind == STR_LIT {
             // A string literal stored as a WAny ref to an interned WString.
             l.push_str("WAny::ref_to(wstr_p(doc, \""); l.push_str(sval); l.push_str("\"));");

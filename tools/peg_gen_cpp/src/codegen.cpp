@@ -107,7 +107,7 @@ struct Rule {
 // `schema` item) but the C++ backend cannot — see emit_schema_action.
 struct SchemaField {
     std::string name;
-    std::string ftype;          // "ref T" | "list set_x" | "str" | "bool" | "WAny" | scalar
+    std::string ftype;          // "ref T" | "list set_x" | "str" | "tok" | "bool" | "WAny" | scalar
     int32_t     key = 0;
     bool        has_key = false;
 
@@ -872,6 +872,9 @@ public:
                 if (!f.has_key) {
                     errs += std::format("  {}.{}: missing `= KEY`\n", s.name, f.name);
                 }
+                if (f.name == "span" && f.ftype != "i64")
+                    errs += std::format("  {}.span: \"{}\"; the stamped span is an \"i64\" "
+                                        "(start << 23 | length, as %nodes' SRC_SPAN)\n", s.name, f.ftype);
             }
         }
         if (errs.empty()) return;
@@ -4073,6 +4076,34 @@ private:
 
         const std::string key = std::format("uint8_t({})", sf.key);
 
+        // ── `$...` into a single-value field: the repetition's array itself. A
+        //    WAny holds it (written even when empty, as %nodes writes it); any
+        //    other type has no encoding for a list, and used to get 0 / null / "".
+        if (e.kind == int32_t(ast::ARRAY_CAPTURE)) {
+            if (sf.ftype != "WAny" || rcap_var_.empty())
+                schema_error(std::format(
+                    "{}.{}: `$...` is the repetition's array; a \"{}\" field holds one value "
+                    "(type it \"WAny\", or \"list <setter>\" with a `count`)", sd.name, sf.name, sf.ftype));
+            put(key, std::format("{}.to_anyval()", rcap_var_));
+            return;
+        }
+
+        // ── tok: a token's interned text as the lexer saw it — quotes and escapes
+        //    kept, nothing decoded — and null when an optional token is absent:
+        //    the value %nodes mode writes for a token capture.
+        if (sf.ftype == "tok") {
+            const bool tok_cap = is_cap && (capture_is_opt_token(seq, idx)
+                || (idx >= 1 && idx <= seq.size() && seq[idx - 1].kind == int32_t(ast::TOKEN_REF)));
+            if (tok_cap) put(key, cv);
+            else if (e.kind == int32_t(ast::STR_LIT) && e.quoted)
+                put(key, std::format("doc_.make_string(\"{}\").get().to_anyval()", e.value));
+            else
+                schema_error(std::format(
+                    "{}.{}: a \"tok\" field takes a token capture (`TOKEN` or `TOKEN?`) or a "
+                    "quoted string", sd.name, sf.name));
+            return;
+        }
+
         // ── ref T: an edge to a child node. In Logos this wraps in WRef<T>;
         //    WRef has no C++ runtime type, so a ref field is a plain ref AnyVal.
         //    Any non-capture expr (incl. the `NULLBASE` sentinel) means "null".
@@ -4229,7 +4260,7 @@ private:
     // block silently produced a wrong-width write.
     static bool ftype_is_known(const SchemaField& f) {
         if (f.is_ref() || f.is_list()) return true;
-        for (const char* k : {"WAny", "str", "bool",
+        for (const char* k : {"WAny", "str", "tok", "bool",
                               "i8", "i16", "i32", "i56", "i64", "isize",
                               "u8", "u16", "u32", "u64", "usize"})
             if (f.ftype == k) return true;
@@ -4272,6 +4303,9 @@ private:
                                          sd->name, f.name));
             if (!sf->has_key)
                 schema_error(std::format("{}.{}: missing `= KEY`", sd->name, sf->name));
+            if (f.name == "span")
+                schema_error(std::format("{}.span is stamped by the parser (the alternative's "
+                                         "source span); an action does not write it", sd->name));
         }
 
         // Size the node by its DECLARED capacity, not by the fields this action
@@ -4295,6 +4329,14 @@ private:
         if (const SchemaField* so = sd->find("soff"); so && so->has_key)
             w.fmt("node->put({}, AnyVal::from_value(int64_t(first_start_)), "
                   "logos::writ::WritAccess::arena(doc_)).get();", so->key);
+        // SOURCE SPAN — stamped when the schema declares `span`, in %nodes' SRC_SPAN
+        // encoding (ADR 0030 H0): file-relative start << 23 | length (23 bits,
+        // saturating), from the alt's first token to the end of its last.
+        if (const SchemaField* sp = sd->find("span"); sp && sp->has_key)
+            w.fmt("node->put({}, AnyVal::from_value(int64_t("
+                  "(uint64_t(offset_base_ + first_start_) << 23) | "
+                  "uint64_t(last_end_ > first_start_ ? std::min<uint32_t>(last_end_ - first_start_, 0x7FFFFFu) : 0u))), "
+                  "logos::writ::WritAccess::arena(doc_)).get();", sp->key);
 
         w.line("{");
         w.indent();
@@ -4989,6 +5031,7 @@ std::string logos_type_of(const SchemaField& f) {
     if (f.is_ref()) return "WRef<" + f.ref_target() + ">";
     if (f.is_list()) return "WAny";
     if (f.ftype == "str") return "&str";
+    if (f.ftype == "tok") return "Option<&str>";   // or `&str`: see check_schema_mirror
     return f.ftype;
 }
 
@@ -5036,6 +5079,7 @@ bool check_schema_mirror(const std::vector<ResolvedModule>& modules,
                     err += std::format("  {}.{}: key {} in the grammar, {} in the schema item\n",
                                        sd.name, f.name, f.key, lf->key);
                 std::string want = logos_type_of(f);
+                if (f.ftype == "tok" && (lf->type == "&str" || lf->type == "Option<&str>")) continue;
                 if (want != lf->type)
                     err += std::format("  {}.{}: type \"{}\" in the grammar, `{}` in the schema item\n",
                                        sd.name, f.name, want, lf->type);

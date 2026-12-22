@@ -6,6 +6,7 @@
 # A token captured into a field that holds no string, or a node into one that
 # holds no node, is refused too. Each refusal names the grammar, rule, node and
 # field. Item codes may be constant expressions over the sources' `const` items.
+# And a %schema grammar's "tok" field mirrors an item's `&str` or `Option<&str>`.
 # usage: run.sh <peg_gen_cpp>
 set -u
 gen="$1"; work=$(mktemp -d); trap 'rm -rf "$work"' EXIT; bad=0
@@ -55,6 +56,30 @@ mk node_into_str 'pub schema Pair : code(CAT_AST | 1) { name: &str = 1, value: &
 expect node_into_str "field VALUE (key 2) takes a node (\$3), but \`Pair.value\` is \`&str\`"
 mk code_unread 'pub schema Pair : code(cat_of(1)) { name: &str = 1, value: WRef<Item> = 2 }' "$item_ok"
 expect code_unread "\`pub schema Pair\`: code(cat_of(1)) is no constant this check reads"
+# A %schema grammar's "tok" field mirrors an item's `&str` or `Option<&str>`.
+cat > "$work/s.peg" <<'G'
+%meta { name: "ss" version: "1" namespace: "ss" output: "ss_parser" }
+%export { top }
+%schema {
+    Pair : code(0x0001_0000_0000_0001) cap(2) { key: "tok" = 0, val: "tok" = 1 }
+}
+%tokens { COLON = ":"  IDENT = /[a-zA-Z_][a-zA-Z0-9_]*/  %skip = /[ \t\r\n]+/ }
+%rules {
+    top <- IDENT COLON IDENT? => { CODE: "Pair", key: $1, val: $3 }
+}
+G
+sx() {   # $1 = case, $2 = the Pair item, $3 = "ok" or a fragment
+    printf 'package ss;\n%s\n' "$2" > "$work/$1.logos"
+    timeout 60 "$gen" "$work/s.peg" --check-schema "$work/$1.logos" > "$work/$1.out" 2>&1; rc=$?
+    if [ "$3" = ok ]; then
+        [ $rc -eq 0 ] || { echo "FAIL $1: refused a \"tok\" mirror"; cat "$work/$1.out"; bad=1; }
+    elif [ $rc -eq 0 ] || ! grep -qF -- "$3" "$work/$1.out"; then
+        echo "FAIL $1: expected a refusal containing: $3"; cat "$work/$1.out"; bad=1
+    fi
+}
+sx tok_ok 'pub schema Pair : code(0x0001_0000_0000_0001) { key: &str = 0, val: Option<&str> = 1 }' ok
+sx tok_i64 'pub schema Pair : code(0x0001_0000_0000_0001) { key: &str = 0, val: i64 = 1 }' \
+    'Pair.val: type "Option<&str>" in the grammar, `i64` in the schema item'
 if [ $bad -ne 0 ]; then exit 1; fi
-echo "peg_nodes_schema_check: 7 cases OK"
+echo "peg_nodes_schema_check: 9 cases OK"
 exit 0

@@ -56,6 +56,60 @@ mk dup_rule "" "" '    top <- part => { CODE: ITEM, NAME: $1 }
     part <- IDENT => { CODE: ITEM, NAME: $1 }
     part <- COLON IDENT => { CODE: ITEM, NAME: $2 }'
 expect dup_rule "rule 'part' is defined twice"
+# %schema mode: `$...` into a single-value field is the array for a WAny and
+# refused for any other type (it was 0 / null / "" silently); a "tok" field
+# takes a token (peg_gen_logos has none); `span` is stamped, an "i64", never
+# written by an action (peg_gen_logos has no stamp).
+mk_s() {   # $1 = case, $2 = the %schema node lines, $3 = %rules body
+    cat > "$work/$1.peg" <<G
+%meta { name: "rs_$1" version: "1" namespace: "rs" output: "rs_$1" }
+%export { top }
+%schema {
+$2
+}
+%tokens { COLON = ":"  IDENT = /[a-zA-Z_][a-zA-Z0-9_]*/  %skip = /[ \\t\\r\\n]+/ }
+%rules {
+$3
+}
+G
+}
+expect2() {   # $1 = case, $2 = peg_gen_cpp's fragment, $3 = peg_gen_logos's ("ok" = accepted)
+    local i=0 want
+    for gen in "${gens[@]}"; do
+        g=$(basename "$gen"); want=$2; [ $i -eq 1 ] && want=$3; i=$((i + 1))
+        timeout 60 "$gen" "$work/$1.peg" --out-dir "$work" > "$work/$1.$g.out" 2>&1; rc=$?
+        [ $rc -eq 124 ] && echo "(timed out: the generator hung)" >> "$work/$1.$g.out"
+        if [ "$want" = ok ]; then
+            [ $rc -eq 0 ] || { echo "FAIL $1 ($g): refused a well-formed grammar"; cat "$work/$1.$g.out"; bad=1; }
+        elif [ $rc -eq 0 ] || ! grep -qF -- "$want" "$work/$1.$g.out"; then
+            echo "FAIL $1 ($g): expected a generator error containing: $want"; cat "$work/$1.$g.out"; bad=1
+        fi
+    done
+}
+items='    Item : code(0x0001_0000_0000_0001) cap(1) { name: "str" = 0 }'
+mk_s sch_list_wany "    List : code(0x0001_0000_0000_0002) cap(1) { items: \"WAny\" = 0 }
+$items" '    top  <- item* COLON => { CODE: "List", items: $... }
+    item <- IDENT => { CODE: "Item", name: $1 }'
+expect2 sch_list_wany ok ok
+grep -qF 'rcap_0.to_anyval()' "$work/rs_sch_list_wany.cpp" \
+    || { echo 'FAIL sch_list_wany (peg_gen_cpp): `$...` into a WAny is not the array'; bad=1; }
+grep -qF 'WAny::ref_to(rcap as *const WArray<WAny> as *const u8)' "$work/rs_sch_list_wany.logos" \
+    || { echo 'FAIL sch_list_wany (peg_gen_logos): `$...` into a WAny is not the array'; bad=1; }
+mk_s sch_list_ref "    List : code(0x0001_0000_0000_0002) cap(1) { items: \"ref Item\" = 0 }
+$items" '    top  <- item* COLON => { CODE: "List", items: $... }
+    item <- IDENT => { CODE: "Item", name: $1 }'
+expect2 sch_list_ref '`$...` is the repetition'"'"'s array; a "ref Item" field holds one value' \
+                     '`$...` is the repetition'"'"'s array; a "ref Item" field holds one value'
+mk_s sch_tok_node "    Pair : code(0x0001_0000_0000_0002) cap(1) { key: \"tok\" = 0 }
+$items" '    top  <- item COLON => { CODE: "Pair", key: $1 }
+    item <- IDENT => { CODE: "Item", name: $1 }'
+expect2 sch_tok_node 'Pair.key: a "tok" field takes a token capture' "peg_gen_logos has no raw-token field"
+mk_s sch_span_written "    Pair : code(0x0001_0000_0000_0002) cap(2) { key: \"str\" = 0, span: \"i64\" = 1 }" \
+    '    top  <- IDENT COLON => { CODE: "Pair", key: $1, span: 7 }'
+expect2 sch_span_written "Pair.span is stamped by the parser" "has no stamp in peg_gen_logos"
+mk_s sch_span_i32 "    Pair : code(0x0001_0000_0000_0002) cap(2) { key: \"str\" = 0, span: \"i32\" = 1 }" \
+    '    top  <- IDENT COLON => { CODE: "Pair", key: $1 }'
+expect2 sch_span_i32 'Pair.span: "i32"; the stamped span is an "i64"' "has no stamp in peg_gen_logos"
 if [ $bad -ne 0 ]; then exit 1; fi
-echo "peg_codegen_refusals: 9 cases x 2 generators OK"
+echo "peg_codegen_refusals: 14 cases x 2 generators OK"
 exit 0
