@@ -1059,4 +1059,6 @@ sema_decl.cpp	assumed_param_bounds_	D	1	std::string(TypeRef(item).type_var_name(
 # user `struct str` is displayed `<pkg>.str`).
 #, ADR 0064 I5b: 8 -> 9, `logos.mem.string.String` (the owned string, a string on the wire): a full
 # stdlib path, package-guarded by its spelling as the six above.
-#SCAN idl_cxx.cpp 9 a7d185ee
+#, series idl-schema-sums: 9 -> 10, `logos.mem.writ.el_ir.WRef` (an edge to another node of the document,
+# read and written as its target's view): a full stdlib path, package-guarded by its spelling as the six above.
+#SCAN idl_cxx.cpp 10 2b3e11e8
