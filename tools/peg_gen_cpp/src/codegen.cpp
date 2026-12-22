@@ -4,8 +4,12 @@
 #include "grammar_ast.hpp"
 #include "lexer_dfa.hpp"
 
+#include <logos/writ/schema_codes.hpp>
+
 #include <algorithm>
 #include <charconv>
+#include <cstring>
+#include <optional>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -4613,8 +4617,17 @@ private:
 
 namespace {
 
-struct LogosField { std::string name, type; int32_t key = 0; bool has_key = false; };
-struct LogosItem  { uint64_t code = 0; bool has_code = false; std::vector<LogosField> fields; };
+// `key` / `has_key`: the item's explicit `= K`. `eff_key`: the key sema gives the
+// field (explicit, else one past the previous field's: sema_collect's positional).
+struct LogosField { std::string name, type; int32_t key = 0; bool has_key = false; int32_t eff_key = 0; };
+// `code_err`: the `code(...)` text when it is no constant expression this scanner
+// evaluates (literals, `const` items of the scanned files, | & + - * << >>, parens).
+struct LogosItem  { uint64_t code = 0; bool has_code = false; std::string code_err;
+                    std::vector<LogosField> fields; };
+struct LogosItems {
+    std::map<std::string, LogosItem> items;   // `pub schema S`, by name
+    std::set<std::string>            sums;    // `pub schema enum E`
+};
 
 std::string strip_line_comments(std::string s) {
     std::string out;
@@ -4641,17 +4654,130 @@ uint64_t parse_num(std::string_view t) {
 
 bool ident_char(char c) { return std::isalnum(uint8_t(c)) || c == '_'; }
 
-// Scan `pub schema <Name> : code(<n>) { f: T = K, … }` items. `schema enum` is
-// skipped: it is a discriminated union, not a field-bearing node.
-std::map<std::string, LogosItem> read_logos_schemas(const std::vector<fs::path>& files,
-                                                    std::string& err) {
-    std::map<std::string, LogosItem> out;
+// A constant expression of an item's `code(...)` or a `const` item: integer
+// literals, names of the scanned files' `const` items (a path's last segment),
+// | & + - * << >> and parentheses, with Rust's precedence. nullopt for anything
+// else: the caller says which item it could not read, never guesses a code.
+struct ConstEval {
+    const std::map<std::string, std::string>& defs;   // const name → its expression text
+    std::set<std::string> busy;                       // names being evaluated (a cycle is no constant)
+
+    std::optional<uint64_t> eval(std::string_view s) {
+        std::string_view t = s;
+        auto v = expr(t, 0);
+        skip(t);
+        if (!v || !t.empty()) return std::nullopt;
+        return v;
+    }
+
+private:
+    static void skip(std::string_view& t) {
+        while (!t.empty() && std::isspace(uint8_t(t.front()))) t.remove_prefix(1);
+    }
+    // Binary levels, loosest first: | & << >> + - *.
+    std::optional<uint64_t> expr(std::string_view& t, int level) {
+        static const std::vector<std::vector<std::string_view>> ops = {
+            {"|"}, {"&"}, {"<<", ">>"}, {"+", "-"}, {"*"}};
+        if (level == int(ops.size())) return primary(t);
+        auto l = expr(t, level + 1);
+        if (!l) return std::nullopt;
+        for (;;) {
+            skip(t);
+            std::string_view op;
+            for (auto o : ops[size_t(level)])
+                if (t.starts_with(o) && !(o == "|" && t.starts_with("||")) && !(o == "&" && t.starts_with("&&")))
+                    { op = o; break; }
+            if (op.empty()) return l;
+            t.remove_prefix(op.size());
+            auto r = expr(t, level + 1);
+            if (!r) return std::nullopt;
+            if (op == "|") *l |= *r;        else if (op == "&") *l &= *r;
+            else if (op == "<<") *l <<= *r; else if (op == ">>") *l >>= *r;
+            else if (op == "+") *l += *r;   else if (op == "-") *l -= *r;
+            else *l *= *r;
+        }
+    }
+    std::optional<uint64_t> primary(std::string_view& t) {
+        skip(t);
+        if (t.empty()) return std::nullopt;
+        if (t.front() == '(') {
+            t.remove_prefix(1);
+            auto v = expr(t, 0);
+            skip(t);
+            if (!v || t.empty() || t.front() != ')') return std::nullopt;
+            t.remove_prefix(1);
+            return v;
+        }
+        if (std::isdigit(uint8_t(t.front()))) {
+            size_t n = 0;
+            while (n < t.size() && (ident_char(t[n]))) ++n;
+            std::string lit(t.substr(0, n));
+            t.remove_prefix(n);
+            // A type suffix (`0x10u64`, `3_u32`) is no part of the value.
+            for (const char* sfx : {"u64", "u32", "u16", "u8", "i64", "i32", "i16", "i8", "usize", "isize"})
+                if (lit.size() > std::strlen(sfx) && lit.ends_with(sfx)
+                    && !(lit.starts_with("0x") || lit.starts_with("0X")))
+                    { lit.resize(lit.size() - std::strlen(sfx)); break; }
+            if (lit.starts_with("0x") || lit.starts_with("0X")) {
+                for (const char* sfx : {"u64", "u32", "i64", "i32", "usize"})
+                    if (lit.ends_with(std::string("_") + sfx)) { lit.resize(lit.size() - std::strlen(sfx) - 1); break; }
+            }
+            return parse_num(lit);
+        }
+        if (ident_char(t.front())) {
+            size_t n = 0;
+            while (n < t.size() && (ident_char(t[n]) || (t[n] == ':' && n + 1 < t.size() && t[n + 1] == ':')))
+                n += t[n] == ':' ? 2 : 1;
+            std::string path(t.substr(0, n));
+            t.remove_prefix(n);
+            std::string name = path.substr(path.rfind(':') == std::string::npos ? 0 : path.rfind(':') + 1);
+            auto it = defs.find(name);
+            if (it == defs.end() || busy.count(name)) return std::nullopt;
+            busy.insert(name);
+            auto v = eval(it->second);
+            busy.erase(name);
+            return v;
+        }
+        return std::nullopt;
+    }
+};
+
+// `const NAME: T = expr;` items of the scanned sources (`pub` or not), by name.
+std::map<std::string, std::string> read_logos_consts(const std::vector<std::string>& srcs) {
+    std::map<std::string, std::string> out;
+    for (const auto& src : srcs) {
+        for (size_t p = src.find("const "); p != std::string::npos; p = src.find("const ", p + 1)) {
+            if (p > 0 && ident_char(src[p - 1])) continue;
+            size_t i = p + 6;
+            while (i < src.size() && std::isspace(uint8_t(src[i]))) ++i;
+            size_t ns = i;
+            while (i < src.size() && ident_char(src[i])) ++i;
+            if (i == ns) continue;
+            std::string name = src.substr(ns, i - ns);
+            size_t colon = src.find_first_not_of(" \t\r\n", i);
+            if (colon == std::string::npos || src[colon] != ':') continue;
+            size_t eq = src.find('=', colon), semi = src.find(';', colon);
+            if (eq == std::string::npos || semi == std::string::npos || eq > semi) continue;
+            out.emplace(name, src.substr(eq + 1, semi - eq - 1));
+        }
+    }
+    return out;
+}
+
+// Scan `pub schema <Name> : code(<expr>) { f: T = K, … }` items. A `schema enum`
+// is a discriminated union, not a field-bearing node: only its name is kept.
+LogosItems read_logos_schemas(const std::vector<fs::path>& files, std::string& err) {
+    LogosItems res;
+    auto& out = res.items;
+    std::vector<std::string> srcs;
     for (const auto& f : files) {
         std::ifstream in(f);
         if (!in) { err += std::format("  cannot open {}\n", f.string()); continue; }
         std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        src = strip_line_comments(src);
-
+        srcs.push_back(strip_line_comments(src));
+    }
+    const auto consts = read_logos_consts(srcs);
+    for (const auto& src : srcs) {
         const std::string kw = "pub schema ";
         for (size_t p = src.find(kw); p != std::string::npos; p = src.find(kw, p + 1)) {
             size_t i = p + kw.size();
@@ -4659,15 +4785,28 @@ std::map<std::string, LogosItem> read_logos_schemas(const std::vector<fs::path>&
             size_t ns = i;
             while (i < src.size() && ident_char(src[i])) ++i;
             std::string name = src.substr(ns, i - ns);
-            if (name == "enum") continue;
+            if (name == "enum") {
+                while (i < src.size() && std::isspace(uint8_t(src[i]))) ++i;
+                size_t es = i;
+                while (i < src.size() && ident_char(src[i])) ++i;
+                if (i > es) res.sums.insert(src.substr(es, i - es));
+                continue;
+            }
 
             LogosItem item;
             while (i < src.size() && std::isspace(uint8_t(src[i]))) ++i;
             if (i < src.size() && src[i] == ':') {
-                size_t lp = src.find('(', i), rp = src.find(')', i);
-                if (lp != std::string::npos && rp != std::string::npos && rp > lp) {
-                    item.code = parse_num(std::string_view(src).substr(lp + 1, rp - lp - 1));
-                    item.has_code = true;
+                size_t lp = src.find('(', i), lb0 = src.find('{', i);
+                if (lp != std::string::npos && (lb0 == std::string::npos || lp < lb0)) {
+                    int d = 0; size_t rp = lp;
+                    for (; rp < src.size(); ++rp) {
+                        if (src[rp] == '(') ++d;
+                        else if (src[rp] == ')' && --d == 0) break;
+                    }
+                    const std::string text = src.substr(lp + 1, rp - lp - 1);
+                    ConstEval ev{consts, {}};
+                    if (auto v = ev.eval(text)) { item.code = *v; item.has_code = true; }
+                    else item.code_err = text;
                     i = rp + 1;
                 }
             }
@@ -4691,6 +4830,7 @@ std::map<std::string, LogosItem> read_logos_schemas(const std::vector<fs::path>&
             }
             if (!cur.empty()) parts.push_back(cur);
 
+            int32_t positional = 0;
             for (auto& part : parts) {
                 size_t colon = part.find(':');
                 if (colon == std::string::npos) continue;
@@ -4710,12 +4850,136 @@ std::map<std::string, LogosItem> read_logos_schemas(const std::vector<fs::path>&
                     lf.key = int32_t(parse_num(trim(part.substr(eq + 1))));
                     lf.has_key = true;
                 }
-                if (!lf.name.empty()) item.fields.push_back(std::move(lf));
+                if (!lf.name.empty()) {
+                    lf.eff_key = lf.has_key ? lf.key : positional;
+                    positional = lf.eff_key + 1;
+                    item.fields.push_back(std::move(lf));
+                }
             }
             out[name] = std::move(item);
         }
     }
-    return out;
+    return res;
+}
+
+// ── a %nodes grammar against the items that view its image ──────────────────
+//
+// A %nodes/%fields grammar builds, for an action `CODE: X`, a tiny map whose
+// header type code is schema::ast(<X's %nodes code>) and whose fields sit at
+// their %fields keys. A reader viewing that image through `pub schema` items
+// (`logos-idl --cxx`) needs, for every node an action builds, the item at that
+// code, holding every key the action writes. The auto-stamped CODE / SRC_LINE /
+// SRC_SPAN / RAW_LINE / RAW_OFF are not the action's: an item may declare them
+// or not. A token captured into an item field that holds no string, or a node
+// into one that holds no node, is reported too.
+void check_nodes_grammar(const std::string& path, const GrammarInfo& g, const LogosItems& li,
+                         std::vector<std::string>& errs) {
+    std::map<uint64_t, std::string> by_code;
+    for (const auto& [n, it] : li.items)
+        if (it.has_code) by_code.emplace(it.code, n);
+    auto push = [&](std::string m) {
+        if (std::find(errs.begin(), errs.end(), m) == errs.end()) errs.push_back(std::move(m));
+    };
+    for (const auto& [n, it] : li.items)
+        if (!it.code_err.empty())
+            push(std::format("  `pub schema {}`: code({}) is no constant this check reads "
+                             "(literals, `const` items, | & + - * << >>)\n", n, it.code_err));
+
+    auto node_code = [&](const std::string& name) -> std::optional<int32_t> {
+        for (const auto& nd : g.nodes) if (nd.name == name) return nd.code;
+        return std::nullopt;
+    };
+    auto field_code = [&](const std::string& group, const std::string& name) -> std::optional<int32_t> {
+        if (!group.empty())
+            for (const auto& f : g.fields) if (f.group == group && f.name == name) return f.code;
+        for (const auto& f : g.fields) if (f.group.empty() && f.name == name) return f.code;
+        return std::nullopt;
+    };
+    // A rule builds a node when every alternative's action has a CODE.
+    auto builds_node = [&](const std::string& rname) {
+        for (const auto& r : g.rules) {
+            if (r.name != rname) continue;
+            if (r.alts.empty()) return false;
+            for (const auto& a : r.alts) {
+                if (!a.action) return false;
+                if (std::none_of(a.action->fields.begin(), a.action->fields.end(),
+                                 [](const ActionField& f) { return f.name == "CODE"; })) return false;
+            }
+            return true;
+        }
+        return false;
+    };
+    // What a capture $idx of `seq` holds: 't' a token, 'n' a node, 0 unknown.
+    auto capture_kind = [&](const std::vector<Item>& seq, int32_t idx) -> char {
+        if (idx < 1 || size_t(idx) > seq.size()) return 0;
+        const Item* it = &seq[size_t(idx) - 1];
+        if (it->kind == int32_t(ast::OPT) && !it->sub_items.empty()) it = &it->sub_items[0];
+        if (it->kind == int32_t(ast::TOKEN_REF)) return 't';
+        if (it->kind == int32_t(ast::RULE_REF) && it->grammar_alias.empty() && builds_node(it->name)) return 'n';
+        return 0;
+    };
+    auto holds_str = [&](const std::string& ty) {
+        return ty.find("str") != std::string::npos || ty.find("WAny") != std::string::npos;
+    };
+    auto holds_node = [&](const std::string& ty) {
+        if (ty.find("WRef<") != std::string::npos || ty.find("WAny") != std::string::npos) return true;
+        std::string t = ty;
+        if (t.starts_with("Option<") && t.ends_with(">")) t = t.substr(7, t.size() - 8);
+        return li.sums.count(t) > 0 || li.items.count(t) > 0;
+    };
+
+    auto check_action = [&](const Rule& r, const Item::Alt& alt) {
+        const Action& a = *alt.action;
+        auto cf = std::find_if(a.fields.begin(), a.fields.end(),
+                               [](const ActionField& f) { return f.name == "CODE"; });
+        if (cf == a.fields.end()) return;   // a map that augments a spread node: no node of its own
+        std::string node;
+        std::optional<int32_t> code;
+        if (cf->expr.kind == int32_t(ast::STR_LIT) && !cf->expr.quoted) { node = cf->expr.value; code = node_code(node); }
+        else if (cf->expr.kind == int32_t(ast::INT_LIT)) { code = cf->expr.int_val; node = std::to_string(*code); }
+        if (!code) return;   // not a %nodes code: the generator itself refuses it
+        const uint64_t want = logos::writ::schema::ast(*code);
+        auto bi = by_code.find(want);
+        if (bi == by_code.end()) {
+            push(std::format("  {}: rule '{}': node {} (code {}) has no `pub schema` item at "
+                             "code(0x{:X}) (schema::ast({}))\n", path, r.name, node, *code, want, *code));
+            return;
+        }
+        const std::string& iname = bi->second;
+        const LogosItem& item = li.items.at(iname);
+        for (const auto& f : a.fields) {
+            if (f.name == "CODE" || f.name.rfind("...$", 0) == 0) continue;
+            auto key = field_code(r.group, f.name);
+            if (!key) continue;   // no %fields name: the generator itself refuses it
+            auto lf = std::find_if(item.fields.begin(), item.fields.end(),
+                                   [&](const LogosField& x) { return x.eff_key == *key; });
+            if (lf == item.fields.end()) {
+                push(std::format("  {}: rule '{}', node {}: field {} (key {}) is no field of "
+                                 "`pub schema {}`\n", path, r.name, node, f.name, *key, iname));
+                continue;
+            }
+            if (f.expr.kind != int32_t(ast::CAPTURE)) continue;
+            const char k = capture_kind(alt.seq, f.expr.index);
+            if (k == 't' && !holds_str(lf->type))
+                push(std::format("  {}: rule '{}', node {}: field {} (key {}) takes a token (${}), "
+                                 "but `{}.{}` is `{}`\n", path, r.name, node, f.name, *key,
+                                 f.expr.index, iname, lf->name, lf->type));
+            else if (k == 'n' && !holds_node(lf->type))
+                push(std::format("  {}: rule '{}', node {}: field {} (key {}) takes a node (${}), "
+                                 "but `{}.{}` is `{}`\n", path, r.name, node, f.name, *key,
+                                 f.expr.index, iname, lf->name, lf->type));
+        }
+    };
+    std::function<void(const Rule&, const Item::Alt&)> walk = [&](const Rule& r, const Item::Alt& alt) {
+        if (alt.action) check_action(r, alt);
+        std::function<void(const Item&)> item = [&](const Item& it) {
+            for (const auto& sa : it.sub_alts) walk(r, sa);
+            for (const auto& si : it.sub_items) item(si);
+        };
+        for (const auto& it : alt.seq) item(it);
+    };
+    for (const auto& r : g.rules)
+        for (const auto& a : r.alts) walk(r, a);
 }
 
 // The .logos spelling of a %schema ftype. `ref X` is `WRef<X>`; a captured
@@ -4733,12 +4997,17 @@ std::string logos_type_of(const SchemaField& f) {
 bool check_schema_mirror(const std::vector<ResolvedModule>& modules,
                          const std::vector<fs::path>& logos_files) {
     std::string err;
-    auto items = read_logos_schemas(logos_files, err);
+    const LogosItems li = read_logos_schemas(logos_files, err);
+    const auto& items = li.items;
     if (items.empty()) err += "  no `pub schema` items found\n";
+    std::vector<std::string> nodes_errs;
 
     for (const auto& mod : modules) {
         GrammarInfo g = GrammarReader::read(mod.grammar, modules);
-        if (!g.schema_mode()) continue;
+        if (!g.schema_mode()) {
+            if (!g.nodes.empty() && !items.empty()) check_nodes_grammar(mod.path, g, li, nodes_errs);
+            continue;
+        }
 
         for (const auto& sd : g.schemas) {
             auto it = items.find(sd.name);
@@ -4774,6 +5043,17 @@ bool check_schema_mirror(const std::vector<ResolvedModule>& modules,
         }
     }
 
+    if (!nodes_errs.empty()) {
+        std::string ne;
+        for (const auto& m : nodes_errs) ne += m;
+        std::fprintf(stderr,
+            "peg_gen: a %%nodes grammar builds nodes its `schema` items do not describe.\n"
+            "An action `CODE: X` builds the node whose type code is schema::ast(X's %%nodes\n"
+            "code); a reader views it through the `pub schema` item at that code, so every\n"
+            "field the action writes must be a field of that item, at its %%fields key.\n%s",
+            ne.c_str());
+        if (err.empty()) return false;
+    }
     if (err.empty()) return true;
     std::fprintf(stderr,
         "peg_gen: a %%schema block disagrees with the `schema` item it mirrors.\n"

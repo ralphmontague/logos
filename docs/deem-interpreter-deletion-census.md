@@ -7863,9 +7863,10 @@ GONE-FILE  stdlib/lcm/deem/facthistory.logos  deleted at P5: FactHistory, the ep
 #                ALL 14754 -> 14757 (+3), NOIMPORTED 10194 -> 10197 (+3), TIERCOMMIT 168 unmoved — series schema-enum-checks: fail/schema_enum_match_nonexhaustive_fail, fail/schema_enum_match_guard_fail, fail/schema_enum_dup_code_fail.
 #                ALL 14757 -> 14759 (+2), NOIMPORTED 10197 -> 10199 (+2), TIERCOMMIT 168 -> 169 (+1) — series chain-fused: ir/chain_fused_no_flag, pass/iter_chain_fused_spec.
 #                ALL 14759 -> 14760 (+1), NOIMPORTED 10199 -> 10200 (+1), TIERCOMMIT 169 -> 170 (+1) — series chain-fused: ir/split_parse_inlined.
-REGISTRY-ALL         14760
-REGISTRY-NOIMPORTED  10200
-REGISTRY-TIERCOMMIT  170
+#                ALL 14760 -> 14761 (+1), NOIMPORTED 10200 -> 10201 (+1), TIERCOMMIT 170 -> 171 (+1) — series peg-schema-bridge: peg_nodes_schema_check.
+REGISTRY-ALL         14761
+REGISTRY-NOIMPORTED  10201
+REGISTRY-TIERCOMMIT  171
 RENAMED-FIXTURE  tests/imported/fail/regions/regions-creating-enums.logos  tests/imported/pass/regions/regions-creating-enums.logos  `&Ast::Num(3i64)` (no Box in the imported shape) is a promoted constant once const promotion takes enum values; rustc 1.98.1 compiles it, exit 0
 RENAMED-FIXTURE  tests/imported/admit/regions/outlives-with-missing.logos  tests/imported/fail/regions/outlives-with-missing.logos  2026-09-13f: the bc_admits row it carried (lifereg.R17) was CLOSED, so the program leaves the admit shelf and becomes an ordinary fail fixture pinning the undeclared where SUBJECT refused as an unknown type
 RENAMED-FIXTURE  tests/imported/admit/lifetimes/constructor-lifetime-early-binding-error.logos  tests/imported/fail/lifetimes/constructor-lifetime-early-binding-error.logos  2026-09-13f: the bc_admits row it carried (lifereg.R17) was CLOSED, so the program leaves the admit shelf and becomes an ordinary fail fixture pinning a constructor turbofish's lifetime-argument count
