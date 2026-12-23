@@ -3718,6 +3718,29 @@ lir::LExprPtr SemaChecker::lower_binop(TinyMapView node) {
                           (p.kind() == K::Struct && !p.type_args().empty())));
         };
         TypeRef pl = TypeRef(lt).pointee(), pr = TypeRef(rt).pointee();
+        // `&i64 == &U` under `where i64: PartialEq<U>`: the pointees compare, through the clause (below).
+        const LangItem* pe_w = lang_item("partial_eq");
+        const bool through_where = (op == "==" || op == "!=") && pl && pr && pe_w && type_is_concrete(pl) &&
+                                   pr.kind() == LogosType::Kind::TypeVar && !has_lit_var_(pl) &&
+                                   implements_(pe_w->name, pl, {pr});
+        if (through_where) {
+            // The references are `&self` and `other` themselves: `<i64 as PartialEq<U>>::eq(a, u)`.
+            auto share = [&](lir::LExprPtr e, TypeRef t) -> lir::LExprPtr {
+                if (TypeRef(t).kind() != LogosType::Kind::MutRef) return e;
+                return builder().addr_of_temp(builder().deref(std::move(e), t), false, make_ref(false, TypeRef(t).pointee()),
+                                              BorrowOrigin::OperatorAutoref);
+            };
+            lir::EMethodCall mc;
+            mc.receiver = share(std::move(lhs), lt);
+            mc.method = (op == "==") ? "eq" : "ne";
+            mc.type_args = {pr};
+            mc.args.push_back(share(std::move(rhs), rt));
+            mc.vtable_index = -1;
+            mc.resolved_type = "";
+            mc.tag_trait = pe_w->name + trait_targ_suffix(mc.type_args);
+            mc.trait_identity = impl_key_trait(canonical_trait_name(pe_w->name));
+            return method_call_resolved_(std::move(mc), bool_t());
+        }
         if ((in_place(pl) && in_place(pr) && pl.kind() == pr.kind()) ||
             (through_value(pl) && through_value(pr) && pl.kind() == pr.kind())) {
             lhs = builder().deref(std::move(lhs), pl);
@@ -3835,12 +3858,18 @@ lir::LExprPtr SemaChecker::lower_binop(TinyMapView node) {
     // The same over any impl C-OBL selects, generic ones included (`impl<T: PartialEq<U>, U> PartialEq<&[U]>
     // for Vec<T>`, `[T]: PartialEq<[U; N]>`): `<A as PartialEq<B>>::eq(&a, &b)`, the impl named at mono by
     // its trait argument `B`.
+    // A concrete left operand meeting a type parameter through a where-clause on the concrete type
+    // (`fn f<U>(a: i64, u: &U) where i64: PartialEq<U> { a == *u }`, Rust's `<i64 as PartialEq<U>>::eq`): the
+    // clause answers, whatever the left's shape, and mono names the impl at U's argument.
+    const bool where_open = (op == "==" || op == "!=") && lt && rt && type_is_concrete(lt) && !type_is_concrete(rt) &&
+                            !has_lit_var_(lt) && !has_lit_var_(rt) && TypeRef(rt).kind() == LogosType::Kind::TypeVar;
     if ((op == "==" || op == "!=") && lt && rt && !types_equal(lt, rt) && !is_lit_var_(rt) &&
-        type_is_concrete(lt) && type_is_concrete(rt) && !(is_numeric(lt) && is_numeric(rt))) {
+        type_is_concrete(lt) && (type_is_concrete(rt) || where_open) &&
+        (where_open || !(is_numeric(lt) && is_numeric(rt)))) {
         // A nominal type, a reference, a slice or an array (a raw pointer's `==` stays the address's).
         using K = LogosType::Kind;
         const K lk = TypeRef(lt).kind();
-        const bool shaped = lk == K::Struct || lk == K::Enum || lk == K::ZonedStruct || is_ref_like(lk) ||
+        const bool shaped = where_open || lk == K::Struct || lk == K::Enum || lk == K::ZonedStruct || is_ref_like(lk) ||
                             (TypeRef(lt).elem() && lk != K::Ptr);
         // Rust's `impl PartialEq<[U; N]> for &[T]` is the `[T]` impl in Logos (an impl for
         // `&[T]` is keyed as the one for `[T]`): `&[T] == B` with `[T]: PartialEq<B>` takes
