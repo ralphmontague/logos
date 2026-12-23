@@ -14,6 +14,8 @@
 #include <logos/writ/arena_string.hpp>
 #include <logos/writ/any_val.hpp>
 #include <logos/writ/type_codes.hpp>
+#include <logos/writ/tiny_object_map.hpp>
+#include <logos/writ/varint.hpp>
 
 #include <cstdio>
 
@@ -76,6 +78,30 @@ int main() {
     auto bad = binary_decode(enc->data(), enc->size() / 2);
     CHECK(!bad.has_value(), 21);
 
-    std::printf("writ binary codec (encode/decode roundtrip + idempotent + bounds): OK\n");
+    // A tiny map's schema code at the format's 56-bit edge round-trips; one past it is refused
+    // (binary_encode: unencodable), not written corrupt. Before: varint_encode took n = 8 for a
+    // value >= 2^56, wrote 9 bytes into an 8-byte buffer and a prefix byte of 248 + 8 = 0, so
+    // the code read back as something else.
+    {
+        uint8_t vb[VARINT_MAX_BYTES];
+        CHECK(varint_encode(VARINT_MAX, vb) == 8 && vb[0] == 255, 22);
+        CHECK(varint_decode(vb).value == VARINT_MAX && varint_decode(vb).bytes_read == 8, 23);
+        for (uint64_t code : {VARINT_MAX, VARINT_MAX + 1, ~uint64_t(0)}) {
+            auto de = WritCtr::make(); CHECK(de.has_value(), 24);
+            auto tm = TinyObjectMap::create(de->arena(), 4); CHECK(tm.has_value(), 25);
+            (*tm)->set_schema_type_code(code);
+            AnyVal tr; tr.set_ref(*tm); de->set_root(tr);
+            auto te = binary_encode(*de);
+            if (code <= VARINT_MAX) {
+                CHECK(te.has_value(), 26);
+                auto td = binary_decode(te->data(), te->size()); CHECK(td.has_value(), 27);
+                CHECK(td->root().is_ref() && reinterpret_cast<const TinyObjectMap*>(td->root().resolve())->schema_type_code() == code, 28);
+            } else {
+                CHECK(!te.has_value() && te.error().code() == uint64_t(ErrCode::unencodable), 29);
+            }
+        }
+    }
+
+    std::printf("writ binary codec (encode/decode roundtrip + idempotent + bounds + 56-bit codes): OK\n");
     return 0;
 }
