@@ -1,0 +1,6 @@
+exit: 0
+stdout:
+true false false true
+true false true false
+false true
+3 1
