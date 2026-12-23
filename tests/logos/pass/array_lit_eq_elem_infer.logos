@@ -1,0 +1,25 @@
+// A compared array, slice or tuple literal takes its `{integer}` elements from the other operand (rustc:
+// `T: PartialEq<U>`, at an integer `T` only `U = T`): `a == [3, 4]` with `a: [i64; 2]` was `false` (the
+// literal defaulted to [i32; 2] and two layouts were compared), and `[3, 4] == a` left mono no impl. An
+// array meets a slice (`[T; N]: PartialEq<[U]>`, `PartialEq<&[U]>`, `PartialEq<&mut [U]>`), and a
+// literal slice a Vec through the one impl that holds (`&[T]: PartialEq<Vec<U>>` at T = i64).
+// rustc 1.100.1 --edition 2024 prints the .expected stdout (the Rust twin is this text without the
+// package and use lines).
+package array_lit_eq_elem_infer;
+use logos.std.fmt; use logos.mem.collections.vec;
+fn main() {
+    let a: [i64; 2] = [3, 4];
+    let b = [3, 4];
+    println!("{} {} {} {} {}", a == [3, 4], [3, 4] == a, a != [3, 4], a == [3, 5], a == b);
+    let c: [u8; 3] = [1, 2, 255];
+    let t: (i64, u8) = (1, 2);
+    println!("{} {} {}", c == [1, 2, 255], t == (1, 2), (1, [3, 4]) == (1i64, a));
+    let v: Vec<i64> = vec![3, 4];
+    let s: &[i64] = &v;
+    println!("{} {} {} {} {}", s == [3, 4], s == &[3, 4], [3, 4] == s, &[3, 4] == s, &a == &[3, 4]);
+    println!("{} {} {} {}", a == *s, a == s, &a == s, a != &v[1..]);
+    let m: &mut [i64] = &mut [3, 4];
+    println!("{} {}", a == m, m == a);
+    let w: Vec<u8> = vec![7];
+    println!("{} {} {}", &[3, 4][..] == v, &[3, 4][..] != v, &[7][..] == w);
+}
