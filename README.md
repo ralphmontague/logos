@@ -56,7 +56,7 @@ they belong to (`tests/groups.rules`), L2 everything else.
 scripts/lt task new mytask /bc_/ tests_name   # L0: names or /regexes/
 scripts/lt run --level 1 --upto               # L0, then L1
 scripts/lt run --all                          # everything
-scripts/lt run --group borrow_checker         # one group
+scripts/lt run --group @borrow_checker        # a scope (a union of groups)
 scripts/lt show TEST --output                 # a test's history and output
 ```
 

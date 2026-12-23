@@ -351,6 +351,10 @@ SINGLETONS = {
         T('logos_00_root_coord_lint',
           ['{tsrc}/root_coord_lint.sh', '{src}'],
           'logos;lint;suite_lint;tier_commit', timeout=60),
+        # ONE BROAD GROUP MAKES EVERY L1 THE WHOLE SUITE
+        T('logos_00_groups_rules_lint',
+          ['{python3}', '{tsrc}/groups_rules_lint.py', '{src}', '{build}'],
+          'logos;lint;suite_lint;tier_commit', timeout=120),
         # A CENSUS NOBODY GATES IS A DOCUMENT ABOUT THE PAST
         T('logos_00_census_pin',
           ['{tsrc}/census_pin_gate.sh', '{src}', '{src}/docs/deem-interpreter-deletion-census.md', '{src}/scripts/lt_discover.py', '{build}'],
