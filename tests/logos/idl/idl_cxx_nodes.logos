@@ -29,6 +29,15 @@ pub schema enum Expr : category(0x0005000000000420) {
 
 export Expr;
 
+// Fields named as the generated classes' members (`S::Ref`, `idl_borrow()`, `idl_own()`, the
+// older `view`, `id`): a getter keeps the field's name unless a member has it, and then gets `_`.
+// Before: the borrowed twins' conversions were `borrow()` / `own()`, and a field `own` made the
+// header ill-formed (`own()` cannot be overloaded with `own()`).
+pub schema Names : code(0x0005000000000424) {
+    own: i64 = 0, borrow: i64 = 1, Ref: i64 = 2, id: i64 = 3, view: i64 = 4, idl_own: i64 = 5,
+}
+export Names;
+
 // A node's document as an edge to it.
 fn edge(m: &WMap<Wu6, WAny>) -> WRef<Expr> {
     let p: i64 = m as *const WMap<Wu6, WAny> as i64;

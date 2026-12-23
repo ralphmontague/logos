@@ -431,23 +431,30 @@ must outlive the borrowed view.
   meets the `SchemaView` / `SumView` concepts by accident.
 - **`--cxx`.** Each schema `S` has a nested `S::Ref`, which holds a `TinyMapRef`:
   - its getters are `S`'s getters, and each returns its child borrowed (`WireRef<T>::type`);
-  - it has `view(Object)`, `own()`, `id()` (the node's address) and `==` (the same node);
+  - it has `view(Object)`, `idl_own()`, `id()` (the node's address) and `==` (the same node);
   - default-constructed, it is null, and `explicit operator bool` says whether it holds a node;
   - it has no setters: a document is changed through its owning views.
 
   Each schema enum `U` has `U::Ref`, which holds one variant's `::Ref`. It has `kind()`,
   `get_if<V::Ref>()`, an exhaustive `visit` over the variants' `::Ref`, `idl_map()`
-  (a `TinyMapRef`), `view`, `idl_read`, `own()`, `id()` and `==`. On both, `s.borrow()` is free.
+  (a `TinyMapRef`), `view`, `idl_read`, `idl_own()`, `id()` and `==`. On both, `s.idl_borrow()` is free.
   `WireRef<T>` maps a field's type to what a borrowed getter returns:
   - a schema to `S::Ref`, a sum to `U::Ref`;
-  - `WSeq<T>` to `SeqRef<T>`, which has `size`, `[]` and forward iterators;
+  - `WSeq<T>` to `SeqRef<T>`, which has `size`, `[]` and forward iterators (`Seq::idl_borrow()`,
+    `SeqRef::idl_own()`);
   - `WDict<V>` to `DictRef<V>`;
   - `Option` and `Result` to the same wrappers around their borrowed types;
   - a scalar, or a `std::string_view` read without a view, to itself.
 
   The borrowed classes come after every owning class in the header. Naming `WireRef<T>::type`
   in a declaration selects on T's concept, and an incomplete T would fail it once and for all.
-- **Probe:** `LOGOS_IDL_BORROWED_VIEWS 1` in `logos/idl/runtime.hpp`.
+- **Member names.** A generated class's own members are reserved: `make`, `view`, `id`, `Ref`,
+  `idl_borrow`, `idl_own` and the `idl_` data members. A field with one of those names reads as
+  `name_()` (its setter stays `set_name`). The `idl_` prefix on the conversions keeps every other
+  field name as written: the first cut named them `borrow()` / `own()`, and Memoria's wire-stable
+  field `own` made the header ill-formed. writ's classes keep `borrow()` / `own()`, since no field
+  meets them there.
+- **Probe:** `LOGOS_IDL_BORROWED_VIEWS 2` in `logos/idl/runtime.hpp` (1 had `borrow()` / `own()`).
 - **Tests:** logos_09_idl_cxx (`idl_cxx_nodes_client.cpp`). It evaluates the expression tree
   through `Expr::Ref` and checks the document's ref count unchanged at every leaf. It also checks
   that the borrowed root is the same node as the `view()` one, that the null refs are null, that
