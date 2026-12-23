@@ -1,0 +1,20 @@
+package ordering_scmp_i8;
+// `match a.cmp(&b)` on i64 is one `llvm.scmp.i8.i64` switched on -1 / 0: `Ordering` is Rust's
+// `#[repr(i8)]` -1 / 0 / 1, the value the intrinsic returns. Before: the tags were 0 / 1 / 2, so
+// `cmp` became two selects of an i32 (the 0 / 1 / 2 remap) and a switch on those; a B-tree node
+// search (BTreeMap::insert) paid it per key.
+use logos.lang.cmp;
+#[inline(never)]
+pub fn find(xs: &[i64], k: i64) -> usize {
+    let mut i: usize = 0;
+    while i < xs.len() {
+        match xs[i].cmp(&k) {
+            Ordering::Less => { }
+            Ordering::Equal => { return i; }
+            Ordering::Greater => { return i + 100; }
+        }
+        i += 1;
+    }
+    return xs.len();
+}
+fn main() -> i32 { let v: [i64; 3] = [1, 5, 9]; return find(&v, 5) as i32; }
