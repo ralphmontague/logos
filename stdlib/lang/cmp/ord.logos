@@ -12,13 +12,17 @@ use logos.lang.marker;  // Infallible
 use logos.lang.arith;
 
 /// The result of a total-order comparison between two values.
+///
+/// Rust's layout: an `i8` of -1 / 0 / 1, so `Ordering::Less as i32 == -1` and a three-way
+/// compare is one `llvm.scmp` (no 0 / 1 / 2 remap before a `match`).
+#[repr(i8)]
 pub enum Ordering {
     /// The first value is less than the second.
-    Less,
+    Less = -1,
     /// The two values are equal.
-    Equal,
+    Equal = 0,
     /// The first value is greater than the second.
-    Greater,
+    Greater = 1,
 }
 
 impl Ordering {
@@ -106,24 +110,16 @@ pub fn cmp_opt_is_ge(o: Option<Ordering>) -> bool {
 
 // Rust core derives these for Ordering: `a.cmp(&b) == Ordering::Less`.
 impl PartialEq for Ordering {
-    #[inline] fn eq(&self, other: &Ordering) -> bool {
-        match self {
-            Ordering::Less => { match other { Ordering::Less => { return true; } _ => { return false; } } }
-            Ordering::Equal => { match other { Ordering::Equal => { return true; } _ => { return false; } } }
-            Ordering::Greater => { match other { Ordering::Greater => { return true; } _ => { return false; } } }
-        }
-    }
+    #[inline] fn eq(&self, other: &Ordering) -> bool { return (*self as i8) == (*other as i8); }
 }
 // The rest of Rust's `#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]`
 // on Ordering (Hash is in logos.lang.hash). Order is declaration order:
-// Less < Equal < Greater (Rust's discriminants -1, 0, 1).
+// Less < Equal < Greater (the discriminants -1, 0, 1, as Rust's).
 impl Copy for Ordering {}
 impl Clone for Ordering { #[inline] fn clone(&self) -> Ordering { return *self; } }
 impl Eq for Ordering {}
 /// The discriminant Rust gives the variant: -1, 0, 1.
-pub fn ordering_rank(o: Ordering) -> i8 {
-    match o { Ordering::Less => { return -1i8; } Ordering::Equal => { return 0i8; } Ordering::Greater => { return 1i8; } }
-}
+#[inline] pub fn ordering_rank(o: Ordering) -> i8 { return o as i8; }
 impl Ord for Ordering {
     #[inline] fn cmp(&self, other: &Self) -> Ordering { return ordering_rank(*self).cmp(&ordering_rank(*other)); }
 }

@@ -1,0 +1,23 @@
+// `Ordering` has Rust's layout: `#[repr(i8)]`, Less = -1, Equal = 0, Greater = 1. A cast reads
+// those discriminants, the type is one byte, and the derived-order impls (`==`, `cmp`, `<`, hash
+// rank) agree with them. Before: the enum had the default tags 0 / 1 / 2, so `Ordering::Less as
+// i32` was 0 (Rust: -1), and every three-way compare was remapped to 0 / 1 / 2 before a `match`
+// (no `llvm.scmp`; see tests/logos/ir/ordering_scmp_i8).
+// rustc 1.100.1 --edition 2024 prints the .expected stdout (the Rust twin is this text with
+// `use std::cmp::Ordering;` for the package and use lines, and `std::mem::size_of` for
+// `logos.lang.mem::size_of`).
+package ordering_repr_i8_discriminants;
+use logos.std.fmt; use logos.lang.cmp; use logos.lang.mem;
+fn tag(o: Ordering) -> i64 { return o as i64; }
+fn main() {
+    println!("{} {} {}", Ordering::Less as i32, Ordering::Equal as i32, Ordering::Greater as i32);
+    println!("{} {} {}", 3i64.cmp(&5) as i8, 5u8.cmp(&5) as i8, "b".cmp("a") as i8);
+    println!("size {}", logos.lang.mem::size_of::<Ordering>());
+    let v: [i64; 4] = [9, -2, 7, 7];
+    let mut s: i64 = 0;
+    let mut i: usize = 0;
+    while i + 1 < v.len() { s = s * 10 + tag(v[i].cmp(&v[i + 1])) + 1; i += 1; }
+    println!("pairs {}", s);
+    println!("{} {} {}", Ordering::Less < Ordering::Greater, Ordering::Equal.cmp(&Ordering::Less) as i8, Ordering::Greater.reverse() as i8);
+    println!("{} {}", Ordering::Less == 1i32.cmp(&2), Ordering::Equal != Ordering::Greater);
+}

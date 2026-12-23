@@ -1,0 +1,5 @@
+; find: the three-way compare is llvm.scmp returning i8, switched on its -1 / 0 values.
+; CHECK-LABEL: define {{.*}}@"ordering_scmp_i8$find__f__slice_i64__i64"(
+; CHECK-NOT: select i1 %{{[^,]+}}, i32 2, i32 1
+; CHECK: call {{.*}}i8 @llvm.scmp.i8.i64(
+; CHECK-NEXT: switch i8 %{{[^,]+}}, label
