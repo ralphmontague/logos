@@ -34,10 +34,13 @@
 // Feature probe: borrowed views (no ref on the document's holder, the document outlives
 // them). Each generated schema `S` and schema enum `U` has a nested `S::Ref` / `U::Ref`
 // with the same getters (`visit`, `get_if`, `kind`, `idl_map` on a sum's), whose children
-// are borrowed too (WireRef<T>: a schema's `::Ref`, SeqRef<T>, DictRef<V>); `s.borrow()`
-// (free) and `r.own()` (a ref) convert. logos::writ has TinyMapRef, ArrayRef, MapRef,
-// StringRef, OrdMapRef (View<Obj, false>).
-#define LOGOS_IDL_BORROWED_VIEWS 1
+// are borrowed too (WireRef<T>: a schema's `::Ref`, SeqRef<T>, DictRef<V>); `s.idl_borrow()`
+// (free) and `r.idl_own()` (a ref) convert, on Seq / Dict / SeqRef / DictRef too. The `idl_`
+// prefix keeps them off a field's getter (a field named `own` reads as `own()`). logos::writ
+// has TinyMapRef, ArrayRef, MapRef, StringRef, OrdMapRef (View<Obj, false>), whose
+// `borrow()` / `own()` are unprefixed (no field meets them).
+// 1: the conversions were `borrow()` / `own()` (cc59bb94b), which a field of that name broke.
+#define LOGOS_IDL_BORROWED_VIEWS 2
 
 #include <logos/writ/clone.hpp>
 #include <logos/writ/document.hpp>
@@ -282,7 +285,7 @@ public:
     }
     const logos::writ::ArrayView& array() const noexcept { return a_; }
     /// The borrowed sequence (free; the document outlives it).
-    SeqRef<T> borrow() const noexcept;
+    SeqRef<T> idl_borrow() const noexcept;
 private:
     logos::writ::ArrayView a_;
 };
@@ -365,7 +368,7 @@ public:
     iterator begin() const noexcept { return iterator(this, 0); }
     iterator end() const noexcept { return iterator(this, size()); }
     /// The owning sequence (a ref on the document).
-    Seq<T> own() const noexcept { return Seq<T>(a_.own()); }
+    Seq<T> idl_own() const noexcept { return Seq<T>(a_.own()); }
     const logos::writ::ArrayRef& array() const noexcept { return a_; }
 private:
     logos::writ::ArrayRef a_;
@@ -397,7 +400,7 @@ public:
     }
     const logos::writ::MapView& map() const noexcept { return m_; }
     /// The borrowed map (free; the document outlives it).
-    DictRef<V> borrow() const noexcept;
+    DictRef<V> idl_borrow() const noexcept;
 private:
     logos::writ::MapView m_;
 };
@@ -414,7 +417,7 @@ public:
         return WireRef<V>::read(m_.get(k), m_.holder());
     }
     /// The owning map (a ref on the document).
-    Dict<V> own() const noexcept { return Dict<V>(m_.own()); }
+    Dict<V> idl_own() const noexcept { return Dict<V>(m_.own()); }
     const logos::writ::MapRef& map() const noexcept { return m_; }
 private:
     logos::writ::MapRef m_;
@@ -424,8 +427,8 @@ template <typename V> struct WireRef<Dict<V>> {
     static type read(AnyVal v, MemHolder* h) noexcept { return DictRef<V>(logos::writ::as_map_ref(v, h)); }
 };
 
-template <typename T> SeqRef<T> Seq<T>::borrow() const noexcept { return SeqRef<T>(a_.borrow()); }
-template <typename V> DictRef<V> Dict<V>::borrow() const noexcept { return DictRef<V>(m_.borrow()); }
+template <typename T> SeqRef<T> Seq<T>::idl_borrow() const noexcept { return SeqRef<T>(a_.borrow()); }
+template <typename V> DictRef<V> Dict<V>::idl_borrow() const noexcept { return DictRef<V>(m_.borrow()); }
 
 template <typename V> struct Wire<Dict<V>> {
     static Dict<V> read(AnyVal v, MemHolder* h) noexcept { return Dict<V>(logos::writ::as_map(v, h)); }

@@ -148,7 +148,9 @@ const std::set<std::string>& cxx_keywords() {
         "template", "this", "thread_local", "throw", "true", "try", "typedef", "typeid", "typename", "union",
         "unsigned", "using", "virtual", "void", "volatile", "wchar_t", "while", "xor", "xor_eq",
         // the generated classes' own members
-        "make", "view", "id", "idl_code", "idl_required", "idl_map_", "idl_ch_", "idl_id_"};
+        "make", "view", "id", "idl_code", "idl_required", "idl_map_", "idl_ch_", "idl_id_",
+        // the borrowed twins' (`S::Ref`, `idl_borrow()`, `idl_own()`): a field named `own` keeps its name
+        "Ref", "idl_borrow", "idl_own"};
     return k;
 }
 
@@ -473,7 +475,7 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
                              "    static std::optional<{}> view(const ::logos::writ::Object& o) noexcept;\n"
                              "    /// This view borrowed: no ref on the document, which must outlive it.\n"
                              "    struct Ref;\n"
-                             "    Ref borrow() const noexcept;\n"
+                             "    Ref idl_borrow() const noexcept;\n"
                              "{}}};\n}}  // namespace {}\n\n",
                              ns, s.display, head(s.ty, "struct"), s.code, required, q, q, members, ns);
         refviews += std::format("namespace {} {{\n/// The schema `{}` borrowed (LOGOS_IDL_BORROWED_VIEWS): its getters, no ref on the\n"
@@ -491,7 +493,7 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
                                 "    /// The same node.\n"
                                 "    friend bool operator==(const Ref& a, const Ref& b) noexcept {{ return a.id() == b.id(); }}\n"
                                 "    /// The owning view (a ref on the document).\n"
-                                "    {} own() const noexcept;\n"
+                                "    {} idl_own() const noexcept;\n"
                                 "{}}};\n}}  // namespace {}\n\n",
                                 ns, s.display, local(s.ty), s.code, required, q, rmembers, ns);
         defs += std::format("inline auto {}::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<{}> {{\n"
@@ -502,8 +504,8 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
                             "    auto m = o.try_tiny_map();\n"
                             "    if (!m || m->schema_type_code() != idl_code || (m->bitmap() & idl_required) != idl_required) return std::nullopt;\n"
                             "    return {}{{*m}};\n}}\n"
-                            "inline auto {}::borrow() const noexcept -> {}::Ref {{ return {}::Ref{{idl_map_.borrow()}}; }}\n"
-                            "inline auto {}::Ref::own() const noexcept -> {} {{ return {}{{idl_map_.own()}}; }}\n"
+                            "inline auto {}::idl_borrow() const noexcept -> {}::Ref {{ return {}::Ref{{idl_map_.borrow()}}; }}\n"
+                            "inline auto {}::Ref::idl_own() const noexcept -> {} {{ return {}{{idl_map_.own()}}; }}\n"
                             "inline auto {}::Ref::view(const ::logos::writ::Object& o) noexcept -> std::optional<{}::Ref> {{\n"
                             "    if (!o.is_tiny_map()) return std::nullopt;\n"
                             "    auto m = o.as_tiny_map_ref();\n"
@@ -542,8 +544,8 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
             rread_cases += std::format("        case {:#x}ull: return {}::Ref{{{}::Ref{{m}}}};\n", v.code, q, vq);
             rview_cases += std::format("        case {:#x}ull: if (auto v = {}::Ref::view(o)) return {}::Ref{{*v}}; return std::nullopt;\n",
                                        v.code, vq, q);
-            borrow_cases += std::format("        case {}: return {}::Ref{{std::get_if<{}>(&idl_v_)->borrow()}};\n", ix, q, ix);
-            own_cases += std::format("        case {}: return {}{{std::get_if<{}>(&idl_v_)->own()}};\n", ix, q, ix);
+            borrow_cases += std::format("        case {}: return {}::Ref{{std::get_if<{}>(&idl_v_)->idl_borrow()}};\n", ix, q, ix);
+            own_cases += std::format("        case {}: return {}{{std::get_if<{}>(&idl_v_)->idl_own()}};\n", ix, q, ix);
         }
         const std::string ns = ns_of(su.ty.name);
         sumtext += std::format(
@@ -574,7 +576,7 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
             "    }}\n"
             "    /// This sum borrowed: no ref on the document, which must outlive it.\n"
             "    struct Ref;\n"
-            "    Ref borrow() const noexcept;\n"
+            "    Ref idl_borrow() const noexcept;\n"
             "}};\n}}  // namespace {}\n\n",
             ns, su.display, name, su.category, kinds, alts, name, ctors, q, q, checks, cases, ns);
         sumrefs += std::format(
@@ -602,7 +604,7 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
             "    /// `m` as the variant its code names; no variant otherwise.\n"
             "    static Ref idl_read(const ::logos::writ::TinyMapRef& m) noexcept;\n"
             "    /// The owning sum (a ref on the document).\n"
-            "    {} own() const noexcept;\n"
+            "    {} idl_own() const noexcept;\n"
             "    /// `f` called with the variant held, as the owning sum's `visit`, over the borrowed views.\n"
             "    template <typename F> decltype(auto) visit(F&& f) const {{\n{}"
             "        switch (idl_v_.index()) {{\n{}        default: ::logos::idl::detail::empty_visit();\n        }}\n"
@@ -620,9 +622,9 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
                             "    auto m = o.try_tiny_map();\n"
                             "    if (!m) return std::nullopt;\n"
                             "    switch (m->schema_type_code()) {{\n{4}        default: return std::nullopt;\n    }}\n}}\n"
-                            "inline auto {0}::borrow() const noexcept -> {0}::Ref {{\n"
+                            "inline auto {0}::idl_borrow() const noexcept -> {0}::Ref {{\n"
                             "    switch (idl_v_.index()) {{\n{5}        default: return {0}::Ref{{}};\n    }}\n}}\n"
-                            "inline auto {0}::Ref::own() const noexcept -> {0} {{\n"
+                            "inline auto {0}::Ref::idl_own() const noexcept -> {0} {{\n"
                             "    switch (idl_v_.index()) {{\n{6}        default: return {0}{{}};\n    }}\n}}\n"
                             "inline auto {0}::Ref::kind() const noexcept -> std::optional<Kind> {{\n"
                             "    switch (idl_v_.index()) {{\n{1}        default: return std::nullopt;\n    }}\n}}\n"

@@ -64,9 +64,9 @@ int main() {
     std::printf("logos built %s = %" PRId64 " kind %s\n", show(*root).c_str(), eval(*root),
                 root->kind() == Expr::Kind::A ? "A" : "other");
 
-    // Borrowed: the root through `borrow()` and through `Expr::Ref::view`, the same node.
+    // Borrowed: the root through `idl_borrow()` and through `Expr::Ref::view`, the same node.
     {
-        const Expr::Ref br = root->borrow();
+        const Expr::Ref br = root->idl_borrow();
         const auto bv = Expr::Ref::view(doc->root_object());
         g_refs = br.idl_map().holder()->use_count();
         const int64_t v = eval_ref(br);
@@ -76,7 +76,7 @@ int main() {
         const idl_nodes::Num::Ref no_num;
         std::printf("borrowed = %" PRId64 " kind %s, same node %s, refs taken %s, null %s %s, own %s\n", v,
                     br.kind() == Expr::Kind::A ? "A" : "other", same ? "yes" : "no", g_refs_moved ? "some" : "none",
-                    none ? "set" : "null", no_num ? "set" : "null", eval(br.own()) == v ? "agrees" : "differs");
+                    none ? "set" : "null", no_num ? "set" : "null", eval(br.idl_own()) == v ? "agrees" : "differs");
     }
 
     // A tree built here, evaluated there: -(5 + 7) = -12.
@@ -104,10 +104,23 @@ int main() {
         auto ints = logos::idl::Seq<int64_t>::make(own).get();
         for (int64_t k = 1; k <= 4; ++k) (void)ints.push_back(k * 10);
         int64_t t = 0, u = 0;
-        for (const idl_nodes::Num::Ref& x : nums.borrow()) t += x.v();
-        for (int64_t x : ints.borrow()) u += x;
-        std::printf("seq borrowed: %" PRId64 " over %" PRIu64 ", %" PRId64 " over %" PRIu64 "\n", t, nums.borrow().size(), u,
-                    ints.borrow().size());
+        for (const idl_nodes::Num::Ref& x : nums.idl_borrow()) t += x.v();
+        for (int64_t x : ints.idl_borrow()) u += x;
+        std::printf("seq borrowed: %" PRId64 " over %" PRIu64 ", %" PRId64 " over %" PRIu64 "\n", t, nums.idl_borrow().size(), u,
+                    ints.idl_borrow().size());
+    }
+
+    // Fields named `own`, `borrow`, `Ref`, `id`, `view`, `idl_own`: `own()` and `borrow()` keep
+    // their names, the rest (generated members' names) read with a `_`; the same on `Names::Ref`.
+    {
+        auto nm = idl_nodes::Names::make(own).get();
+        (void)nm.set_own(1); (void)nm.set_borrow(2); (void)nm.set_Ref(3);
+        (void)nm.set_id(4); (void)nm.set_view(5); (void)nm.set_idl_own(6);
+        const idl_nodes::Names::Ref r = nm.idl_borrow();
+        const int64_t b = r.own() + r.borrow() + r.Ref_() + r.id_() + r.view_() + r.idl_own_();
+        std::printf("names: own %" PRId64 " borrow %" PRId64 " Ref %" PRId64 " id %" PRId64 " view %" PRId64
+                    " idl_own %" PRId64 ", borrowed sum %" PRId64 ", own again %" PRId64 "\n",
+                    nm.own(), nm.borrow(), nm.Ref_(), nm.id_(), nm.view_(), nm.idl_own_(), b, r.idl_own().own());
     }
     return 0;
 }
