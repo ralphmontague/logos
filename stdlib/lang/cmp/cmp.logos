@@ -200,6 +200,17 @@ pub fn slice_eq_by<T: PartialEq<U>, U>(a: &[T], b: &[U]) -> bool {
 impl<T: PartialEq<U>, U, const N: usize> PartialEq<[U; N]> for [T] {
     fn eq(&self, other: &[U; N]) -> bool { let o: &[U] = other; return slice_eq_by(self, o); }
 }
+// An array against a slice (Rust's `impl<T: PartialEq<U>, U, const N: usize> PartialEq<[U]> for [T; N]` and
+// its `&[U]`, `&mut [U]` forms; `&[T; N] == &[U]` is the by-reference blanket's, through the first).
+impl<T: PartialEq<U>, U, const N: usize> PartialEq<[U]> for [T; N] {
+    fn eq(&self, other: &[U]) -> bool { let s: &[T] = self; return slice_eq_by(s, other); }
+}
+impl<'b, T: PartialEq<U>, U, const N: usize> PartialEq<&'b [U]> for [T; N] {
+    fn eq(&self, other: &&'b [U]) -> bool { let s: &[T] = self; return slice_eq_by(s, *other); }
+}
+impl<'b, T: PartialEq<U>, U, const N: usize> PartialEq<&'b mut [U]> for [T; N] {
+    fn eq(&self, other: &&'b mut [U]) -> bool { let s: &[T] = self; let o: &[U] = *other; return slice_eq_by(s, o); }
+}
 
 /// Element-wise equality of two slices (Rust's `impl PartialEq for [T]`): equal
 /// lengths and `a[i] == b[i]` for every `i`. The lowering of `==` / `!=` over

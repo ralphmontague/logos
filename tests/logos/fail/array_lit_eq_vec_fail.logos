@@ -1,0 +1,8 @@
+// No array compares with a Vec (rustc 1.100.1: E0277 "can't compare `[{integer}; 2]` with `Vec<i64>`"); the
+// literal's `{integer}` elements had defaulted to i32 and mono found no impl to call.
+package t;
+use logos.std.fmt; use logos.mem.collections.vec;
+fn main() {
+    let v: Vec<i64> = vec![3, 4];
+    println!("{}", [3, 4] == v);
+}

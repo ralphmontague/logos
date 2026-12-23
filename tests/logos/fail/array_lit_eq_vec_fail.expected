@@ -1,0 +1,1 @@
+can't compare `[{integer}; 2]` with `Vec<i64>` (E0277)

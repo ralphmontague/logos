@@ -3606,6 +3606,50 @@ lir::LExprPtr SemaChecker::lower_binop(TinyMapView node) {
         if (is_lit_var_(expr_type(lhs))) builder().retype_expr(lhs, lit_resolve_(expr_type(lhs)));
         if (is_lit_var_(expr_type(rhs))) builder().retype_expr(rhs, lit_resolve_(expr_type(rhs)));
     }
+    // The same inside a compared sequence or tuple: `a == [3, 4]` with `a: [i64; 2]`, `[3, 4] == a`,
+    // `s == [3, 4]` with `s: &[i64]` (Rust: `T: PartialEq<U>`, which at an integer `T` is only `U = T`).
+    // The literal's `{integer}` elements are the other operand's; left to default to i32, the two
+    // layouts were compared as unequal values (`false`), or no impl answered at mono.
+    if (cmp_op_ && lhs && rhs && (has_lit_var_(expr_type(lhs)) || has_lit_var_(expr_type(rhs)))) {
+        auto peel = [](TypeRef t) {
+            while (t && (t.kind() == LogosType::Kind::Ref || t.kind() == LogosType::Kind::MutRef)) t = t.pointee();
+            return t;
+        };
+        TypeRef lp = peel(lit_resolve_(expr_type(lhs))), rp = peel(lit_resolve_(expr_type(rhs)));
+        const bool seqs = lp && rp && TypeRef(lp).kind() != LogosType::Kind::Ptr &&
+                          TypeRef(rp).kind() != LogosType::Kind::Ptr && TypeRef(lp).elem() && TypeRef(rp).elem();
+        const bool tuples = lp && rp && TypeRef(lp).kind() == LogosType::Kind::Tuple &&
+                            TypeRef(rp).kind() == LogosType::Kind::Tuple;
+        bool solved = (seqs || tuples) && lit_solve_struct_(lp, rp);
+        // Otherwise the impl decides, as rustc's selection does (`&[3, 4][..] == v` with `v: Vec<i64>`: of
+        // `impl<T: PartialEq<U>, U> PartialEq<Vec<U>> for &[T]`, only `T = i64` holds).
+        TypeRef lz = lit_zonk_(expr_type(lhs)), rz = lit_zonk_(expr_type(rhs));
+        const LangItem* pe = lang_item("partial_eq");
+        if (!solved && pe && (op == "==" || op == "!=") && !is_lit_var_(lz) && !is_lit_var_(rz) &&
+            has_lit_var_(lz) != has_lit_var_(rz)) {
+            const std::string pid = defs_.path(impl_trait_id(pe->name));
+            // No integer type at all lets an impl hold (`[3, 4] == v`: no array is comparable with a Vec):
+            // rustc's E0277, where defaulting the literal to i32 left mono no impl to call. Judged for
+            // operands that are no reference only (the by-reference forms pass through their blanket).
+            bool any = false;
+            const bool enumerated = lit_each_assignment_(lz, {rz}, [&](TypeRef zs, const std::vector<TypeRef>& za) {
+                any = obl::select(obl_table_now_(), obl_env_(), pid, zs, za).holds();
+                return !any;
+            });
+            if (enumerated && !any && !is_ref_like(TypeRef(lz).kind()) && !is_ref_like(TypeRef(rz).kind())) {
+                error(std::format("can't compare `{}` with `{}` (E0277): no `PartialEq<{}>` for `{}` at any "
+                                  "integer type", type_display(lz), type_display(rz), type_display(rz),
+                                  type_display(lz)));
+                return error_expr();
+            }
+            lit_joint_pick_(pid, lz, {rz});
+            solved = true;
+        }
+        if (solved) {
+            builder().retype_expr(lhs, lit_zonk_(expr_type(lhs)));
+            builder().retype_expr(rhs, lit_zonk_(expr_type(rhs)));
+        }
+    }
     auto lt = expr_type(lhs);
     auto rt = expr_type(rhs);
 
