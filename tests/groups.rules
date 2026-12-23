@@ -22,11 +22,21 @@ soundness	^logos_00_squeue_
 soundness	^logos_00_bc_admit_
 
 # ── borrow checking ─────────────────────────────────────────────────────────
-borrow_checker	label:bc
-borrow_checker	tests/imported/[a-z]+/(borrowck|nll|regions|lifetimes|moves|variance|mir)/
-borrow_checker	tests/logos/(pass|fail)/bc_
-borrow_checker	tests/spec/(pass|fail)/(borrow|region)
-borrow_checker	^dl_
+# Four corners, so a task that touches one does not pull the other three. The
+# native `bc_` fixtures go by a keyword that STARTS a `_` token of the name
+# (`sig` must not catch `assign`); a fixture with none is a loan test.
+bc_loans	tests/imported/[a-z]+/(borrowck|nll|mir)/
+bc_loans	tests/spec/(pass|fail)/borrow
+bc_loans	tests/logos/(pass|fail)/(zone_mut|place_write|branch_merge|reborrow|nll)
+bc_loans	tests/logos/(pass|fail)/bc_(?!([^/.]*_)?(region|selfregion|letregion|lifetime|lt|objlt|selflt|structfldlt|enumpldlt|static|wf|meet|elide|binder|bound|outlive|sig|dcl|variance|move|mv|drop|uninit|consume|patown|own|init|patmove|patsubmove|capmove|guardmove|tupidxmove|esc|dangle|holder|return|ret|fatret|capret|outparam|[a-z]*land(_|$)))
+bc_regions	tests/imported/[a-z]+/(regions|lifetimes|variance)/
+bc_regions	tests/spec/(pass|fail)/region
+bc_regions	tests/logos/(pass|fail)/bc_([^/.]*_)?(region|selfregion|letregion|lifetime|lt|objlt|selflt|structfldlt|enumpldlt|static|wf|meet|elide|binder|bound|outlive|sig|dcl|variance)
+bc_moves	tests/imported/[a-z]+/(moves|move|dropck|drop)/
+bc_moves	tests/logos/(pass|fail)/bc_([^/.]*_)?(move|mv|drop|uninit|consume|patown|own|init|patmove|patsubmove|capmove|guardmove|tupidxmove)
+bc_escapes	tests/logos/(pass|fail)/bc_([^/.]*_)?(esc|dangle|holder|return|ret|fatret|capret|outparam|[a-z]*land(_|$))
+bc_datalog	^dl_
+@borrow_checker	bc_loans bc_regions bc_moves bc_escapes bc_datalog
 
 # ── types, traits, generics ─────────────────────────────────────────────────
 traits	tests/imported/[a-z]+/(traits|methods|self|dyn|object)[a-z-]*/
@@ -51,7 +61,7 @@ enums	tests/(logos|spec)/(pass|fail)/[^/]*(enum|option|result)
 box_rc	tests/(logos|spec)/(pass|fail)/[^/]*(box|_rc|rc_|arc)
 
 # ── stdlib subsystems ───────────────────────────────────────────────────────
-writ	tests/(logos|spec)/(pass|fail)/[^/]*(writ|wmap|warray|wany|datatype)
+writ	tests/(logos|spec)/(pass|fail)/[^/]*(writ(?!e|ten|ing)|wmap|warray|wany|datatype)
 deem	tests/(logos|spec)/(pass|fail)/[^/]*(deem|wql|query|plan_)
 deem	^logos_09_(plan|incr|order|group|ctr|el_|layout|souffle)
 memoria	tests/(logos|spec)/(pass|fail)/[^/]*(memoria|btree|bt_|pdt|ssrle|btfl)
@@ -83,7 +93,12 @@ codegen	label:ir_snapshot
 codegen	tests/(logos|spec)/(pass|fail)/[^/]*(mlirgen|abi|zone|ptr_|raw_)
 metaprog	tests/(logos|spec)/(pass|fail)/[^/]*(quote|metaprog|macro|metacall)
 lforge	label:lforge
-diagnostics	label:suite_diagnostics
+# The diagnostics MACHINERY (format, spans, suggestions, codes), not every
+# refusal: a refusal belongs to the group of what it refuses.
+diagnostics	^logos_09_diag_
+diagnostics	=logos_09_clean_compile_no_diagnostics
+diagnostics	tests/spec/(pass|fail)/[a-z]+_diag_
+diagnostics	tests/(logos|imported/[a-z]+)/fail/[^/]*(suggest|span|note|warn|lint|e0[0-9]{3})
 spec	^tests/spec/
 exhaustive	label:exhaustive
 dyn_exhaustive	label:dyn_exhaustive

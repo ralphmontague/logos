@@ -7875,9 +7875,9 @@ GONE-FILE  stdlib/lcm/deem/facthistory.logos  deleted at P5: FactHistory, the ep
 #                ALL 14770 -> 14771 (+1), NOIMPORTED 10210 -> 10211 (+1) — series where-concrete-op: where_concrete_partial_eq_op.
 #                ALL 14771 -> 14772 (+1), NOIMPORTED 10211 -> 10212 (+1), TIERCOMMIT 172 -> 173 (+1) — series agg-phi-leaves: ir/agg_phi_payload_enum.
 #                ALL 14772 -> 14774 (+2), NOIMPORTED 10212 -> 10214 (+2), TIERCOMMIT 173 -> 174 (+1) — series ordering-repr: pass ordering_repr_i8_discriminants, ir/ordering_scmp_i8.
-REGISTRY-ALL         14774
-REGISTRY-NOIMPORTED  10214
-REGISTRY-TIERCOMMIT  174
+REGISTRY-ALL         14775
+REGISTRY-NOIMPORTED  10215
+REGISTRY-TIERCOMMIT  175
 RENAMED-FIXTURE  tests/imported/fail/regions/regions-creating-enums.logos  tests/imported/pass/regions/regions-creating-enums.logos  `&Ast::Num(3i64)` (no Box in the imported shape) is a promoted constant once const promotion takes enum values; rustc 1.98.1 compiles it, exit 0
 RENAMED-FIXTURE  tests/imported/admit/regions/outlives-with-missing.logos  tests/imported/fail/regions/outlives-with-missing.logos  2026-09-13f: the bc_admits row it carried (lifereg.R17) was CLOSED, so the program leaves the admit shelf and becomes an ordinary fail fixture pinning the undeclared where SUBJECT refused as an unknown type
 RENAMED-FIXTURE  tests/imported/admit/lifetimes/constructor-lifetime-early-binding-error.logos  tests/imported/fail/lifetimes/constructor-lifetime-early-binding-error.logos  2026-09-13f: the bc_admits row it carried (lifereg.R17) was CLOSED, so the program leaves the admit shelf and becomes an ordinary fail fixture pinning a constructor turbofish's lifetime-argument count
