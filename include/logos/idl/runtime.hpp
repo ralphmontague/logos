@@ -31,6 +31,13 @@
 // (`logos-idl --cxx`: its `Kind`, `kind()`, `get_if`, `visit`, `view()`, `idl_read()`;
 // the SumView concept and Wire<SumView> below). Since 0.198.0.
 #define LOGOS_IDL_SUMS 1
+// Feature probe: borrowed views (no ref on the document's holder, the document outlives
+// them). Each generated schema `S` and schema enum `U` has a nested `S::Ref` / `U::Ref`
+// with the same getters (`visit`, `get_if`, `kind`, `idl_map` on a sum's), whose children
+// are borrowed too (WireRef<T>: a schema's `::Ref`, SeqRef<T>, DictRef<V>); `s.borrow()`
+// (free) and `r.own()` (a ref) convert. logos::writ has TinyMapRef, ArrayRef, MapRef,
+// StringRef, OrdMapRef (View<Obj, false>).
+#define LOGOS_IDL_BORROWED_VIEWS 1
 
 #include <logos/writ/clone.hpp>
 #include <logos/writ/document.hpp>
@@ -43,6 +50,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <expected>
+#include <iterator>
 #include <map>
 #include <utility>
 #include <variant>
@@ -252,6 +260,9 @@ template <SumView E> struct Wire<E> {
     }
 };
 
+template <typename T> class SeqRef;
+template <typename V> class DictRef;
+
 // A sequence field (Logos `WSeq<T>`): a view over a document's array.
 template <typename T>
 class Seq {
@@ -270,6 +281,8 @@ public:
         return a_.push_back(v);
     }
     const logos::writ::ArrayView& array() const noexcept { return a_; }
+    /// The borrowed sequence (free; the document outlives it).
+    SeqRef<T> borrow() const noexcept;
 private:
     logos::writ::ArrayView a_;
 };
@@ -280,6 +293,86 @@ template <typename T> struct Wire<Seq<T>> {
         if (x.array().is_null()) return AnyVal{};
         return detail::into(x.array().to_anyval(), x.array().holder(), h);
     }
+};
+
+// ── Borrowed reads ─────────────────────────────────────────────────────────────────
+// WireRef<T>: what a borrowed view's getter answers for a field of type T, and its read.
+// A scalar or a string_view is the same value; a schema, a sum, a sequence or a map is
+// its borrowed view (no ref on the holder: the document outlives it).
+template <typename T> struct WireRef {
+    using type = T;
+    static T read(AnyVal v, MemHolder* h) noexcept { return Wire<T>::read(v, h); }
+};
+template <> struct WireRef<std::string_view> {
+    using type = std::string_view;
+    static std::string_view read(AnyVal v, MemHolder* h) noexcept { return logos::writ::as_string_ref(v, h).view(); }
+};
+template <SchemaView V> struct WireRef<V> {
+    using type = typename V::Ref;
+    static type read(AnyVal v, MemHolder* h) noexcept {
+        auto m = logos::writ::as_tinymap_ref(v, h);
+        if (m.is_null() || m.schema_type_code() != V::idl_code) return type{};
+        return type{m};
+    }
+};
+template <SumView E> struct WireRef<E> {
+    using type = typename E::Ref;
+    static type read(AnyVal v, MemHolder* h) noexcept { return type::idl_read(logos::writ::as_tinymap_ref(v, h)); }
+};
+template <typename T> struct WireRef<std::optional<T>> {
+    using type = std::optional<typename WireRef<T>::type>;
+    static type read(AnyVal v, MemHolder* h) noexcept {
+        if (v.is_null()) return std::nullopt;
+        return WireRef<T>::read(v, h);
+    }
+};
+template <typename T, typename E> struct WireRef<std::expected<T, E>> {
+    using type = std::expected<typename WireRef<T>::type, typename WireRef<E>::type>;
+    static type read(AnyVal v, MemHolder* h) noexcept {
+        auto m = logos::writ::as_tinymap_ref(v, h);
+        if (m.has_key(1) && !m.has_key(0)) return std::unexpected(WireRef<E>::read(m.get(1), h));
+        return WireRef<T>::read(m.get(0), h);
+    }
+};
+
+// A sequence field read borrowed: its elements read borrowed (WireRef<T>).
+template <typename T>
+class SeqRef {
+public:
+    SeqRef() noexcept = default;
+    explicit SeqRef(logos::writ::ArrayRef a) noexcept : a_(a) {}
+    uint64_t size() const noexcept { return a_.size(); }
+    bool empty() const noexcept { return a_.size() == 0; }
+    typename WireRef<T>::type operator[](uint64_t i) const noexcept { return WireRef<T>::read(a_.get(i), a_.holder()); }
+    /// A forward iterator over the elements, each read borrowed (range-for).
+    class iterator {
+    public:
+        using iterator_category = std::forward_iterator_tag;
+        using value_type = typename WireRef<T>::type;
+        using difference_type = std::ptrdiff_t;
+        using pointer = void;
+        using reference = value_type;
+        iterator() noexcept = default;
+        iterator(const SeqRef* s, uint64_t i) noexcept : s_(s), i_(i) {}
+        value_type operator*() const noexcept { return (*s_)[i_]; }
+        iterator& operator++() noexcept { ++i_; return *this; }
+        iterator operator++(int) noexcept { iterator t = *this; ++i_; return t; }
+        friend bool operator==(const iterator& a, const iterator& b) noexcept { return a.i_ == b.i_; }
+    private:
+        const SeqRef* s_ = nullptr;
+        uint64_t i_ = 0;
+    };
+    iterator begin() const noexcept { return iterator(this, 0); }
+    iterator end() const noexcept { return iterator(this, size()); }
+    /// The owning sequence (a ref on the document).
+    Seq<T> own() const noexcept { return Seq<T>(a_.own()); }
+    const logos::writ::ArrayRef& array() const noexcept { return a_; }
+private:
+    logos::writ::ArrayRef a_;
+};
+template <typename T> struct WireRef<Seq<T>> {
+    using type = SeqRef<T>;
+    static type read(AnyVal v, MemHolder* h) noexcept { return SeqRef<T>(logos::writ::as_array_ref(v, h)); }
 };
 
 // A string-keyed map field (Logos `WDict<V>`): a view over a document's map.
@@ -303,9 +396,36 @@ public:
         return m_.put(k, v);
     }
     const logos::writ::MapView& map() const noexcept { return m_; }
+    /// The borrowed map (free; the document outlives it).
+    DictRef<V> borrow() const noexcept;
 private:
     logos::writ::MapView m_;
 };
+
+// A map field read borrowed: its values read borrowed (WireRef<V>).
+template <typename V>
+class DictRef {
+public:
+    DictRef() noexcept = default;
+    explicit DictRef(logos::writ::MapRef m) noexcept : m_(m) {}
+    uint64_t size() const noexcept { return m_.size(); }
+    std::optional<typename WireRef<V>::type> get(std::string_view k) const noexcept {
+        if (!m_.has(k)) return std::nullopt;
+        return WireRef<V>::read(m_.get(k), m_.holder());
+    }
+    /// The owning map (a ref on the document).
+    Dict<V> own() const noexcept { return Dict<V>(m_.own()); }
+    const logos::writ::MapRef& map() const noexcept { return m_; }
+private:
+    logos::writ::MapRef m_;
+};
+template <typename V> struct WireRef<Dict<V>> {
+    using type = DictRef<V>;
+    static type read(AnyVal v, MemHolder* h) noexcept { return DictRef<V>(logos::writ::as_map_ref(v, h)); }
+};
+
+template <typename T> SeqRef<T> Seq<T>::borrow() const noexcept { return SeqRef<T>(a_.borrow()); }
+template <typename V> DictRef<V> Dict<V>::borrow() const noexcept { return DictRef<V>(m_.borrow()); }
 
 template <typename V> struct Wire<Dict<V>> {
     static Dict<V> read(AnyVal v, MemHolder* h) noexcept { return Dict<V>(logos::writ::as_map(v, h)); }

@@ -400,7 +400,7 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
         if (g.schema_paths.count(p) || g.iface_paths.count(p)) g.fail(std::format("`{}` is a schema enum and also another nominal", p));
 
     // Each section's text, then the header in dependency order.
-    std::string views, sumtext, clients, defs;
+    std::string views, refviews, sumtext, sumrefs, clients, defs;
     std::map<std::string, std::string> decls;   // namespace -> forward declarations
     auto declare = [&](const std::string& path, bool generic, const char* kw, const std::string& spec) {
         std::string& d = decls[ns_of(path)];
@@ -418,13 +418,22 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
         return std::format("template <> {} {}<{}>", kw, name, a);
     };
 
+    // A class's name inside its namespace: `Name`, or `Name<args>` for a specialization.
+    auto local = [&](const Ty& t) {
+        std::string name = cxx_ident(base_of(t.name));
+        if (t.args.empty()) return name;
+        name += "<";
+        for (size_t k = 0; k < t.args.size(); ++k) name += (k ? ", " : "") + g.arg_type(t.args[k]);
+        return name + ">";
+    };
+
     for (auto& s : schemas) {
         if (s.ty.k != Ty::Path) continue;
         const std::string q = g.qualified(s.ty, false);
         const bool generic = !s.ty.args.empty();
         declare(s.ty.name, g.schema_paths[s.ty.name], "struct", generic ? "    " + head(s.ty, "struct") + ";\n" : "");
         uint64_t required = 0, live = 0;
-        std::string members, bodies;
+        std::string members, bodies, rmembers;
         for (auto& f : s.fields) {
             if (f.presence == 4) continue;   // retired: its key stays taken, nothing reads or writes it
             ++live;
@@ -441,6 +450,12 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
             bodies += std::format("inline auto {}::{}() const noexcept -> {} {{\n{}"
                                   "    return ::logos::idl::Wire<{}>::read(idl_map_.get({}), idl_map_.holder());\n}}\n",
                                   q, fn, ct, absent, ct, f.key);
+            // The borrowed twin's getter: the same field, its child borrowed (WireRef).
+            rmembers += std::format("    /// `{}: {}` (key {}), borrowed.\n    ::logos::idl::WireRef<{}>::type {}() const noexcept;\n",
+                                    f.name, f.type, f.key, ct, fn);
+            bodies += std::format("inline auto {}::Ref::{}() const noexcept -> ::logos::idl::WireRef<{}>::type {{\n{}"
+                                  "    return ::logos::idl::WireRef<{}>::read(idl_map_.get({}), idl_map_.holder());\n}}\n",
+                                  q, fn, ct, absent, ct, f.key);
             bodies += std::format("inline auto {}::set_{}(const {}& v) noexcept -> ::logos::expected<void> {{\n"
                                   "    LOGOS_TRY(auto a, ::logos::idl::Wire<{}>::make(idl_map_.holder(), v));\n"
                                   "    if (a.is_null()) {{ idl_map_.remove({}); return {{}}; }}\n"
@@ -456,8 +471,29 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
                              "    static ::logos::expected<{}> make(::logos::writ::WritCtr& doc) noexcept;\n"
                              "    /// `o` read as this schema: none unless a tiny map of its code holding every required field.\n"
                              "    static std::optional<{}> view(const ::logos::writ::Object& o) noexcept;\n"
+                             "    /// This view borrowed: no ref on the document, which must outlive it.\n"
+                             "    struct Ref;\n"
+                             "    Ref borrow() const noexcept;\n"
                              "{}}};\n}}  // namespace {}\n\n",
                              ns, s.display, head(s.ty, "struct"), s.code, required, q, q, members, ns);
+        refviews += std::format("namespace {} {{\n/// The schema `{}` borrowed (LOGOS_IDL_BORROWED_VIEWS): its getters, no ref on the\n"
+                                "/// document (which must outlive the view); a child it reads is borrowed too.\n"
+                                "struct {}::Ref {{\n"
+                                "    static constexpr uint64_t idl_code = {:#x}ull;\n"
+                                "    static constexpr uint64_t idl_required = {:#x}ull;\n"
+                                "    ::logos::writ::TinyMapRef idl_map_;\n"
+                                "    /// `o` read as this schema: none unless a tiny map of its code holding every required field.\n"
+                                "    static std::optional<Ref> view(const ::logos::writ::Object& o) noexcept;\n"
+                                "    /// Whether a document is viewed (a default-constructed one is the null ref).\n"
+                                "    explicit operator bool() const noexcept {{ return !idl_map_.is_null(); }}\n"
+                                "    /// The viewed node's identity: its address in the document (null for the null ref).\n"
+                                "    const void* id() const noexcept {{ return idl_map_.ptr(); }}\n"
+                                "    /// The same node.\n"
+                                "    friend bool operator==(const Ref& a, const Ref& b) noexcept {{ return a.id() == b.id(); }}\n"
+                                "    /// The owning view (a ref on the document).\n"
+                                "    {} own() const noexcept;\n"
+                                "{}}};\n}}  // namespace {}\n\n",
+                                ns, s.display, local(s.ty), s.code, required, q, rmembers, ns);
         defs += std::format("inline auto {}::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<{}> {{\n"
                             "    LOGOS_TRY(auto m, doc.make_tiny_map_view({}));\n"
                             "    m.set_schema_type_code(idl_code);\n"
@@ -465,8 +501,15 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
                             "inline auto {}::view(const ::logos::writ::Object& o) noexcept -> std::optional<{}> {{\n"
                             "    auto m = o.try_tiny_map();\n"
                             "    if (!m || m->schema_type_code() != idl_code || (m->bitmap() & idl_required) != idl_required) return std::nullopt;\n"
-                            "    return {}{{*m}};\n}}\n{}",
-                            q, q, live == 0 ? 1 : live, q, q, q, q, bodies);
+                            "    return {}{{*m}};\n}}\n"
+                            "inline auto {}::borrow() const noexcept -> {}::Ref {{ return {}::Ref{{idl_map_.borrow()}}; }}\n"
+                            "inline auto {}::Ref::own() const noexcept -> {} {{ return {}{{idl_map_.own()}}; }}\n"
+                            "inline auto {}::Ref::view(const ::logos::writ::Object& o) noexcept -> std::optional<{}::Ref> {{\n"
+                            "    if (!o.is_tiny_map()) return std::nullopt;\n"
+                            "    auto m = o.as_tiny_map_ref();\n"
+                            "    if (m.schema_type_code() != idl_code || (m.bitmap() & idl_required) != idl_required) return std::nullopt;\n"
+                            "    return {}::Ref{{m}};\n}}\n{}",
+                            q, q, live == 0 ? 1 : live, q, q, q, q, q, q, q, q, q, q, q, q, q, bodies);
     }
 
     for (auto& su : sums) {
@@ -475,6 +518,7 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
         const std::string name = cxx_ident(base_of(su.ty.name));
         declare(su.ty.name, false, "struct", "");
         std::string kinds, alts, ctors, checks, cases, kind_cases, map_cases, read_cases, view_cases;
+        std::string ralts, rctors, rchecks, rread_cases, rview_cases, borrow_cases, own_cases;
         for (size_t k = 0; k < su.variants.size(); ++k) {
             const Variant& v = su.variants[k];
             const std::string vq = g.wire_type(parse_type(v.schema));
@@ -491,6 +535,15 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
             read_cases += std::format("        case {:#x}ull: return {}{{{}{{m}}}};\n", v.code, q, vq);
             view_cases += std::format("        case {:#x}ull: if (auto v = {}::view(o)) return {}{{std::move(*v)}}; return std::nullopt;\n",
                                       v.code, vq, q);
+            ralts += ", " + vq + "::Ref";
+            rctors += std::format("    Ref({}::Ref v) noexcept : idl_v_(std::in_place_index<{}>, v) {{}}\n", vq, ix);
+            rchecks += std::format("        static_assert(std::is_invocable_v<F&, const {}::Ref&>, \"{}::Ref::visit: no handler for "
+                                   "the variant `{}` ({})\");\n", vq, name, v.name, v.schema);
+            rread_cases += std::format("        case {:#x}ull: return {}::Ref{{{}::Ref{{m}}}};\n", v.code, q, vq);
+            rview_cases += std::format("        case {:#x}ull: if (auto v = {}::Ref::view(o)) return {}::Ref{{*v}}; return std::nullopt;\n",
+                                       v.code, vq, q);
+            borrow_cases += std::format("        case {}: return {}::Ref{{std::get_if<{}>(&idl_v_)->borrow()}};\n", ix, q, ix);
+            own_cases += std::format("        case {}: return {}{{std::get_if<{}>(&idl_v_)->own()}};\n", ix, q, ix);
         }
         const std::string ns = ns_of(su.ty.name);
         sumtext += std::format(
@@ -519,8 +572,43 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
             "    template <typename F> decltype(auto) visit(F&& f) const {{\n{}"
             "        switch (idl_v_.index()) {{\n{}        default: ::logos::idl::detail::empty_visit();\n        }}\n"
             "    }}\n"
+            "    /// This sum borrowed: no ref on the document, which must outlive it.\n"
+            "    struct Ref;\n"
+            "    Ref borrow() const noexcept;\n"
             "}};\n}}  // namespace {}\n\n",
             ns, su.display, name, su.category, kinds, alts, name, ctors, q, q, checks, cases, ns);
+        sumrefs += std::format(
+            "namespace {} {{\n/// The schema enum `{}` borrowed (LOGOS_IDL_BORROWED_VIEWS): one of its variants' borrowed\n"
+            "/// views, no ref on the document (which must outlive it).\n"
+            "struct {}::Ref {{\n"
+            "    static constexpr uint64_t idl_category = {:#x}ull;\n"
+            "    std::variant<std::monostate{}> idl_v_;\n"
+            "    /// No variant.\n"
+            "    Ref() noexcept = default;\n{}"
+            "    /// Whether a variant is held.\n"
+            "    explicit operator bool() const noexcept {{ return idl_v_.index() != 0; }}\n"
+            "    /// The variant held; none when none is.\n"
+            "    std::optional<Kind> kind() const noexcept;\n"
+            "    /// The variant held, if it is `T` (a variant's `::Ref`).\n"
+            "    template <typename T> const T* get_if() const noexcept {{ return std::get_if<T>(&idl_v_); }}\n"
+            "    /// The held variant's document (null when none is).\n"
+            "    ::logos::writ::TinyMapRef idl_map() const noexcept;\n"
+            "    /// The held node's identity: its address in the document (null when none is held).\n"
+            "    const void* id() const noexcept {{ return idl_map().ptr(); }}\n"
+            "    /// The same node.\n"
+            "    friend bool operator==(const Ref& a, const Ref& b) noexcept {{ return a.id() == b.id(); }}\n"
+            "    /// `o` read as the variant its code names, borrowed; none otherwise.\n"
+            "    static std::optional<Ref> view(const ::logos::writ::Object& o) noexcept;\n"
+            "    /// `m` as the variant its code names; no variant otherwise.\n"
+            "    static Ref idl_read(const ::logos::writ::TinyMapRef& m) noexcept;\n"
+            "    /// The owning sum (a ref on the document).\n"
+            "    {} own() const noexcept;\n"
+            "    /// `f` called with the variant held, as the owning sum's `visit`, over the borrowed views.\n"
+            "    template <typename F> decltype(auto) visit(F&& f) const {{\n{}"
+            "        switch (idl_v_.index()) {{\n{}        default: ::logos::idl::detail::empty_visit();\n        }}\n"
+            "    }}\n"
+            "}};\n}}  // namespace {}\n\n",
+            ns, su.display, name, su.category, ralts, rctors, q, rchecks, cases, ns);
         defs += std::format("inline auto {0}::kind() const noexcept -> std::optional<Kind> {{\n"
                             "    switch (idl_v_.index()) {{\n{1}        default: return std::nullopt;\n    }}\n}}\n"
                             "inline auto {0}::idl_map() const noexcept -> ::logos::writ::TinyMapView {{\n"
@@ -531,8 +619,22 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
                             "inline auto {0}::view(const ::logos::writ::Object& o) noexcept -> std::optional<{0}> {{\n"
                             "    auto m = o.try_tiny_map();\n"
                             "    if (!m) return std::nullopt;\n"
-                            "    switch (m->schema_type_code()) {{\n{4}        default: return std::nullopt;\n    }}\n}}\n",
-                            q, kind_cases, map_cases, read_cases, view_cases);
+                            "    switch (m->schema_type_code()) {{\n{4}        default: return std::nullopt;\n    }}\n}}\n"
+                            "inline auto {0}::borrow() const noexcept -> {0}::Ref {{\n"
+                            "    switch (idl_v_.index()) {{\n{5}        default: return {0}::Ref{{}};\n    }}\n}}\n"
+                            "inline auto {0}::Ref::own() const noexcept -> {0} {{\n"
+                            "    switch (idl_v_.index()) {{\n{6}        default: return {0}{{}};\n    }}\n}}\n"
+                            "inline auto {0}::Ref::kind() const noexcept -> std::optional<Kind> {{\n"
+                            "    switch (idl_v_.index()) {{\n{1}        default: return std::nullopt;\n    }}\n}}\n"
+                            "inline auto {0}::Ref::idl_map() const noexcept -> ::logos::writ::TinyMapRef {{\n"
+                            "    switch (idl_v_.index()) {{\n{2}        default: return {{}};\n    }}\n}}\n"
+                            "inline auto {0}::Ref::idl_read(const ::logos::writ::TinyMapRef& m) noexcept -> {0}::Ref {{\n"
+                            "    if (m.is_null()) return {0}::Ref{{}};\n"
+                            "    switch (m.schema_type_code()) {{\n{7}        default: return {0}::Ref{{}};\n    }}\n}}\n"
+                            "inline auto {0}::Ref::view(const ::logos::writ::Object& o) noexcept -> std::optional<{0}::Ref> {{\n"
+                            "    if (!o.is_tiny_map()) return std::nullopt;\n"
+                            "    switch (o.as_tiny_map_ref().schema_type_code()) {{\n{8}        default: return std::nullopt;\n    }}\n}}\n",
+                            q, kind_cases, map_cases, read_cases, view_cases, borrow_cases, own_cases, rread_cases, rview_cases);
     }
 
     for (auto& f : ifaces) {
@@ -609,7 +711,9 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
         "// Generated by logos-idl --cxx from {} (ADR 0064 I4). Do not edit.\n"
         "#pragma once\n#include <logos/idl/runtime.hpp>\n\n", source);
     for (auto& [ns, d] : decls) out += std::format("namespace {} {{\n{}}}  // namespace {}\n\n", ns, d, ns);
-    out += views + sumtext + clients + defs;
+    // The borrowed twins after every owning class: a getter's `WireRef<T>::type` selects on T's
+    // concept (SchemaView / SumView), which an incomplete T would fail.
+    out += views + sumtext + refviews + sumrefs + clients + defs;
     if (out_path.empty()) { std::fputs(out.c_str(), stdout); return 0; }
     std::FILE* fp = std::fopen(out_path.c_str(), "wb");
     if (!fp) { std::fprintf(stderr, "logos-idl: --cxx: cannot write %s\n", out_path.c_str()); return 1; }

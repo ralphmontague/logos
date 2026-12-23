@@ -1,2 +1,4 @@
 logos built ((1 + -2) + 40) = 39 kind A
+borrowed = 39 kind A, same node yes, refs taken none, null null null, own agrees
 c++ built -(5 + 7), logos evaluates -12
+seq borrowed: 12 over 2, 100 over 4

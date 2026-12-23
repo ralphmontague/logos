@@ -7,6 +7,7 @@
 #include <optional>
 #include <string_view>
 #include <format>
+#include <type_traits>
 
 #include <logos/writ/mem_holder.hpp>
 #include <logos/verification/assert.hpp>
@@ -31,13 +32,21 @@ namespace logos::writ {
 // C++ cannot prove the holder outlives the view, so the view must keep it alive.
 // Copy → +1 ref, move → transfer, destroy → -1 ref. Navigation (get a child) returns
 // another owning view sharing the same holder.
-template <typename Obj>
+//
+// View<Obj, false> — the BORROWED form: the same pointer and holder, no ref at all
+// (trivially copyable, no atomic on construction, copy or destruction). The contract is
+// the caller's: the document outlives the borrowed view (a reader recursing over a
+// document it holds, Memoria's SQL binder). `borrow()` turns an owning view into one for
+// free; `own()` turns a borrowed one back, taking the ref.
+template <typename Obj, bool Own = true>
 class View {
 public:
+    static constexpr bool owning = Own;
+
     View() noexcept = default;
 
     View(Obj* obj, MemHolder* holder) noexcept : holder_(holder), obj_(obj) {
-        if (holder_) holder_->ref();
+        if constexpr (Own) { if (holder_) holder_->ref(); }
     }
 
     // Construct from a within-arena offset + holder (the legacy `View(offset, holder)`).
@@ -46,7 +55,7 @@ public:
         if (off != NULL_OFFSET && holder) {
             obj_ = reinterpret_cast<Obj*>(holder->base() + off.value());
             holder_ = holder;
-            holder_->ref();
+            if constexpr (Own) holder_->ref();
         }
     }
 
@@ -56,17 +65,19 @@ public:
         if (av.is_ref()) {
             obj_ = reinterpret_cast<Obj*>(const_cast<uint8_t*>(av.resolve()));
             holder_ = holder;
-            if (holder_) holder_->ref();
+            if constexpr (Own) { if (holder_) holder_->ref(); }
         }
     }
 
-    View(const View& o) noexcept : holder_(o.holder_), obj_(o.obj_) {
+    View(const View& o) noexcept requires Own : holder_(o.holder_), obj_(o.obj_) {
         if (holder_) holder_->ref();
     }
-    View(View&& o) noexcept : holder_(o.holder_), obj_(o.obj_) {
+    View(const View&) noexcept requires(!Own) = default;
+    View(View&& o) noexcept requires Own : holder_(o.holder_), obj_(o.obj_) {
         o.holder_ = nullptr; o.obj_ = nullptr;
     }
-    View& operator=(const View& o) noexcept {
+    View(View&&) noexcept requires(!Own) = default;
+    View& operator=(const View& o) noexcept requires Own {
         if (this != &o) {
             if (o.holder_) o.holder_->ref();
             if (holder_) holder_->unref();
@@ -74,7 +85,8 @@ public:
         }
         return *this;
     }
-    View& operator=(View&& o) noexcept {
+    View& operator=(const View&) noexcept requires(!Own) = default;
+    View& operator=(View&& o) noexcept requires Own {
         if (this != &o) {
             if (holder_) holder_->unref();
             holder_ = o.holder_; obj_ = o.obj_;
@@ -82,7 +94,13 @@ public:
         }
         return *this;
     }
-    ~View() noexcept { if (holder_) holder_->unref(); }
+    View& operator=(View&&) noexcept requires(!Own) = default;
+    ~View() noexcept requires Own { if (holder_) holder_->unref(); }
+    ~View() requires(!Own) = default;
+
+    // The borrowed form of this view (free), and the owning form of a borrowed one (a ref).
+    View<Obj, false> borrow() const noexcept requires Own { return View<Obj, false>(obj_, holder_); }
+    View<Obj, true>  own()    const noexcept requires(!Own) { return View<Obj, true>(obj_, holder_); }
 
     bool       is_null() const noexcept { return obj_ == nullptr; }
     explicit operator bool() const noexcept { return obj_ != nullptr; }
@@ -141,9 +159,16 @@ template <typename T>
 
 // ── Typed views ────────────────────────────────────────────────────────────────
 
+class StringRef;
+class ArrayRef;
+class TinyMapRef;
+class MapRef;
+class OrdMapRef;
+
 class StringView : public View<ArenaString> {
 public:
     using View::View;
+    StringRef borrow() const noexcept;
     std::string_view view() const noexcept { return obj_ ? obj_->view() : std::string_view{}; }
     size_t length() const noexcept { return obj_ ? obj_->length() : 0; }
     size_t size()   const noexcept { return length(); }
@@ -161,6 +186,7 @@ public:
 class ArrayView : public View<ObjectArray> {
 public:
     using View::View;
+    ArrayRef borrow() const noexcept;
     uint64_t size() const noexcept { return obj_ ? obj_->size() : 0; }
     bool empty() const noexcept { return size() == 0; }
     AnyVal get(uint64_t i) const noexcept { return obj_ ? obj_->get(i) : AnyVal{}; }
@@ -174,6 +200,7 @@ public:
 class TinyMapView : public View<TinyObjectMap> {
 public:
     using View::View;
+    TinyMapRef borrow() const noexcept;
     uint64_t size() const noexcept { return obj_ ? obj_->size() : 0; }
     bool has_key(uint8_t key) const noexcept { return obj_ && obj_->has_key(key); }
     AnyVal get(uint8_t key) const noexcept { return obj_ ? obj_->get(key) : AnyVal{}; }
@@ -203,6 +230,7 @@ public:
 class MapView : public View<ObjectMap> {
 public:
     using View::View;
+    MapRef borrow() const noexcept;
     uint64_t size() const noexcept { return obj_ ? obj_->size() : 0; }
     bool has(std::string_view key) const noexcept { return obj_ && obj_->has(key); }
     AnyVal get(std::string_view key) const noexcept { return obj_ ? obj_->get(key) : AnyVal{}; }
@@ -225,6 +253,7 @@ public:
 class OrdMapView : public View<OrderedMap> {
 public:
     using View::View;
+    OrdMapRef borrow() const noexcept;
     uint64_t size() const noexcept { return obj_ ? obj_->size() : 0; }
     bool sorted_pg() const noexcept { return obj_ && obj_->sorted_pg(); }
     bool has(std::string_view key) const noexcept { return obj_ && obj_->has(key); }
@@ -237,6 +266,78 @@ public:
     template <typename F>
     void for_each(F&& fn) const { if (obj_) obj_->for_each(fn); }
 };
+
+// ── Borrowed typed views (View<Obj, false>) ──────────────────────────────────────
+// The read side of each typed view without the holder's ref: a reader over a document it
+// knows outlives it pays no atomic per child (ADR 0064, Memoria's SQL binder). Read-only:
+// a document is changed through its owning views. `own()` answers the owning view.
+
+class StringRef : public View<ArenaString, false> {
+public:
+    using View::View;
+    StringView own() const noexcept { return StringView(obj_, holder_); }
+    std::string_view view() const noexcept { return obj_ ? obj_->view() : std::string_view{}; }
+    size_t length() const noexcept { return obj_ ? obj_->length() : 0; }
+    size_t size()   const noexcept { return length(); }
+    bool   empty()  const noexcept { return length() == 0; }
+    operator std::string_view() const noexcept { return view(); }
+    bool operator==(std::string_view s) const noexcept { return view() == s; }
+};
+
+class ArrayRef : public View<ObjectArray, false> {
+public:
+    using View::View;
+    ArrayView own() const noexcept { return ArrayView(obj_, holder_); }
+    uint64_t size() const noexcept { return obj_ ? obj_->size() : 0; }
+    bool empty() const noexcept { return size() == 0; }
+    AnyVal get(uint64_t i) const noexcept { return obj_ ? obj_->get(i) : AnyVal{}; }
+};
+
+class TinyMapRef : public View<TinyObjectMap, false> {
+public:
+    using View::View;
+    TinyMapView own() const noexcept { return TinyMapView(obj_, holder_); }
+    uint64_t size() const noexcept { return obj_ ? obj_->size() : 0; }
+    bool has_key(uint8_t key) const noexcept { return obj_ && obj_->has_key(key); }
+    AnyVal get(uint8_t key) const noexcept { return obj_ ? obj_->get(key) : AnyVal{}; }
+    uint64_t schema_type_code() const noexcept { return obj_ ? obj_->schema_type_code() : 0; }
+    uint64_t bitmap() const noexcept { return obj_ ? obj_->bitmap() : 0; }
+    uint64_t capacity() const noexcept { return obj_ ? obj_->capacity() : 0; }
+};
+
+class MapRef : public View<ObjectMap, false> {
+public:
+    using View::View;
+    MapView own() const noexcept { return MapView(obj_, holder_); }
+    uint64_t size() const noexcept { return obj_ ? obj_->size() : 0; }
+    bool has(std::string_view key) const noexcept { return obj_ && obj_->has(key); }
+    AnyVal get(std::string_view key) const noexcept { return obj_ ? obj_->get(key) : AnyVal{}; }
+    template <typename F>
+    void for_each(F&& fn) const { if (obj_) obj_->for_each(fn); }
+};
+
+class OrdMapRef : public View<OrderedMap, false> {
+public:
+    using View::View;
+    OrdMapView own() const noexcept { return OrdMapView(obj_, holder_); }
+    uint64_t size() const noexcept { return obj_ ? obj_->size() : 0; }
+    bool sorted_pg() const noexcept { return obj_ && obj_->sorted_pg(); }
+    bool has(std::string_view key) const noexcept { return obj_ && obj_->has(key); }
+    AnyVal get(std::string_view key) const noexcept { return obj_ ? obj_->get(key) : AnyVal{}; }
+    std::string_view key_at(uint64_t i) const noexcept { return obj_->key_at(i); }
+    AnyVal val_at(uint64_t i) const noexcept { return obj_->val_at(i); }
+    template <typename F>
+    void for_each(F&& fn) const { if (obj_) obj_->for_each(fn); }
+};
+
+inline StringRef  StringView::borrow()  const noexcept { return StringRef(obj_, holder_); }
+inline ArrayRef   ArrayView::borrow()   const noexcept { return ArrayRef(obj_, holder_); }
+inline TinyMapRef TinyMapView::borrow() const noexcept { return TinyMapRef(obj_, holder_); }
+inline MapRef     MapView::borrow()     const noexcept { return MapRef(obj_, holder_); }
+inline OrdMapRef  OrdMapView::borrow()  const noexcept { return OrdMapRef(obj_, holder_); }
+
+static_assert(std::is_trivially_copyable_v<TinyMapRef> && std::is_trivially_destructible_v<TinyMapRef>,
+              "a borrowed view takes no ref: it is copied and dropped as two words");
 
 // std::string / string_view on the LEFT vs a StringView on the right (the legacy
 // readers compare both ways).
@@ -270,6 +371,22 @@ inline OrdMapView as_ordmap(AnyVal av, MemHolder* h) noexcept {
 }
 inline MapView as_map(AnyVal av, MemHolder* h) noexcept {
     return is_ref_of(av, tc::MAP) ? MapView(reinterpret_cast<ObjectMap*>(const_cast<uint8_t*>(av.resolve())), h) : MapView{};
+}
+// The same, borrowed (no ref; the document outlives the view).
+inline StringRef as_string_ref(AnyVal av, MemHolder* h) noexcept {
+    return is_ref_of(av, tc::STRING) ? StringRef(reinterpret_cast<ArenaString*>(const_cast<uint8_t*>(av.resolve())), h) : StringRef{};
+}
+inline ArrayRef as_array_ref(AnyVal av, MemHolder* h) noexcept {
+    return is_ref_of(av, tc::ARRAY) ? ArrayRef(reinterpret_cast<ObjectArray*>(const_cast<uint8_t*>(av.resolve())), h) : ArrayRef{};
+}
+inline TinyMapRef as_tinymap_ref(AnyVal av, MemHolder* h) noexcept {
+    return is_ref_of(av, tc::TINYMAP) ? TinyMapRef(reinterpret_cast<TinyObjectMap*>(const_cast<uint8_t*>(av.resolve())), h) : TinyMapRef{};
+}
+inline OrdMapRef as_ordmap_ref(AnyVal av, MemHolder* h) noexcept {
+    return is_ref_of(av, tc::ORDMAP) ? OrdMapRef(reinterpret_cast<OrderedMap*>(const_cast<uint8_t*>(av.resolve())), h) : OrdMapRef{};
+}
+inline MapRef as_map_ref(AnyVal av, MemHolder* h) noexcept {
+    return is_ref_of(av, tc::MAP) ? MapRef(reinterpret_cast<ObjectMap*>(const_cast<uint8_t*>(av.resolve())), h) : MapRef{};
 }
 
 // ── Object — the generic node handle, native {AnyVal, holder} ───────────────────
@@ -317,6 +434,12 @@ public:
     StringView  as_string()   const noexcept { return logos::writ::as_string(av_, holder_); }
     MapView     as_map()      const noexcept { return logos::writ::as_map(av_, holder_); }
     OrdMapView  as_ordmap()   const noexcept { return logos::writ::as_ordmap(av_, holder_); }
+    // The same views borrowed: no ref on the holder (the document outlives them).
+    TinyMapRef  as_tiny_map_ref() const noexcept { return as_tinymap_ref(av_, holder_); }
+    ArrayRef    as_array_ref()    const noexcept { return logos::writ::as_array_ref(av_, holder_); }
+    StringRef   as_string_ref()   const noexcept { return logos::writ::as_string_ref(av_, holder_); }
+    MapRef      as_map_ref()      const noexcept { return logos::writ::as_map_ref(av_, holder_); }
+    OrdMapRef   as_ordmap_ref()   const noexcept { return logos::writ::as_ordmap_ref(av_, holder_); }
 
     std::optional<TinyMapView> try_tiny_map() const noexcept { if (!is_tiny_map()) return std::nullopt; return as_tiny_map(); }
     std::optional<ArrayView>   try_array()    const noexcept { if (!is_array()) return std::nullopt; return as_array(); }

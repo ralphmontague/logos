@@ -35,6 +35,21 @@ int64_t eval(const Expr& e) {
     });
 }
 
+// The same over the borrowed views (LOGOS_IDL_BORROWED_VIEWS): no ref on the document
+// per node. `refs` is the document's count, checked unchanged at every leaf.
+int32_t g_refs = 0;
+bool g_refs_moved = false;
+int64_t eval_ref(const Expr::Ref& e) {
+    return e.visit(overloaded{
+        [](const idl_nodes::Num::Ref& n) {
+            if (n.idl_map_.holder()->use_count() != g_refs) g_refs_moved = true;
+            return n.v();
+        },
+        [](const idl_nodes::Add::Ref& a) { return eval_ref(a.l()) + eval_ref(a.r()); },
+        [](const idl_nodes::Neg::Ref& g) { return -eval_ref(g.e()); },
+    });
+}
+
 }  // namespace
 
 int main() {
@@ -48,6 +63,21 @@ int main() {
     if (!root) { std::puts("build: the root is no Expr"); return 1; }
     std::printf("logos built %s = %" PRId64 " kind %s\n", show(*root).c_str(), eval(*root),
                 root->kind() == Expr::Kind::A ? "A" : "other");
+
+    // Borrowed: the root through `borrow()` and through `Expr::Ref::view`, the same node.
+    {
+        const Expr::Ref br = root->borrow();
+        const auto bv = Expr::Ref::view(doc->root_object());
+        g_refs = br.idl_map().holder()->use_count();
+        const int64_t v = eval_ref(br);
+        const auto* add = br.get_if<idl_nodes::Add::Ref>();
+        const bool same = bv && *bv == br && add && add->l() == add->l() && !(add->l() == add->r());
+        const Expr::Ref none;
+        const idl_nodes::Num::Ref no_num;
+        std::printf("borrowed = %" PRId64 " kind %s, same node %s, refs taken %s, null %s %s, own %s\n", v,
+                    br.kind() == Expr::Kind::A ? "A" : "other", same ? "yes" : "no", g_refs_moved ? "some" : "none",
+                    none ? "set" : "null", no_num ? "set" : "null", eval(br.own()) == v ? "agrees" : "differs");
+    }
 
     // A tree built here, evaluated there: -(5 + 7) = -12.
     auto own = logos::writ::WritCtr::make(512).get();
@@ -65,5 +95,19 @@ int main() {
     if (!img) { std::puts("image: failed"); return 1; }
     std::printf("c++ built %s, logos evaluates %" PRId64 "\n", show(Expr(neg)).c_str(),
                 idl_nodes_eval(reinterpret_cast<const uint8_t*>(img->data()), img->size() * 8));
+
+    // A sequence read borrowed: range-for over SeqRef, its elements `Num::Ref`.
+    {
+        auto nums = logos::idl::Seq<idl_nodes::Num>::make(own).get();
+        (void)nums.push_back(five);
+        (void)nums.push_back(seven);
+        auto ints = logos::idl::Seq<int64_t>::make(own).get();
+        for (int64_t k = 1; k <= 4; ++k) (void)ints.push_back(k * 10);
+        int64_t t = 0, u = 0;
+        for (const idl_nodes::Num::Ref& x : nums.borrow()) t += x.v();
+        for (int64_t x : ints.borrow()) u += x;
+        std::printf("seq borrowed: %" PRId64 " over %" PRIu64 ", %" PRId64 " over %" PRIu64 "\n", t, nums.borrow().size(), u,
+                    ints.borrow().size());
+    }
     return 0;
 }
