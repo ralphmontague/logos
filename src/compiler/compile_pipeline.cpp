@@ -371,8 +371,9 @@ std::unique_ptr<llvm::TargetMachine> make_target_machine(llvm::Module& m, const 
     return tm;
 }
 
-// A phi or select of a small first-class aggregate made only of scalars, split into one
-// phi / select per field and the aggregate rebuilt after it. Logos returns an enum or a
+// A phi or select of a small first-class aggregate made only of scalars (nested arrays and structs
+// included: a payload enum's `{ i32, [1 x i64] }`), split into one phi / select per scalar leaf and the
+// aggregate rebuilt after it. Logos returns an enum or a
 // struct by value (`Option<&T>` is `{ptr}`); SimplifyCFG merges a function's returns into
 // `phi %Option [insertvalue(poison, p, 0), zeroinitializer]`, which InstCombine leaves
 // alone (it sinks an insertvalue through a phi only when every incoming is one). Inlined,
@@ -382,44 +383,75 @@ std::unique_ptr<llvm::TargetMachine> make_target_machine(llvm::Module& m, const 
 // so the phi is a `ptr` from the start; this does the same inside the function, without
 // touching any signature. Runs at the peephole point (after each InstCombine).
 struct SplitScalarAggregatePhis : llvm::PassInfoMixin<SplitScalarAggregatePhis> {
-    static bool splittable(llvm::Type* t) {
-        auto* st = llvm::dyn_cast<llvm::StructType>(t);
-        if (!st || st->getNumElements() == 0 || st->getNumElements() > 4) return false;
-        for (auto* e : st->elements())
-            if (!e->isIntegerTy() && !e->isPointerTy() && !e->isFloatingPointTy()) return false;
-        return true;
+    // The scalar leaves of a small aggregate, as extractvalue index paths: a payload enum is
+    // `{ i32, [1 x i64] }` (`Option<i64>`, `Result<u32, E>`), its leaves {0} and {1, 0}. Null for a
+    // type with a non-scalar leaf or more than four leaves.
+    using Path = llvm::SmallVector<unsigned, 3>;
+    static bool leaves(llvm::Type* t, Path& at, llvm::SmallVectorImpl<Path>& out, int depth = 0) {
+        if (t->isIntegerTy() || t->isPointerTy() || t->isFloatingPointTy()) {
+            if (depth == 0) return false;   // a scalar is no aggregate
+            out.push_back(at);
+            return out.size() <= 4;
+        }
+        if (depth > 3) return false;
+        if (auto* st = llvm::dyn_cast<llvm::StructType>(t)) {
+            if (st->getNumElements() == 0) return false;
+            for (unsigned k = 0; k < st->getNumElements(); ++k) {
+                at.push_back(k);
+                if (!leaves(st->getElementType(k), at, out, depth + 1)) return false;
+                at.pop_back();
+            }
+            return true;
+        }
+        if (auto* at_ = llvm::dyn_cast<llvm::ArrayType>(t)) {
+            if (depth == 0 || at_->getNumElements() == 0 || at_->getNumElements() > 4) return false;
+            for (unsigned k = 0; k < at_->getNumElements(); ++k) {
+                at.push_back(k);
+                if (!leaves(at_->getElementType(), at, out, depth + 1)) return false;
+                at.pop_back();
+            }
+            return true;
+        }
+        return false;
+    }
+    static bool splittable(llvm::Type* t, llvm::SmallVectorImpl<Path>& out) {
+        Path at;
+        out.clear();
+        return llvm::isa<llvm::StructType>(t) && leaves(t, at, out) && !out.empty();
     }
     llvm::PreservedAnalyses run(llvm::Function& f, llvm::FunctionAnalysisManager&) {
         llvm::SmallVector<llvm::Instruction*, 8> work;
+        llvm::SmallVector<Path, 4> ps;
         for (auto& bb : f)
             for (auto& i : bb)
-                if ((llvm::isa<llvm::PHINode>(i) || llvm::isa<llvm::SelectInst>(i)) && splittable(i.getType()))
+                if ((llvm::isa<llvm::PHINode>(i) || llvm::isa<llvm::SelectInst>(i)) && splittable(i.getType(), ps))
                     work.push_back(&i);
         if (work.empty()) return llvm::PreservedAnalyses::all();
         for (auto* inst : work) {
-            auto* st = llvm::cast<llvm::StructType>(inst->getType());
-            unsigned n = st->getNumElements();
-            llvm::Value* agg = llvm::PoisonValue::get(st);
+            splittable(inst->getType(), ps);
+            llvm::Type* ty = inst->getType();
+            llvm::Value* agg = llvm::PoisonValue::get(ty);
             if (auto* phi = llvm::dyn_cast<llvm::PHINode>(inst)) {
                 llvm::IRBuilder<> rb(phi->getParent(), phi->getParent()->getFirstInsertionPt());
-                for (unsigned k = 0; k < n; ++k) {
-                    auto* np = llvm::PHINode::Create(st->getElementType(k), phi->getNumIncomingValues(),
+                for (unsigned k = 0; k < ps.size(); ++k) {
+                    llvm::Type* lt = llvm::ExtractValueInst::getIndexedType(ty, ps[k]);
+                    auto* np = llvm::PHINode::Create(lt, phi->getNumIncomingValues(),
                                                      phi->getName() + ".f" + llvm::Twine(k), phi->getIterator());
                     for (unsigned j = 0; j < phi->getNumIncomingValues(); ++j) {
                         auto* in = phi->getIncomingValue(j);
                         auto* from = phi->getIncomingBlock(j);
                         llvm::IRBuilder<> eb(from->getTerminator());
-                        np->addIncoming(eb.CreateExtractValue(in, k), from);
+                        np->addIncoming(eb.CreateExtractValue(in, ps[k]), from);
                     }
-                    agg = rb.CreateInsertValue(agg, np, k);
+                    agg = rb.CreateInsertValue(agg, np, ps[k]);
                 }
             } else {
                 auto* sel = llvm::cast<llvm::SelectInst>(inst);
                 llvm::IRBuilder<> b(sel);
-                for (unsigned k = 0; k < n; ++k) {
-                    auto* tv = b.CreateExtractValue(sel->getTrueValue(), k);
-                    auto* fv = b.CreateExtractValue(sel->getFalseValue(), k);
-                    agg = b.CreateInsertValue(agg, b.CreateSelect(sel->getCondition(), tv, fv), k);
+                for (unsigned k = 0; k < ps.size(); ++k) {
+                    auto* tv = b.CreateExtractValue(sel->getTrueValue(), ps[k]);
+                    auto* fv = b.CreateExtractValue(sel->getFalseValue(), ps[k]);
+                    agg = b.CreateInsertValue(agg, b.CreateSelect(sel->getCondition(), tv, fv), ps[k]);
                 }
             }
             inst->replaceAllUsesWith(agg);
