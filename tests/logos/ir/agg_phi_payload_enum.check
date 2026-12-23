@@ -1,0 +1,5 @@
+; run: no phi or select of the whole Option<i64>; its tag and payload are scalar phis.
+; CHECK-LABEL: define {{.*}}@"agg_phi_payload_enum$run__f__refmut_Vec{{[^"]*}}"(
+; CHECK-NOT: phi %"enum.logos.lang.option.Option
+; CHECK-NOT: select i1 %{{[^,]+}}, %"enum.logos.lang.option.Option
+; CHECK: ret i64

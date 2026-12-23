@@ -1,0 +1,30 @@
+package agg_phi_payload_enum;
+// A payload enum (Option<i64>, `{ i32, [1 x i64] }`) returned from a function with two returns
+// (Vec::pop) is split into one phi per scalar leaf, the array's element included, so the caller's
+// `unwrap` sees the tag as the constant each path gives it. Before: SplitScalarAggregatePhis took
+// only flat structs of scalars; the `{ i32, [1 x i64] }` phi stayed, and every pop().unwrap() in an
+// interpreter loop re-tested a materialised tag (`mov $1, %ecx; cmp $1, %ecx`).
+use logos.mem.collections.vec;
+
+extern fn logos_argc() -> i32;
+
+#[inline(never)]
+fn run(st: &mut Vec<i64>, n: i64) -> i64 {
+    let mut k: i64 = 0;
+    while k < n {
+        let a = st.pop().unwrap();
+        let b = st.pop().unwrap();
+        st.push(a.wrapping_add(b));
+        st.push(a);
+        k += 1;
+    }
+    return st[st.len() - 1];
+}
+
+fn main() -> i32 {
+    let mut st: Vec<i64> = Vec::new();
+    st.push(1);
+    st.push(2);
+    let a: i32 = unsafe { logos_argc() };
+    return run(&mut st, a as i64) as i32;
+}
