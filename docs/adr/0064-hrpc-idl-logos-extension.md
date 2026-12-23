@@ -413,6 +413,48 @@ schema Scan<C: CtrSpec> : code(..) { from: C::Key = 1, limit: u32 = 2, reverse: 
   - channels in a pipelined call;
   - typing the chain in `logos-idl`'s sema. The C++ builder types it through the generated classes: `Pipe` over `Promise<Ref<I>>` takes only I's methods.
 
+## Borrowed views (as built)
+
+A generated view owns a ref on its document: every view, and every child a getter returns, does
+an atomic ref on construction and copy and an unref on destruction. A reader that holds the
+document for the whole read pays for that on every node. Memoria's SQL binder is the case here:
+it recurses over a statement's expression tree, with a budget of a few percent of a short
+statement's prepare. The borrowed form takes no ref. The contract is the caller's: the document
+must outlive the borrowed view.
+
+- **Writ.** The view class is `View<Obj, bool Own = true>`. `View<Obj, false>` takes no ref and is
+  trivially copyable. Each typed view has a read-only borrowed twin: `TinyMapRef`, `ArrayRef`,
+  `MapRef`, `StringRef`, `OrdMapRef`. `v.borrow()` gives the twin for free; `r.own()` takes the
+  ref and gives the owning view back. The free functions are `as_tinymap_ref`, `as_array_ref`,
+  `as_map_ref`, `as_string_ref` and `as_ordmap_ref`. `Object` gets `as_tiny_map_ref()` and the
+  matching accessors. A borrowed view does not convert implicitly to the owning one, so it never
+  meets the `SchemaView` / `SumView` concepts by accident.
+- **`--cxx`.** Each schema `S` has a nested `S::Ref`, which holds a `TinyMapRef`:
+  - its getters are `S`'s getters, and each returns its child borrowed (`WireRef<T>::type`);
+  - it has `view(Object)`, `own()`, `id()` (the node's address) and `==` (the same node);
+  - default-constructed, it is null, and `explicit operator bool` says whether it holds a node;
+  - it has no setters: a document is changed through its owning views.
+
+  Each schema enum `U` has `U::Ref`, which holds one variant's `::Ref`. It has `kind()`,
+  `get_if<V::Ref>()`, an exhaustive `visit` over the variants' `::Ref`, `idl_map()`
+  (a `TinyMapRef`), `view`, `idl_read`, `own()`, `id()` and `==`. On both, `s.borrow()` is free.
+  `WireRef<T>` maps a field's type to what a borrowed getter returns:
+  - a schema to `S::Ref`, a sum to `U::Ref`;
+  - `WSeq<T>` to `SeqRef<T>`, which has `size`, `[]` and forward iterators;
+  - `WDict<V>` to `DictRef<V>`;
+  - `Option` and `Result` to the same wrappers around their borrowed types;
+  - a scalar, or a `std::string_view` read without a view, to itself.
+
+  The borrowed classes come after every owning class in the header. Naming `WireRef<T>::type`
+  in a declaration selects on T's concept, and an incomplete T would fail it once and for all.
+- **Probe:** `LOGOS_IDL_BORROWED_VIEWS 1` in `logos/idl/runtime.hpp`.
+- **Tests:** logos_09_idl_cxx (`idl_cxx_nodes_client.cpp`). It evaluates the expression tree
+  through `Expr::Ref` and checks the document's ref count unchanged at every leaf. It also checks
+  that the borrowed root is the same node as the `view()` one, that the null refs are null, that
+  `own()` agrees with the owning tree, and that range-for over `SeqRef` works for a schema and for
+  an integer. Two refusals: `idl_cxx_sum_reject_visit_ref` (`Shape::Ref::visit` missing a variant)
+  and `idl_cxx_sum_reject_ref_setter` (a borrowed schema has no setter).
+
 ## Open
 
 - **U1. Writ integration in Logos.** Which native document capabilities the IDL needs beyond ADR 0011 schemas (non-TOM backings, open maps, defaults, document literals typed by schema), and what of the earlier deferred work applies. Row I0. Answered by ADR 0065 (rows W1–W6); more than 52 fields is deferred.
