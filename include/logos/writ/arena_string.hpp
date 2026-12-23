@@ -54,7 +54,7 @@ public:
     // Allocate + write a string into the arena. Returns the ArenaString pointer.
     [[nodiscard]] static logos::expected<ArenaString*>
     create(Arena& arena, std::string_view str) noexcept {
-        uint8_t vlen_buf[8];
+        uint8_t vlen_buf[VARINT_MAX_BYTES];
         size_t vlen_size = varint_encode(str.size(), vlen_buf);
         size_t total = vlen_size + str.size();
 

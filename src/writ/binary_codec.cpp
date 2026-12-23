@@ -35,7 +35,7 @@ struct EncodeState { bool ok = true; };
 // ── write helpers (append to a byte vector) ────────────────────────────────────
 void w_byte(std::vector<uint8_t>& o, uint8_t b) { o.push_back(b); }
 void w_varint(std::vector<uint8_t>& o, uint64_t v) {
-    uint8_t buf[8]; size_t n = varint_encode(v, buf); o.insert(o.end(), buf, buf + n);
+    uint8_t buf[VARINT_MAX_BYTES]; size_t n = varint_encode(v, buf); o.insert(o.end(), buf, buf + n);
 }
 void w_raw(std::vector<uint8_t>& o, const void* p, size_t n) {
     auto* b = static_cast<const uint8_t*>(p); o.insert(o.end(), b, b + n);
@@ -91,6 +91,9 @@ void enc_obj(const uint8_t* obj, std::vector<uint8_t>& o, EncodeState& st, int d
     }
     case tc::TINYMAP: {
         auto* t = reinterpret_cast<const TinyObjectMap*>(obj);
+        // A schema code is any u64 in memory, the format's vlen holds 56 bits: a wider code is
+        // refused (unencodable), as Logos `wbs_write` refuses it, never written corrupt.
+        if (t->schema_type_code() > VARINT_MAX) { st.ok = false; break; }
         w_varint(o, t->capacity()); w_varint(o, t->size());
         w_varint(o, t->schema_type_code());
         for (uint8_t k = 0; k < TinyObjectMap::MAX_KEYS; ++k)
