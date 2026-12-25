@@ -438,6 +438,9 @@ must outlive the borrowed view.
   Each schema enum `U` has `U::Ref`, which holds one variant's `::Ref`. It has `kind()`,
   `get_if<V::Ref>()`, an exhaustive `visit` over the variants' `::Ref`, `idl_map()`
   (a `TinyMapRef`), `view`, `idl_read`, `idl_own()`, `id()` and `==`. On both, `s.idl_borrow()` is free.
+  On `U` and `U::Ref` alike, `get_if` returns a pointer into the sum, so it is deleted on an rvalue
+  (`get_if() const&& = delete`): a sum a getter returns must be held in a variable first, or the
+  pointer would dangle at the end of the full expression (series idl-get-if).
   `WireRef<T>` maps a field's type to what a borrowed getter returns:
   - a schema to `S::Ref`, a sum to `U::Ref`;
   - `WSeq<T>` to `SeqRef<T>`, which has `size`, `[]` and forward iterators (`Seq::idl_borrow()`,
