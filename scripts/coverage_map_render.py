@@ -53,7 +53,7 @@ def demangle(names):
     if not uniq:
         return {}
     try:
-        out = subprocess.run(["llvm-cxxfilt-20", "-n"], input="\n".join(uniq),
+        out = subprocess.run(["llvm-cxxfilt-22", "-n"], input="\n".join(uniq),
                              capture_output=True, text=True, check=True).stdout
         got = out.rstrip("\n").split("\n")
         if len(got) == len(uniq):

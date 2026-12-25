@@ -2,7 +2,7 @@
 # sweep.sh [<outdir>] — ask the WHOLE compiler, not the files I thought of.
 #
 # ⚠ NOT A CTEST TEST. It parses every compiler TU with clang (minutes), needs
-# libclang-20-dev and souffle, and produces a REPORT to read rather than a
+# libclang-22-dev and souffle, and produces a REPORT to read rather than a
 # verdict. Run it by hand. Its rules are bite-proved by selftest.sh.
 #
 # ⚠ NOT WHILE A SUITE IS RUNNING. This saturates every core; ctest's timing-

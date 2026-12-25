@@ -25,11 +25,11 @@ Logos inherits surface syntax, affine types, generics, and the ownership/borrowi
 
 ## Getting Started
 
-Build the compiler. The compiler **must** be clang 20 — the generated parser does
+Build the compiler. The compiler **must** be clang 22, against the stock LLVM/MLIR 22 packages (`clang-22 lld-22 llvm-22-dev libmlir-22-dev mlir-22-tools`; the only series CMake accepts) — the generated parser does
 not build with GCC, and CMake picks `c++` (often GCC) unless you say otherwise:
 
 ```bash
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_COMPILER=clang++-20
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_COMPILER=clang++-22
 cmake --build build
 ```
 

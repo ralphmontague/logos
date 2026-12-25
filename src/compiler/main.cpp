@@ -12,7 +12,8 @@
 #include "mlir_gen.hpp"
 #include "compile_pipeline.hpp"
 #include "jobserver.hpp"
-#include "llvm_compat.hpp"
+#include <llvm/TargetParser/Host.h>
+#include <llvm/TargetParser/Triple.h>
 #include "module_manifest.hpp"
 #include <format>
 #include <atomic>
@@ -7065,7 +7066,7 @@ int run_metaprog_dispatch(
         auto meta_llvm = mlir::translateModuleToLLVMIR(*meta_mlir, *meta_llvm_ctx_ptr);
         if (!meta_llvm) { std::fprintf(stderr, "logosc: metaprog LLVM IR translate failed\n"); return 1; }
         stat_step(_t3, "llvm_ir", iter);
-        logos::compat::set_default_target_triple(*meta_llvm);
+        meta_llvm->setTargetTriple(llvm::Triple(llvm::sys::getDefaultTargetTriple()));
         llvm::InitializeNativeTarget();
         llvm::InitializeNativeTargetAsmPrinter();
         llvm::InitializeNativeTargetAsmParser();   // inline asm (asm!) is parsed by the object streamer
@@ -9269,7 +9270,7 @@ int main(int argc, char** argv) {
             auto mc_llvm = mlir::translateModuleToLLVMIR(*mc_mlir, mc_llvm_ctx);
             if (!mc_llvm) { std::fprintf(stderr, "logosc: metacall LLVM IR translate failed\n"); return 1; }
             mc_stat_step(_mc_t, "llvm_ir", mi);
-            logos::compat::set_default_target_triple(*mc_llvm);
+            mc_llvm->setTargetTriple(llvm::Triple(llvm::sys::getDefaultTargetTriple()));
             llvm::InitializeNativeTarget();
             llvm::InitializeNativeTargetAsmPrinter();
             llvm::InitializeNativeTargetAsmParser();   // inline asm (asm!) is parsed by the object streamer

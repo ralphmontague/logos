@@ -2031,7 +2031,7 @@ private:
     // assume the address does not wrap, and that one off a non-null base is non-null.
     // Returns `gep`.
     static mlir::Value inbounds_gep(mlir::LLVM::GEPOp gep, bool inbounds) {
-        if (inbounds) gep.setInbounds(true);
+        if (inbounds) gep.setNoWrapFlags(gep.getNoWrapFlags() | mlir::LLVM::GEPNoWrapFlags::inbounds);
         return gep;
     }
     mlir::Value array_len_of_type(TypeRef t, mlir::Value storage = nullptr);

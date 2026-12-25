@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# make.sh — build tools/dlog/cxx_facts against the system LLVM 20.
+# make.sh — build tools/dlog/cxx_facts against the system LLVM 22.
 #
 # ⚠ NAMED make.sh, NOT build.sh: .gitignore line 13 is a bare `build*`, which
 # matches at every depth, so tools/dlog/build.sh was invisible to `git add` and
@@ -8,22 +8,22 @@
 #
 # ⚠ DELIBERATELY OUTSIDE THE PROJECT'S CMake. cxx_facts links clang, which the
 # compiler itself does not; putting it in the main build would make every
-# contributor's configure depend on libclang-20-dev for a tool that is not a
+# contributor's configure depend on libclang-22-dev for a tool that is not a
 # gate and runs by hand. Built on demand into build/dlog/ instead.
 #
 # Links libclang-cpp.so rather than the ~40 static archives: one shared object,
 # and the link is seconds instead of a minute.
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 2
-LLVM="${LLVM_DIR:-/usr/lib/llvm-20}"
+LLVM="${LLVM_DIR:-/usr/lib/llvm-22}"
 OUT=build/dlog
 CFG="$LLVM/bin/llvm-config"
 
 [ -x "$CFG" ] || { echo "make.sh: no llvm-config at $CFG — set LLVM_DIR"; exit 2; }
 [ -f "$LLVM/include/clang/Tooling/Tooling.h" ] || {
-    echo "make.sh: clang tooling headers missing — install libclang-20-dev"; exit 2; }
+    echo "make.sh: clang tooling headers missing — install libclang-22-dev"; exit 2; }
 
-# ⚠ -lclang-cpp DOES NOT RESOLVE HERE: the packaging ships libclang-cpp.so.20.1
+# ⚠ -lclang-cpp DOES NOT RESOLVE HERE: the packaging ships libclang-cpp.so.NN.1
 # with no unversioned .so symlink, so `-l` finds nothing. Link the file itself,
 # and pick it by GLOB rather than by a version I typed — the same discipline the
 # rules enforce on the compiler.

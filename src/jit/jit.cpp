@@ -158,15 +158,15 @@ bool Jit::init() {
     // away, out of reach of a rel32 branch ("relocation target ... is out of
     // range of BranchPCRel32 fixup"; seen under load, gone on rerun). The
     // layer archives total ~70 MB, so 1 GiB keeps every graph in range.
-    builder.setObjectLinkingLayerCreator(
-        [](llvm::orc::ExecutionSession& es, const llvm::Triple&)
-            -> llvm::Expected<std::unique_ptr<llvm::orc::ObjectLayer>> {
-            auto mm = llvm::orc::MapperJITLinkMemoryManager::CreateWithMapper<
-                llvm::orc::InProcessMemoryMapper>(size_t(1) << 30);
-            if (!mm) return mm.takeError();
-            // LLJIT adds its own eh-frame plugin to an ObjectLinkingLayer.
-            return std::make_unique<llvm::orc::ObjectLinkingLayer>(es, std::move(*mm));
-        });
+    auto make_layer = [](llvm::orc::ExecutionSession& es)
+        -> llvm::Expected<std::unique_ptr<llvm::orc::ObjectLayer>> {
+        auto mm = llvm::orc::MapperJITLinkMemoryManager::CreateWithMapper<
+            llvm::orc::InProcessMemoryMapper>(size_t(1) << 30);
+        if (!mm) return mm.takeError();
+        // LLJIT adds its own eh-frame plugin to an ObjectLinkingLayer.
+        return std::make_unique<llvm::orc::ObjectLinkingLayer>(es, std::move(*mm));
+    };
+    builder.setObjectLinkingLayerCreator(make_layer);
     auto jit = builder.create();
     if (!jit) {
         last_err_ = take_err(jit.takeError());
