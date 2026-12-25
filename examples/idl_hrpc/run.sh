@@ -18,7 +18,7 @@ B=$(cd "${1:-$ROOT/build}" && pwd)
 OUT=${2:-$B/examples/idl_hrpc}
 mkdir -p "$OUT"
 LOGOSC=$B/bin/logosc
-CXX=${CXX:-clang++-20}
+CXX=${CXX:-clang++-22}
 PORT=${PORT:-$((20000 + $$ % 20000))}
 LIBS=("$B/src/hrpc/liblogos_hrpc.a" "$B/src/reactor/liblogos_reactor.a" "$B/src/writ/liblogos_writ.a"
       "$B/src/verification/liblogos_verification.a" -luring -ldl -lpthread -lm)

@@ -21,7 +21,7 @@ set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 build="${BUILD:-$repo/build}"
-logosc="$build/bin/logosc"; libd="$build/lib/logos"; cxx=clang++-20; rustc="${RUSTC:-rustc}"
+logosc="$build/bin/logosc"; libd="$build/lib/logos"; cxx=clang++-22; rustc="${RUSTC:-rustc}"
 TRIALS="${TRIALS:-7}"; TARGET_CYCLES="${TARGET_CYCLES:-300000000}"
 flt(){ grep -vE 'version-mismatch|no ABI guarantee|may be unstable'; }
 link(){ $cxx -Wl,--gc-sections "$1" -Wl,--start-group "$libd"/lib*.a -Wl,--end-group \

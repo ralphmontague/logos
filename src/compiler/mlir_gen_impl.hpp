@@ -35,7 +35,6 @@
 #include <mlir/Dialect/ControlFlow/IR/ControlFlowOps.h>
 #include <mlir/Dialect/LLVMIR/LLVMDialect.h>
 #include <mlir/Dialect/LLVMIR/LLVMAttrs.h>   // DWARF debug-info attributes
-#include "llvm_compat.hpp"
 
 #include <unordered_map>
 #include <unordered_set>
@@ -2032,7 +2031,7 @@ private:
     // assume the address does not wrap, and that one off a non-null base is non-null.
     // Returns `gep`.
     static mlir::Value inbounds_gep(mlir::LLVM::GEPOp gep, bool inbounds) {
-        if (inbounds) logos::compat::set_gep_inbounds(gep);
+        if (inbounds) gep.setNoWrapFlags(gep.getNoWrapFlags() | mlir::LLVM::GEPNoWrapFlags::inbounds);
         return gep;
     }
     mlir::Value array_len_of_type(TypeRef t, mlir::Value storage = nullptr);

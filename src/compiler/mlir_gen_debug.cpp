@@ -21,6 +21,27 @@
 
 #include <llvm/Support/Path.h>
 
+namespace {
+// The DWARF compile unit: no split-debug file.
+mlir::LLVM::DICompileUnitAttr di_compile_unit(
+        mlir::MLIRContext* ctx, mlir::DistinctAttr id, unsigned lang, mlir::LLVM::DIFileAttr file,
+        mlir::StringAttr producer, bool optimized, mlir::LLVM::DIEmissionKind kind) {
+    return mlir::LLVM::DICompileUnitAttr::get(ctx, id, lang, file, producer, optimized, kind,
+                                              mlir::LLVM::DINameTableKind::Default, mlir::StringAttr{});
+}
+// A composite type with none of the Fortran-style dataLocation / rank /
+// allocated / associated expressions.
+mlir::LLVM::DICompositeTypeAttr di_composite(
+        mlir::MLIRContext* ctx, unsigned tag, mlir::StringAttr name, mlir::LLVM::DIFileAttr file,
+        uint32_t line, mlir::LLVM::DIScopeAttr scope, mlir::LLVM::DITypeAttr base,
+        mlir::LLVM::DIFlags flags, uint64_t size_bits, uint64_t align_bits,
+        llvm::ArrayRef<mlir::LLVM::DINodeAttr> elements) {
+    const mlir::LLVM::DIExpressionAttr none{};
+    return mlir::LLVM::DICompositeTypeAttr::get(ctx, tag, name, file, line, scope, base, flags,
+                                                size_bits, align_bits, none, none, none, none, elements);
+}
+}  // namespace
+
 namespace logos::compiler {
 
 using namespace lir;
@@ -68,7 +89,7 @@ MLIRGenImpl::ensure_di_cu(mlir::LLVM::DIFileAttr file) {
     if (di_cu_) return di_cu_;
     auto* ctx = builder_.getContext();
     auto id = mlir::DistinctAttr::create(mlir::UnitAttr::get(ctx));
-    di_cu_ = logos::compat::di_compile_unit(
+    di_cu_ = di_compile_unit(
         ctx, id, kDwarfLangC99, file,
         mlir::StringAttr::get(ctx, "logosc"),
         /*optimized=*/false,
@@ -189,7 +210,7 @@ mlir::LLVM::DITypeAttr MLIRGenImpl::di_leaf_from_mlir(mlir::Type t) {
     std::string nm;
     if (auto st = mlir::dyn_cast<mlir::LLVM::LLVMStructType>(t); st && st.isIdentified())
         nm = st.getName().str();
-    return logos::compat::di_composite(
+    return di_composite(
         ctx, DW_TAG_structure_type, mlir::StringAttr::get(ctx, nm), di_file_,
         /*line=*/0, /*scope=*/mlir::LLVM::DIScopeAttr{}, /*baseType=*/mlir::LLVM::DITypeAttr{},
         mlir::LLVM::DIFlags::Zero, /*sizeInBits=*/bits, /*alignInBits=*/0,
@@ -207,7 +228,7 @@ mlir::LLVM::DITypeAttr MLIRGenImpl::di_struct_type(TypeRef t) {
     std::string key = mlir_struct_key(t);
     std::string disp = type_str(t);
     auto opaque = [&](uint64_t sizeBits) {
-        return logos::compat::di_composite(
+        return di_composite(
             ctx, DW_TAG_structure_type, mlir::StringAttr::get(ctx, disp), di_file_,
             0, mlir::LLVM::DIScopeAttr{}, mlir::LLVM::DITypeAttr{}, mlir::LLVM::DIFlags::Zero,
             sizeBits, 0, llvm::ArrayRef<mlir::LLVM::DINodeAttr>{});
@@ -253,7 +274,7 @@ mlir::LLVM::DITypeAttr MLIRGenImpl::di_struct_type(TypeRef t) {
     }
     uint64_t total = mlir_abi_size(sit->second.llvm_type) * 8;
     di_struct_inprogress_.erase(key);
-    return logos::compat::di_composite(
+    return di_composite(
         ctx, DW_TAG_structure_type, mlir::StringAttr::get(ctx, disp), di_file_,
         /*line=*/0, mlir::LLVM::DIScopeAttr{}, mlir::LLVM::DITypeAttr{}, mlir::LLVM::DIFlags::Zero,
         /*sizeInBits=*/total, /*alignInBits=*/0, members);
@@ -314,7 +335,7 @@ mlir::LLVM::DITypeAttr MLIRGenImpl::di_type(TypeRef t) {
                 m.push_back(mlir::LLVM::DIDerivedTypeAttr::get(
                     ctx, DW_TAG_member, mlir::StringAttr::get(ctx, "len"), i64ty,
                     64, 64, /*offset=*/64, std::nullopt, mlir::LLVM::DINodeAttr{}));
-                result = logos::compat::di_composite(
+                result = di_composite(
                     ctx, DW_TAG_structure_type, mlir::StringAttr::get(ctx, type_str(t)), di_file_,
                     0, mlir::LLVM::DIScopeAttr{}, mlir::LLVM::DITypeAttr{}, mlir::LLVM::DIFlags::Zero,
                     /*sizeInBits=*/128, 0, m);
@@ -350,7 +371,7 @@ mlir::LLVM::DITypeAttr MLIRGenImpl::di_type(TypeRef t) {
             }
             std::string nm;
             auto scope = di_closure_scope_(t, "closure_env", nm);   // N16: `pkg::parent::{closure_env#N}<args>`
-            result = logos::compat::di_composite(
+            result = di_composite(
                 ctx, DW_TAG_structure_type, mlir::StringAttr::get(ctx, nm), di_file_,
                 0, scope, mlir::LLVM::DITypeAttr{}, mlir::LLVM::DIFlags::Zero,
                 mlir_abi_size(st) * 8, 0, m);
@@ -366,7 +387,7 @@ mlir::LLVM::DITypeAttr MLIRGenImpl::di_type(TypeRef t) {
             // Tuple/Array/Enum/Slice/TraitObject/… → opaque, correctly sized.
             std::unordered_set<std::string> seen;
             uint64_t bytes = logos_abi_byte_size(t, seen);
-            result = logos::compat::di_composite(
+            result = di_composite(
                 ctx, DW_TAG_structure_type, mlir::StringAttr::get(ctx, type_str(t)), di_file_,
                 0, mlir::LLVM::DIScopeAttr{}, mlir::LLVM::DITypeAttr{}, mlir::LLVM::DIFlags::Zero,
                 /*sizeInBits=*/bytes * 8, 0, llvm::ArrayRef<mlir::LLVM::DINodeAttr>{});

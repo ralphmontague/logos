@@ -315,7 +315,7 @@ NOT_GATES = {
                                "a build script asserts nothing about this tree",
     "selftest.sh":             "the known-answer test for tools/dlog: it builds a "
                                "worktree of revision 28fc7c75 and needs souffle "
-                               "and libclang-20-dev, so it grades a TOOL, not "
+                               "and libclang-22-dev, so it grades a TOOL, not "
                                "this tree — run it by hand",
     "change-budget.sh":        "a hand-run measuring tool; its verdict is about "
                                "ONE change against a budget declared before that "

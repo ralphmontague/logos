@@ -6,7 +6,11 @@
 #include "jobserver.hpp"
 #include "mlir_gen.hpp"
 #include "layout_law.hpp"
-#include "llvm_compat.hpp"
+#include <llvm/IR/Attributes.h>
+#include <llvm/MC/TargetRegistry.h>
+#include <llvm/TargetParser/Host.h>
+#include <llvm/TargetParser/Triple.h>
+#include <mlir/Conversion/SCFToControlFlow/SCFToControlFlow.h>
 
 #include <mlir/Interfaces/FunctionInterfaces.h>
 #include <mlir/IR/MLIRContext.h>
@@ -119,8 +123,8 @@ std::string target_data_layout_string(const std::string& target_cpu)
     auto* target = llvm::TargetRegistry::lookupTarget(triple, err);
     if (!target) return {};
     llvm::TargetOptions tmopts;
-    std::unique_ptr<llvm::TargetMachine> tm(logos::compat::create_target_machine(
-        *target, triple, resolve_target_cpu(target_cpu), "", tmopts, llvm::Reloc::PIC_));
+    std::unique_ptr<llvm::TargetMachine> tm(target->createTargetMachine(
+        llvm::Triple(triple), resolve_target_cpu(target_cpu), "", tmopts, llvm::Reloc::PIC_));
     if (!tm) return {};
     return tm->createDataLayout().getStringRepresentation();
 }
@@ -241,7 +245,7 @@ bool lower_mlir_to_llvm_dialect(mlir::ModuleOp module) {
         for (auto f : dead) f.erase();
     }
     mlir::PassManager pm(module.getContext());
-    pm.addPass(logos::compat::create_scf_to_cf_pass());
+    pm.addPass(mlir::createSCFToControlFlowPass());
     pm.addPass(mlir::createConvertControlFlowToLLVMPass());
     pm.addPass(mlir::createArithToLLVMConversionPass());
     pm.addPass(mlir::createConvertFuncToLLVMPass());
@@ -332,7 +336,7 @@ std::unique_ptr<llvm::Module> lower_to_llvm_ir(lir::LProgram& prog, const LowerE
     // Drop glue is LinkOnceODR from mlir_gen on (emit_drop_in_place_glue): every
     // object (unit, archive, program) whose vtable names it emits it.
 
-    logos::compat::set_default_target_triple(*llvm_module);
+    llvm_module->setTargetTriple(llvm::Triple(llvm::sys::getDefaultTargetTriple()));
     *rc = 0;
     return llvm_module;
 }
@@ -556,7 +560,7 @@ void apply_archive_fn_attrs(llvm::Module& m) {
         for (unsigned i = 0; i < f.arg_size(); ++i) {
             if (!f.getArg(i)->getType()->isPointerTy()) continue;
             unsigned b = r.params[i];
-            if (b & PNoCapture) logos::compat::add_param_nocapture(f, i);
+            if (b & PNoCapture) f.addParamAttr(i, llvm::Attribute::getWithCaptureInfo(f.getContext(), llvm::CaptureInfo::none()));
             if (b & PNoFree)    f.addParamAttr(i, llvm::Attribute::NoFree);
             if ((b & PReadNone) && !f.hasParamAttribute(i, llvm::Attribute::ReadOnly) &&
                 !f.hasParamAttribute(i, llvm::Attribute::WriteOnly))

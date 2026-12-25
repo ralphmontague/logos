@@ -2,7 +2,6 @@
 
 #include <logos/jit/jit.hpp>
 
-#include <llvm/Config/llvm-config.h>
 #include <llvm/ExecutionEngine/Orc/AbsoluteSymbols.h>
 #include <llvm/ExecutionEngine/Orc/CoreContainers.h>
 #include <llvm/ExecutionEngine/Orc/ExecutionUtils.h>
@@ -167,14 +166,7 @@ bool Jit::init() {
         // LLJIT adds its own eh-frame plugin to an ObjectLinkingLayer.
         return std::make_unique<llvm::orc::ObjectLinkingLayer>(es, std::move(*mm));
     };
-    // The creator took (ExecutionSession&, const Triple&) through LLVM 20; 22
-    // dropped the triple.
-#if LLVM_VERSION_MAJOR >= 22
     builder.setObjectLinkingLayerCreator(make_layer);
-#else
-    builder.setObjectLinkingLayerCreator(
-        [make_layer](llvm::orc::ExecutionSession& es, const llvm::Triple&) { return make_layer(es); });
-#endif
     auto jit = builder.create();
     if (!jit) {
         last_err_ = take_err(jit.takeError());

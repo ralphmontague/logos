@@ -6,12 +6,12 @@ know before the first command, and points at the documents that hold the detail.
 
 ## Before the first command
 
-**The compiler must be clang 20.** The generated parser does not build with GCC,
+**The compiler must be clang 22,** against LLVM/MLIR 22 (the only series CMake accepts). The generated parser does not build with GCC,
 and CMake picks `c++` (usually GCC) unless told otherwise. Everything else follows
 from [README.md](README.md), whose commands are verified end to end:
 
 ```bash
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_COMPILER=clang++-20
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_COMPILER=clang++-22
 cmake --build build
 ```
 

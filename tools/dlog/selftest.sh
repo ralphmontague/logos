@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # selftest.sh — the KNOWN-ANSWER test for tools/dlog.
 #
-# ⚠ NOT A CTEST TEST, ON PURPOSE. It needs souffle and libclang-20-dev, builds a
+# ⚠ NOT A CTEST TEST, ON PURPOSE. It needs souffle and libclang-22-dev, builds a
 # worktree of an old revision, and grades a TOOL rather than the compiler. Run it
 # by hand after touching cxx_facts.cpp or any .dl.
 #
@@ -21,8 +21,8 @@ ROOT=$PWD
 CTL=28fc7c7509456b034bfd77b093ec68a9ba9f7b3c
 FIX=756aed654059ceb409e0ca3b644af0c34922aaf2   # added the missing Assign-arm check
 command -v souffle >/dev/null || { echo "SKIP: souffle not installed"; exit 0; }
-[ -f /usr/lib/llvm-20/include/clang/Tooling/Tooling.h ] || {
-    echo "SKIP: libclang-20-dev not installed"; exit 0; }
+[ -f /usr/lib/llvm-22/include/clang/Tooling/Tooling.h ] || {
+    echo "SKIP: libclang-22-dev not installed"; exit 0; }
 bash tools/dlog/make.sh >"${TMPDIR:-/tmp}/dlog_make.$$" 2>&1 || {
     echo "FAIL(2): cxx_facts does not build"; cat "${TMPDIR:-/tmp}/dlog_make.$$"; exit 2; }
 

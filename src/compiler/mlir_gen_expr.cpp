@@ -6,7 +6,6 @@
 #include "writ_runtime_fns.hpp"
 #include <logos/writ/clone.hpp>
 #include "mlir_gen_impl.hpp"
-#include "llvm_compat.hpp"
 
 #include <logos/compiler/sha256.hpp>
 #include <logos/compiler/const_promote.hpp>   // #92 const promotion (shared predicate)
@@ -305,12 +304,12 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::ELitFloatView v, TypeRef type) 
     bool is_f32 = type && TypeRef(type).kind() == LogosType::Kind::F32;
     if (is_f32) {
         auto f32 = builder_.getF32Type();
-        return logos::compat::const_float(builder_, loc_, f32,
-                                          llvm::APFloat(float(v.value())));
+        return builder_.create<mlir::arith::ConstantOp>(
+            loc_, mlir::FloatAttr::get(f32, llvm::APFloat(float(v.value()))));
     }
     auto f64 = builder_.getF64Type();
-    return logos::compat::const_float(builder_, loc_, f64,
-                                      llvm::APFloat(v.value()));
+    return builder_.create<mlir::arith::ConstantOp>(
+        loc_, mlir::FloatAttr::get(f64, llvm::APFloat(v.value())));
 }
 
 mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::ELitBoolView v, TypeRef) {
@@ -881,7 +880,7 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::EBinOpView v, TypeRef) {
         auto li = mlir::cast<mlir::IntegerType>(lhs.getType());
         auto ri = mlir::cast<mlir::IntegerType>(rhs.getType());
         if (overflow_checks_) {
-            auto wv = logos::compat::const_int(builder_, loc_, ri, (int64_t)li.getWidth());
+            auto wv = builder_.create<mlir::arith::ConstantIntOp>(loc_, ri, (int64_t)li.getWidth());
             auto ovf_v = builder_.create<mlir::arith::CmpIOp>(loc_, mlir::arith::CmpIPredicate::uge, rhs, wv);
             auto* parent_region = builder_.getInsertionBlock()->getParent();
             auto* trap_block = new mlir::Block();
@@ -1026,7 +1025,7 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::EBinOpView v, TypeRef) {
     if ((op == "<<" || op == ">>") && mlir::isa<mlir::IntegerType>(lhs.getType()) &&
         rhs.getType() == lhs.getType()) {
         unsigned w = mlir::cast<mlir::IntegerType>(lhs.getType()).getWidth();
-        auto wv = logos::compat::const_int(builder_, loc_, lhs.getType(), (int64_t)w);
+        auto wv = builder_.create<mlir::arith::ConstantIntOp>(loc_, lhs.getType(), (int64_t)w);
         auto ovf_v = builder_.create<mlir::arith::CmpIOp>(loc_, mlir::arith::CmpIPredicate::uge, rhs, wv);
         auto* parent_region = builder_.getInsertionBlock()->getParent();
         auto* trap_block = new mlir::Block();
@@ -3473,8 +3472,10 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::ECallView v, TypeRef ret_logos_
         auto dialect = mlir::LLVM::AsmDialectAttr::get(
             ctx, (flags & 64) ? mlir::LLVM::AsmDialect::AD_ATT : mlir::LLVM::AsmDialect::AD_Intel);
         // flags: 1 pure (no side effects), 32 nostack (no stack realignment), 16 noreturn
-        auto op = logos::compat::inline_asm(builder_, loc_, res, mlir::ValueRange(ins), tpl, cons,
-                                            !(flags & 1), !(flags & 32), dialect);
+        auto op = builder_.create<mlir::LLVM::InlineAsmOp>(loc_, res, mlir::ValueRange(ins), tpl, cons,
+                                                           !(flags & 1), !(flags & 32),
+                                                           mlir::LLVM::tailcallkind::TailCallKind::None,
+                                                           dialect, mlir::ArrayAttr{});
         if (flags & 16) {
             builder_.create<mlir::LLVM::UnreachableOp>(loc_);
             auto* dead = new mlir::Block();

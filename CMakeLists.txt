@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.28)
 # Toolchain: Logos builds with the distribution's stock C++23 toolchain
 # (any recent clang or gcc) against stock LLVM/MLIR dev packages. The Jenny
 # (custom Clang 21) fork is no longer required. To pick a specific stock
-# compiler pass -DCMAKE_CXX_COMPILER=clang++-20 (or set CC/CXX). The legacy
+# compiler pass -DCMAKE_CXX_COMPILER=clang++-22 (or set CC/CXX). The legacy
 # Jenny toolchain remains available opt-in via
 #   -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/jenny.cmake
 
@@ -96,13 +96,13 @@ include(GNUInstallDirs)
 
 # ── LLVM / MLIR toolchain discovery ──────────────────────────────────────
 #
-# Logos builds against the distribution's STOCK LLVM/MLIR dev packages —
-# on Ubuntu 24.04 that is `llvm-20-dev` + `libmlir-20-dev` + `mlir-20-tools` +
-# `clang-20`, installed straight from the distro repos, no apt.llvm.org and no
-# Jenny fork. Selection prefers a CERTIFIED series and announces what it took —
-# see the block below; it is no longer "the newest one present". Pin one with
-#   -DLOGOS_LLVM_SERIES=20
-# or point at a toolchain outside /usr/lib/llvm-NN entirely with:
+# Logos builds against the distribution's STOCK LLVM/MLIR dev packages, series
+# 22 and no other — on Ubuntu 26.04 that is `llvm-22-dev` + `libmlir-22-dev` +
+# `mlir-22-tools` + `clang-22`, installed straight from the distro repos, no
+# apt.llvm.org and no Jenny fork. The selection below announces what it took.
+# Pin it with
+#   -DLOGOS_LLVM_SERIES=22
+# or point at a 22 toolchain outside /usr/lib/llvm-NN with:
 #   -DLOGOS_LLVM_DIR=/path/to/lib/cmake/llvm -DLOGOS_MLIR_DIR=/path/to/lib/cmake/mlir
 # Optimization level for Logos library/package archives built via
 # `logosc --emit-module` (stdlib layers, peg_gen_logos, …). The emit-module
@@ -123,10 +123,11 @@ set(LOGOS_CLANG_DIR "" CACHE PATH "Clang cmake dir (empty = auto-discover stock)
 # compiler we build with a function of whatever happens to be installed, and it
 # picks silently. A toolchain nobody gated is a variable nobody is watching.
 #
-# CERTIFIED is the list the test suite is actually run against, in preference
-# order — CI (.github/workflows/abi.yml) and docker/Dockerfile.builder both pin
-# 20, and the full 6808-test suite passes on it. Anything outside the list still
-# builds, but says so.
+# CERTIFIED is the series the test suite is run against. Since 2026-12-25 it is
+# 22 alone: the compiler calls the 22 APIs directly (no version shims), so an
+# older series does not build, and LOGOS_LLVM_MIN_SERIES refuses it at configure
+# time instead of in the middle of the compile. CI (.github/workflows/abi.yml)
+# and docker/ pin 22.
 #
 # KNOWN_BAD carries a MEASURED miscompile, not a suspicion. Series 21 at -O2
 # drops the presence-bit update of one TinyObjectMap key: the value reaches the
@@ -136,10 +137,12 @@ set(LOGOS_CLANG_DIR "" CACHE PATH "Clang cmake dir (empty = auto-discover stock)
 # tests/logos/fail/deem_diag_located.logos, but the blast radius is only bounded
 # BELOW: a dropped field nobody asserts on stays invisible. clang-19, clang-20
 # and g++-14 are all clean at -O2, so it is specific to that series. Refused by
-# default rather than warned about, because the failure mode is silence.
-set(LOGOS_LLVM_SERIES_CERTIFIED "20" CACHE STRING
+# default rather than warned about, because the failure mode is silence. (Below
+# LOGOS_LLVM_MIN_SERIES now as well; the entry stays for its record.)
+set(LOGOS_LLVM_MIN_SERIES "22")
+set(LOGOS_LLVM_SERIES_CERTIFIED "22" CACHE STRING
     "LLVM/MLIR major series the gate set runs against, in preference order")
-set(LOGOS_LLVM_SERIES_FALLBACK "22;19;18" CACHE STRING
+set(LOGOS_LLVM_SERIES_FALLBACK "" CACHE STRING
     "Ungated series to fall back on, in preference order (used with a warning)")
 set(LOGOS_LLVM_SERIES_KNOWN_BAD "21" CACHE STRING
     "Series with a measured miscompile — refused unless LOGOS_LLVM_ALLOW_KNOWN_BAD")
@@ -205,8 +208,17 @@ if(NOT LOGOS_LLVM_DIR)
             "logos: no complete stock LLVM/MLIR series found under /usr/lib/llvm-NN "
             "(searched certified [${LOGOS_LLVM_SERIES_CERTIFIED}] then fallback "
             "[${LOGOS_LLVM_SERIES_FALLBACK}]; each needs the llvm, mlir AND clang "
-            "cmake packages). On Ubuntu: apt install clang-20 lld-20 llvm-20-dev "
-            "libmlir-20-dev mlir-20-tools.")
+            "cmake packages). On Ubuntu: apt install clang-22 lld-22 llvm-22-dev "
+            "libmlir-22-dev mlir-22-tools.")
+    endif()
+
+    if(_logos_pick LESS LOGOS_LLVM_MIN_SERIES)
+        message(FATAL_ERROR
+            "logos: LLVM/MLIR series ${_logos_pick} is older than ${LOGOS_LLVM_MIN_SERIES}, "
+            "the only series the compiler builds against (it calls the "
+            "${LOGOS_LLVM_MIN_SERIES} APIs directly). Install clang-${LOGOS_LLVM_MIN_SERIES} "
+            "lld-${LOGOS_LLVM_MIN_SERIES} llvm-${LOGOS_LLVM_MIN_SERIES}-dev "
+            "libmlir-${LOGOS_LLVM_MIN_SERIES}-dev mlir-${LOGOS_LLVM_MIN_SERIES}-tools.")
     endif()
 
     if(_logos_pick IN_LIST LOGOS_LLVM_SERIES_KNOWN_BAD AND NOT LOGOS_LLVM_ALLOW_KNOWN_BAD)

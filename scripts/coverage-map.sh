@@ -79,9 +79,9 @@ done
 STEM=$(basename "$TU" .cpp)
 SRC=$ROOT/$TU
 DATE=$(date +%Y-%m-%d)
-CC=${CC_COV:-clang++-20}
-PROFDATA=${PROFDATA:-llvm-profdata-20}
-COV=${COV:-llvm-cov-20}
+CC=${CC_COV:-clang++-22}
+PROFDATA=${PROFDATA:-llvm-profdata-22}
+COV=${COV:-llvm-cov-22}
 
 [ -f "$SRC" ] || { echo "coverage-map.sh: no such TU: $SRC" >&2; exit 2; }
 [ -f "$BUILD/build.ninja" ] || {

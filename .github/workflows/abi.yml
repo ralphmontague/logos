@@ -1,6 +1,6 @@
 # ABI gate — fails a PR that breaks the binary ABI without bumping the version.
 #
-# Builds logosc + stdlib (stock LLVM/MLIR 20 on Ubuntu, same toolchain as
+# Builds logosc + stdlib (stock LLVM/MLIR 22 on Ubuntu 26.04, same toolchain as
 # docker/Dockerfile), regenerates abi/logos.abi, then runs scripts/abi-check.sh
 # against the base branch: it (1) requires the committed spec to be up to date,
 # (2) qualifies the change as ABI-preserving/breaking, and (3) if breaking,
@@ -18,23 +18,23 @@ on:
 
 jobs:
   abi-gate:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0          # full history: abi-check needs `git show <base>:…`
 
-      - name: Install toolchain (stock LLVM/MLIR 20)
+      - name: Install toolchain (stock LLVM/MLIR 22)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang-20 lld-20 llvm-20-dev libmlir-20-dev mlir-20-tools g++-14 \
+            clang-22 lld-22 llvm-22-dev libmlir-22-dev mlir-22-tools g++ \
             cmake ninja-build pkg-config liburing-dev zlib1g-dev libzstd-dev
 
       - name: Configure & build
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20
+            -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22
           cmake --build build -j"$(nproc)"
 
       - name: Regenerate ABI spec

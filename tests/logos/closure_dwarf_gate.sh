@@ -15,7 +15,7 @@ FIXTURE="${2:?}"
 EXPECT="${3:?}"
 
 DD=""
-for c in llvm-dwarfdump-20 llvm-dwarfdump; do
+for c in llvm-dwarfdump-22 llvm-dwarfdump; do
     if command -v "$c" > /dev/null 2>&1; then DD="$c"; break; fi
 done
 if [ -z "$DD" ]; then

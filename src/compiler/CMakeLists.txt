@@ -4,7 +4,7 @@
 # logosc — Logos compiler (iteration 1).
 #
 # Pipeline: .logos source → PEG parser → Writ AST → MLIR → LLVM IR → native.
-# Requires MLIR/LLVM dev libraries from the Jenny toolchain.
+# Requires the stock LLVM/MLIR 22 dev libraries (see the top-level CMakeLists).
 
 # LOGOS_LLVM_DIR / LOGOS_MLIR_DIR are discovered (or -D-overridden) at the
 # top-level CMakeLists; here we just consume them.
@@ -17,6 +17,12 @@ if (NOT LLVM_FOUND OR NOT MLIR_FOUND)
 endif()
 
 message(STATUS "logosc: building with LLVM ${LLVM_PACKAGE_VERSION}")
+# An explicit -DLOGOS_LLVM_DIR skips the series selection, so the floor is checked
+# again on the package found.
+if (LLVM_VERSION_MAJOR LESS LOGOS_LLVM_MIN_SERIES)
+    message(FATAL_ERROR "logosc: LLVM ${LLVM_PACKAGE_VERSION} is older than "
+                        "${LOGOS_LLVM_MIN_SERIES}, the only series the compiler builds against")
+endif()
 
 # Include MLIR cmake helpers (provides mlir_tablegen, etc.)
 list(APPEND CMAKE_MODULE_PATH "${MLIR_CMAKE_DIR}")
@@ -180,7 +186,7 @@ target_include_directories(logosc SYSTEM PRIVATE
 #
 # How we link LLVM/MLIR depends on how the toolchain was built:
 #
-#  * Distro-stock (Ubuntu llvm-20-dev): LLVM_LINK_LLVM_DYLIB is ON and the
+#  * Distro-stock (Ubuntu llvm-22-dev): LLVM_LINK_LLVM_DYLIB is ON and the
 #    distro's MLIR component archives are themselves built against the single
 #    libLLVM.so. Linking the individual static LLVM component archives here
 #    would pull a SECOND copy of LLVM's process-global state (cl::opt option
