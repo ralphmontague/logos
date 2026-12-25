@@ -5,6 +5,12 @@
 // tests/logos/idl/idl_cxx_nodes.expected (values derived by hand, noted per line).
 #include "idl_cxx_nodes.hpp"
 
+// The probe a consumer tests before compiling views generated since 0.199.0, which
+// call idl::set_field and TinyMapView::at (runtime.hpp).
+#if !defined(LOGOS_IDL_FIELD_SLOTS) || LOGOS_IDL_FIELD_SLOTS != 1
+#error "logos/idl/runtime.hpp does not announce LOGOS_IDL_FIELD_SLOTS"
+#endif
+
 #include <cinttypes>
 #include <cstdio>
 #include <string>
