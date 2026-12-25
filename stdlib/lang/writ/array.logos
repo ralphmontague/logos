@@ -130,11 +130,17 @@ unsafe fn array_len(a: *const WArray<WAny>) -> i64 { return a.len; }
 // Append `v`. On overflow, allocate a fresh 2× buffer THROUGH THE STORED ALLOCATOR
 // and re-point `data`, copying each existing slot through the absolute intermediate
 // (re-anchoring).
+#[inline]
 unsafe fn array_push(a: *mut WArray<WAny>, alloc: *mut WritZone, v: WAny) {
-    if a.len >= a.cap { array_grow(a, alloc, if a.cap == 0i64 { 4i64 } else { a.cap * 2i64 }); }
+    if a.len >= a.cap { array_grow_for_push(a, alloc); }
     let buf: *zoned mut WAny = array_buf_mut(a);
     *(buf.add(a.len as usize)) = v;
     a.len = a.len + 1i64;
+}
+
+// array_push without room: twice the capacity (4 from none).
+unsafe fn array_grow_for_push(a: *mut WArray<WAny>, alloc: *mut WritZone) {
+    array_grow(a, alloc, if a.cap == 0i64 { 4i64 } else { a.cap * 2i64 });
 }
 
 // Room for `additional` more: one growth, to the larger of twice the capacity and the need.
@@ -173,6 +179,7 @@ unsafe fn array_get(a: *const WArray<WAny>, i: i64) -> WAny {
 // the view's raw `*mut u8`, cast here (callers outside the writ package do not
 // name `WritZone`).
 /// An empty array of capacity `cap` in the arena whose allocator is `z`.
+#[inline]
 pub unsafe fn warray_new_in(z: *mut u8, cap: i64) -> *mut WArray<WAny> {
     let alloc: *mut WritZone = z as *mut WritZone;
     let hdr: *mut WArray<WAny> =
@@ -185,6 +192,7 @@ pub unsafe fn warray_new_in(z: *mut u8, cap: i64) -> *mut WArray<WAny> {
     return hdr;
 }
 /// Appends `v`, growing through the arena allocator `z`.
+#[inline]
 pub unsafe fn warray_push_in(a: *mut WArray<WAny>, z: *mut u8, v: WAny) {
     array_push(a, z as *mut WritZone, v);
 }

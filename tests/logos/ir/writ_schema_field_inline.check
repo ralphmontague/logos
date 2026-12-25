@@ -1,0 +1,16 @@
+; A field write: the conversions, the box test and the map's set are inline; only
+; the slow paths (a new segment, an insert that shifts) stay calls.
+; CHECK-LABEL: define void @fill(
+; CHECK-NOT: call {{.*}}to_wany
+; CHECK-NOT: call {{.*}}make_int
+; CHECK-NOT: call {{.*}}allocator_alloc__f
+; CHECK-NOT: call {{.*}}__set__f
+; CHECK-NOT: call {{.*}}__put__f
+; CHECK: ret void
+; A field read: the slot and the conversion are inline.
+; CHECK-LABEL: define {{.*}}i64 @sum(
+; CHECK-NOT: call {{.*}}from_slot
+; CHECK-NOT: call {{.*}}__slot
+; CHECK-NOT: call {{.*}}as_i64
+; CHECK-NOT: call {{.*}}as_u64
+; CHECK: ret i64

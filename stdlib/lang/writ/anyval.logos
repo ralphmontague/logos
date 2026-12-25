@@ -72,7 +72,7 @@ impl WAny {
     // (low-bit-0). Reconstructing the word from the two arms makes the niche-enum
     // transition transparent to the bit-twiddling accessors below.
     /// Returns the raw 8-byte word: Pod → the tagged word, Ref → the absolute pointer bits.
-    pub fn raw(self: WAny) -> i64 {
+    #[inline] pub fn raw(self: WAny) -> i64 {
         // The niche enum IS its 8-byte word (value form: Pod = the tagged word,
         // Ref = the absolute pointer bits). Read it directly rather than matching —
         // both arms reconstruct the same word, and this avoids the via-&self niche
@@ -86,18 +86,18 @@ impl WAny {
 
     // ── constructors (value form) ─────────────────────────────────────────────
     /// Creates the null `WAny` (`Ref(0)`; raw word 0).
-    pub fn null() -> WAny { return WAny::Ref(0i64 as *const u8); }
+    #[inline] pub fn null() -> WAny { return WAny::Ref(0i64 as *const u8); }
 
     // Inline primitive: `code` is the 7-bit Writ type code (1..127); `v` must
     // fit in 56 signed bits (wider primitives box into a Ref — later). The Pod arm
     // holds the FULL tagged word (low-bit-1), stored verbatim by the raw niche.
     /// Creates an inline Pod: `code` = 7-bit Writ type code (1..=127); `v` must fit
     /// 56 signed bits (see `fits_i56`) — wider values box into a Ref instead.
-    pub fn pod(v: i64, code: u8) -> WAny {
+    #[inline] pub fn pod(v: i64, code: u8) -> WAny {
         return WAny::Pod(((v << 8) | (((code as i64) & 0x7Fi64) << 1) | 1i64) as u64);
     }
     /// Creates an inline boolean Pod (value 1/0) tagged with `code`.
-    pub fn pod_bool(b: bool, code: u8) -> WAny {
+    #[inline] pub fn pod_bool(b: bool, code: u8) -> WAny {
         return WAny::pod(if b { 1i64 } else { 0i64 }, code);
     }
     // Reference to a tagged zone object — absolute in the value form, self-relative
@@ -118,29 +118,29 @@ impl WAny {
     ///
     /// # Safety
     /// `obj` must be null or the base of a tagged object in a live Writ arena.
-    pub unsafe fn ref_to(obj: *const u8) -> WAny { return WAny::Ref(obj); }
+    #[inline] pub unsafe fn ref_to(obj: *const u8) -> WAny { return WAny::Ref(obj); }
 
     // ── accessors ─ pure reads of the value form: safe `&self` (no `unsafe` at
     //   call sites). `resolve` returns a raw pointer (safe to OBTAIN, like Rust's
     //   `as_ptr`); dereferencing / tagged-dispatch through it is where `unsafe` lives.
     /// Returns `true` iff the raw word is 0 (the null reference).
-    pub fn is_null(self: WAny) -> bool { return self.raw() == 0i64; }
+    #[inline] pub fn is_null(self: WAny) -> bool { return self.raw() == 0i64; }
     /// Returns `true` iff this holds an inline Pod (low bit 1).
-    pub fn is_pod(self: WAny)  -> bool { return (self.raw() & 1i64) == 1i64; }
+    #[inline] pub fn is_pod(self: WAny)  -> bool { return (self.raw() & 1i64) == 1i64; }
     /// Returns `true` iff this holds a non-null Ref (low bit 0, word != 0).
-    pub fn is_ref(self: WAny)  -> bool {
+    #[inline] pub fn is_ref(self: WAny)  -> bool {
         let w: i64 = self.raw();           // single read (raw() is a non-inlined call)
         return (w & 1i64) == 0i64 && w != 0i64;
     }
     /// Returns the Pod's 7-bit type code (bits[7:1]); meaningful only when `is_pod()`.
-    pub fn pod_code(self: WAny) -> u8 { return ((self.raw() >> 1) & 0x7Fi64) as u8; }
+    #[inline] pub fn pod_code(self: WAny) -> u8 { return ((self.raw() >> 1) & 0x7Fi64) as u8; }
     /// Returns the inline Pod value: bits[63:8] sign-extended to `i64`.
-    pub fn as_i56(self: WAny)  -> i64 { return self.raw() >> 8; }   // sign-extends
+    #[inline] pub fn as_i56(self: WAny)  -> i64 { return self.raw() >> 8; }   // sign-extends
     /// Returns `true` iff the inline Pod value (bits[63:8]) is nonzero.
-    pub fn as_bool(self: WAny) -> bool { return (self.raw() >> 8) != 0i64; }
+    #[inline] pub fn as_bool(self: WAny) -> bool { return (self.raw() >> 8) != 0i64; }
     // Resolve a Ref to the absolute tagged-object pointer (value form holds it raw).
     /// Returns the Ref's absolute tagged-object pointer; safe to obtain, `unsafe` to dereference.
-    pub fn resolve(self: WAny) -> *const u8 { return self.raw() as *const u8; }
+    #[inline] pub fn resolve(self: WAny) -> *const u8 { return self.raw() as *const u8; }
 }
 
 // Writ WAny Pod primitive type codes (7-bit; identify the inline value).
@@ -216,6 +216,17 @@ pub fn fits_i56(v: i64) -> bool {
 /// Reads the in-band type tag written immediately before a tagged arena object (legacy
 /// datatag varint): `obj[-1]` in 1..=222 is the code directly; a header 223..=230 means
 /// `header-222` little-endian code bytes follow at `obj[-2]`, `obj[-3]`, …; 0 or >230 = unset (0).
+/// Whether the tag before `obj` names `code` — `w_type_code(obj) == code`, but the
+/// spelling `w_write_tag` lays down is compared in place; only another spelling (more
+/// code bytes than the code needs) takes the full decode.
+#[inline]
+pub unsafe fn w_tag_is(obj: *const u8, code: u64) -> bool {
+    let b: u8 = *(((obj as i64) - 1i64) as *const u8);
+    if code >= 1u64 && code <= 222u64 && (b as u64) == code { return true; }
+    if b <= 222u8 { return code == 0u64 && b == 0u8; }
+    return w_type_code(obj) == code;
+}
+
 pub unsafe fn w_type_code(obj: *const u8) -> u64 {
     let b: u8 = *(((obj as i64) - 1i64) as *const u8);
     if b >= 1u8 && b <= 222u8 { return b as u64; }
@@ -236,24 +247,24 @@ pub unsafe fn w_type_code(obj: *const u8) -> u64 {
 // 56-bit inline range a TYPE constraint (a wider i64 must be narrowed consciously).
 impl WAny {
     /// Creates a `WA_I56` inline Pod; the `i56` parameter makes the inline range a type constraint.
-    pub fn from(v: i56)  -> WAny { return WAny::pod(v as i64, WA_I56); }
+    #[inline] pub fn from(v: i56)  -> WAny { return WAny::pod(v as i64, WA_I56); }
     /// Creates a `WA_BOOL` inline Pod from `b`.
-    pub fn from(b: bool) -> WAny { return WAny::pod_bool(b, WA_BOOL); }
+    #[inline] pub fn from(b: bool) -> WAny { return WAny::pod_bool(b, WA_BOOL); }
 
     // Exact-width inline integers — all fit the 56-bit Pod value (no boxing), each
     // tagged with its precise Writ width so the read-back type matches the write.
     /// Creates a `WT_I8`-tagged inline Pod (exact width preserved on read-back).
-    pub fn from(v: i8)  -> WAny { return WAny::pod(v as i64, WT_I8);  }
+    #[inline] pub fn from(v: i8)  -> WAny { return WAny::pod(v as i64, WT_I8);  }
     /// Creates a `WT_U8`-tagged inline Pod.
-    pub fn from(v: u8)  -> WAny { return WAny::pod(v as i64, WT_U8);  }
+    #[inline] pub fn from(v: u8)  -> WAny { return WAny::pod(v as i64, WT_U8);  }
     /// Creates a `WT_I16`-tagged inline Pod.
-    pub fn from(v: i16) -> WAny { return WAny::pod(v as i64, WT_I16); }
+    #[inline] pub fn from(v: i16) -> WAny { return WAny::pod(v as i64, WT_I16); }
     /// Creates a `WT_I24`-tagged inline Pod.
-    pub fn from(v: i24) -> WAny { return WAny::pod(v as i64, WT_I24); }
+    #[inline] pub fn from(v: i24) -> WAny { return WAny::pod(v as i64, WT_I24); }
     /// Creates a `WT_U16`-tagged inline Pod.
-    pub fn from(v: u16) -> WAny { return WAny::pod(v as i64, WT_U16); }
+    #[inline] pub fn from(v: u16) -> WAny { return WAny::pod(v as i64, WT_U16); }
     /// Creates a `WT_U24`-tagged inline Pod.
-    pub fn from(v: u24) -> WAny { return WAny::pod(v as i64, WT_U24); }
+    #[inline] pub fn from(v: u24) -> WAny { return WAny::pod(v as i64, WT_U24); }
 
     // Exact-width reads — the inline value re-narrowed to the written type. (A wrong
     // accessor truncates rather than faulting; pair with the `is_*` predicate.)
@@ -273,7 +284,7 @@ impl WAny {
     /// Returns `true` iff an inline Pod tagged `WA_I56`.
     pub fn is_i56(self: WAny)  -> bool { return self.is_pod() && self.pod_code() == WA_I56; }
     /// Returns `true` iff an inline Pod tagged `WA_BOOL`.
-    pub fn is_bool(self: WAny) -> bool { return self.is_pod() && self.pod_code() == WA_BOOL; }
+    #[inline] pub fn is_bool(self: WAny) -> bool { return self.is_pod() && self.pod_code() == WA_BOOL; }
     /// Creates an external reference (ADR 0062 R6; Writ/C++ `external_ref_av`): a Pod
     /// niche naming object `obj_id` of arena `arena_id` (its low 24 bits) — a logical
     /// id, never a pointer, so every copy carries it verbatim. Resolving it is the
@@ -312,19 +323,20 @@ impl WAny {
         return unsafe { w_type_code(self.resolve()) };
     }
     /// Returns `true` iff a Ref to a `W_STRING` arena object.
-    pub fn is_string(self: WAny) -> bool { return self.is_ref() && unsafe { w_type_code(self.resolve()) } == W_STRING; }
+    #[inline] pub fn is_string(self: WAny) -> bool { return self.is_ref() && unsafe { w_tag_is(self.resolve(), W_STRING) }; }
     /// Returns `true` iff a Ref to a `W_ARRAY` arena object.
-    pub fn is_array(self: WAny)  -> bool { return self.is_ref() && unsafe { w_type_code(self.resolve()) } == W_ARRAY; }
+    #[inline] pub fn is_array(self: WAny)  -> bool { return self.is_ref() && unsafe { w_tag_is(self.resolve(), W_ARRAY) }; }
     /// Returns `true` iff a Ref to a `W_MAP` arena object.
-    pub fn is_map(self: WAny)    -> bool { return self.is_ref() && unsafe { w_type_code(self.resolve()) } == W_MAP; }
+    #[inline] pub fn is_map(self: WAny)    -> bool { return self.is_ref() && unsafe { w_tag_is(self.resolve(), W_MAP) }; }
     /// Returns `true` iff a Ref to a `W_TINYMAP` (bitmap-indexed tiny map) object.
-    pub fn is_tinymap(self: WAny) -> bool { return self.is_ref() && unsafe { w_type_code(self.resolve()) } == W_TINYMAP; }
+    #[inline] pub fn is_tinymap(self: WAny) -> bool { return self.is_ref() && unsafe { w_tag_is(self.resolve(), W_TINYMAP) }; }
 
     // Wide scalars: an integer is an inline (i56 / exact-width) Pod or a boxed
     // W_I64 / W_U64; a float is a boxed W_F32 / W_F64. `as_i64`/`as_u64`/
     // `as_f32`/`as_f64` read whichever form holds the value.
     /// Returns `true` iff an integer in any form: inline Pod (`WA_I56` or exact-width)
     /// or boxed `W_I64`/`W_U64`.
+    #[inline]
     pub fn is_int(self: WAny) -> bool {
         if self.is_pod() {
             let c: u8 = self.pod_code();
@@ -332,8 +344,7 @@ impl WAny {
             return c == WA_I56 || (c >= WT_I8 && c <= WT_U24);
         }
         if !self.is_ref() { return false; }
-        let t: u64 = unsafe { w_type_code(self.resolve()) };
-        return t == W_I64 || t == W_U64;          // boxed i64 / u64
+        return unsafe { w_tag_is(self.resolve(), W_I64) || w_tag_is(self.resolve(), W_U64) };   // boxed i64 / u64
     }
     /// Returns `true` iff a Ref to a boxed `W_U64` object (inline Pods never carry u64).
     pub fn is_u64(self: WAny) -> bool {
@@ -351,6 +362,7 @@ impl WAny {
     }
     /// Returns the integer value: inline Pod → sign-extended i56, boxed Ref → the
     /// 64-bit pointee, null or a non-integer → 0 (ADR 0011 absent-key default).
+    #[inline]
     pub fn as_i64(self: WAny) -> i64 {
         if self.is_pod() { return self.as_i56(); }
         if !self.is_int() { return 0i64; }   // null/absent, or another kind of object (ADR 0065 V2)
@@ -358,6 +370,7 @@ impl WAny {
     }
     /// Returns the unsigned value: inline Pod → `as_i56() as u64`, boxed Ref → the
     /// 64-bit pointee, null or a non-integer → 0.
+    #[inline]
     pub fn as_u64(self: WAny) -> u64 {
         if self.is_pod() { return self.as_i56() as u64; }
         if !self.is_int() { return 0u64; }

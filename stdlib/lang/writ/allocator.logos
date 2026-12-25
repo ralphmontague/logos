@@ -134,7 +134,27 @@ unsafe fn allocator_append(a: *mut WritZone, min_cap: i64) -> *mut Segment {
 /// allocator floors it to 2 (a Ref'd object's low bit must be 0). Returns a
 /// pointer into a never-moved segment (stable for the allocator's lifetime), or
 /// null on OOM.
+#[inline]
 pub unsafe fn allocator_alloc(a: *mut WritZone, size: i64, align: i64) -> *mut u8 {
+    // Inline: the current segment has room and the zone is open. Everything else
+    // (no segment, a sealed zone, a new segment) is allocator_alloc_slow.
+    let al: i64 = if align < 2i64 { 2i64 } else { align };
+    let seg: *mut Segment = a.current;
+    if !seg.is_null() && !a.sealed {
+        let base: i64 = (seg as i64) + (sizeof::<Segment>() as i64);
+        let addr: i64 = (base + seg.used + al - 1i64) & (0i64 - al);
+        let off: i64 = addr - base;
+        if off + size <= seg.cap {
+            seg.used = off + size;
+            return addr as *mut u8;
+        }
+    }
+    return allocator_alloc_slow(a, size, al);
+}
+
+/// allocator_alloc past its inline case: no segment (OOM at construction), a sealed
+/// zone, or a request the current segment cannot hold.
+pub unsafe fn allocator_alloc_slow(a: *mut WritZone, size: i64, align: i64) -> *mut u8 {
     let al: i64 = if align < 2i64 { 2i64 } else { align };
     let seg: *mut Segment = a.current;
     // `allocator_new` documents "on OOM head is null, allocator_alloc then returns
