@@ -41,6 +41,12 @@
 // `borrow()` / `own()` are unprefixed (no field meets them).
 // 1: the conversions were `borrow()` / `own()` (cc59bb94b), which a field of that name broke.
 #define LOGOS_IDL_BORROWED_VIEWS 2
+// Feature probe: the views `logos-idl --cxx` generates read a field through
+// `TinyMapView::at(k)` / `TinyMapRef::at(k)` (a `const AnyVal&`, no copy) and write it
+// through `idl::set_field<T>(map, k, v)` (Wire<T>::store: a Pod or a ref straight into the
+// slot); Wire<T>::read takes `const AnyVal&`. Views generated since cannot compile against
+// an older runtime. Since 0.199.0.
+#define LOGOS_IDL_FIELD_SLOTS 1
 
 #include <logos/writ/clone.hpp>
 #include <logos/writ/document.hpp>
