@@ -1,2 +1,3 @@
-; The out-of-line growth path, declared with the archive's inferred `nocapture`.
-; CHECK: declare {{.*}}@"{{[^"]*}}String{{[^"]*}}__grow_slow__{{[^"]*}}"(ptr {{[^,)]*}}nocapture
+; The out-of-line growth path, declared with the archive's inferred `nocapture`
+; (spelled `captures(none)` since LLVM 21).
+; CHECK: declare {{.*}}@"{{[^"]*}}String{{[^"]*}}__grow_slow__{{[^"]*}}"(ptr {{[^,)]*}}captures(none)

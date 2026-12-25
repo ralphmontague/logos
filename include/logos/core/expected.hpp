@@ -4,6 +4,11 @@
 //
 // Thin wrapper over std::expected<T, E> that adds:
 //   .get()  — returns the value or calls std::terminate() on error.
+// and makes .value() do the same. std::expected::value() throws
+// bad_expected_access<E>, which holds a COPY of the error, so the standard
+// requires a copyable E (libstdc++ 15 static_asserts it; 14 did not check).
+// logos::Err is move-only, so std's value() cannot be instantiated for it; this
+// one terminates like get(), which is also what std's does under -fno-exceptions.
 //
 // Designed for -fno-exceptions builds.  get() is a "forced unwrap" —
 // use it only at test/exerciser boundaries where an error is a bug.
@@ -44,6 +49,31 @@ public:
             std::terminate();
         return std::move(**this);
     }
+
+    // value(): the value or terminate (see the header comment).
+    [[gnu::always_inline]] inline
+    T& value() & noexcept { return get(); }
+
+    [[gnu::always_inline]] inline
+    const T& value() const& noexcept {
+        if (!this->has_value()) [[unlikely]]
+            std::terminate();
+        return **this;
+    }
+
+    [[gnu::always_inline]] inline
+    T&& value() && noexcept {
+        if (!this->has_value()) [[unlikely]]
+            std::terminate();
+        return std::move(**this);
+    }
+
+    [[gnu::always_inline]] inline
+    const T&& value() const&& noexcept {
+        if (!this->has_value()) [[unlikely]]
+            std::terminate();
+        return std::move(**this);
+    }
 };
 
 // ---------------------------------------------------------------------------
@@ -64,6 +94,18 @@ public:
 
     [[gnu::always_inline]] inline
     void get() && noexcept {
+        if (!this->has_value()) [[unlikely]]
+            std::terminate();
+    }
+
+    [[gnu::always_inline]] inline
+    void value() const& noexcept {
+        if (!this->has_value()) [[unlikely]]
+            std::terminate();
+    }
+
+    [[gnu::always_inline]] inline
+    void value() && noexcept {
         if (!this->has_value()) [[unlikely]]
             std::terminate();
     }
