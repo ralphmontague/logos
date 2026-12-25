@@ -2,6 +2,7 @@
 
 #include <logos/jit/jit.hpp>
 
+#include <llvm/Config/llvm-config.h>
 #include <llvm/ExecutionEngine/Orc/AbsoluteSymbols.h>
 #include <llvm/ExecutionEngine/Orc/CoreContainers.h>
 #include <llvm/ExecutionEngine/Orc/ExecutionUtils.h>
@@ -158,15 +159,22 @@ bool Jit::init() {
     // away, out of reach of a rel32 branch ("relocation target ... is out of
     // range of BranchPCRel32 fixup"; seen under load, gone on rerun). The
     // layer archives total ~70 MB, so 1 GiB keeps every graph in range.
+    auto make_layer = [](llvm::orc::ExecutionSession& es)
+        -> llvm::Expected<std::unique_ptr<llvm::orc::ObjectLayer>> {
+        auto mm = llvm::orc::MapperJITLinkMemoryManager::CreateWithMapper<
+            llvm::orc::InProcessMemoryMapper>(size_t(1) << 30);
+        if (!mm) return mm.takeError();
+        // LLJIT adds its own eh-frame plugin to an ObjectLinkingLayer.
+        return std::make_unique<llvm::orc::ObjectLinkingLayer>(es, std::move(*mm));
+    };
+    // The creator took (ExecutionSession&, const Triple&) through LLVM 20; 22
+    // dropped the triple.
+#if LLVM_VERSION_MAJOR >= 22
+    builder.setObjectLinkingLayerCreator(make_layer);
+#else
     builder.setObjectLinkingLayerCreator(
-        [](llvm::orc::ExecutionSession& es, const llvm::Triple&)
-            -> llvm::Expected<std::unique_ptr<llvm::orc::ObjectLayer>> {
-            auto mm = llvm::orc::MapperJITLinkMemoryManager::CreateWithMapper<
-                llvm::orc::InProcessMemoryMapper>(size_t(1) << 30);
-            if (!mm) return mm.takeError();
-            // LLJIT adds its own eh-frame plugin to an ObjectLinkingLayer.
-            return std::make_unique<llvm::orc::ObjectLinkingLayer>(es, std::move(*mm));
-        });
+        [make_layer](llvm::orc::ExecutionSession& es, const llvm::Triple&) { return make_layer(es); });
+#endif
     auto jit = builder.create();
     if (!jit) {
         last_err_ = take_err(jit.takeError());

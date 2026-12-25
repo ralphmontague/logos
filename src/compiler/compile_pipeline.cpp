@@ -119,8 +119,8 @@ std::string target_data_layout_string(const std::string& target_cpu)
     auto* target = llvm::TargetRegistry::lookupTarget(triple, err);
     if (!target) return {};
     llvm::TargetOptions tmopts;
-    std::unique_ptr<llvm::TargetMachine> tm(target->createTargetMachine(
-        triple, resolve_target_cpu(target_cpu), "", tmopts, llvm::Reloc::PIC_));
+    std::unique_ptr<llvm::TargetMachine> tm(logos::compat::create_target_machine(
+        *target, triple, resolve_target_cpu(target_cpu), "", tmopts, llvm::Reloc::PIC_));
     if (!tm) return {};
     return tm->createDataLayout().getStringRepresentation();
 }
@@ -556,7 +556,7 @@ void apply_archive_fn_attrs(llvm::Module& m) {
         for (unsigned i = 0; i < f.arg_size(); ++i) {
             if (!f.getArg(i)->getType()->isPointerTy()) continue;
             unsigned b = r.params[i];
-            if (b & PNoCapture) f.addParamAttr(i, llvm::Attribute::NoCapture);
+            if (b & PNoCapture) logos::compat::add_param_nocapture(f, i);
             if (b & PNoFree)    f.addParamAttr(i, llvm::Attribute::NoFree);
             if ((b & PReadNone) && !f.hasParamAttribute(i, llvm::Attribute::ReadOnly) &&
                 !f.hasParamAttribute(i, llvm::Attribute::WriteOnly))
@@ -588,7 +588,7 @@ void publish_fn_attrs(llvm::Module& m) {
         for (unsigned i = 0; i < f.arg_size(); ++i) {
             unsigned b = 0;
             if (f.getArg(i)->getType()->isPointerTy()) {
-                if (f.hasParamAttribute(i, llvm::Attribute::NoCapture)) b |= PNoCapture;
+                if (f.getArg(i)->hasNoCaptureAttr())                    b |= PNoCapture;
                 if (f.hasParamAttribute(i, llvm::Attribute::ReadOnly))  b |= PReadOnly;
                 if (f.hasParamAttribute(i, llvm::Attribute::ReadNone))  b |= PReadNone;
                 if (f.hasParamAttribute(i, llvm::Attribute::WriteOnly)) b |= PWriteOnly;
