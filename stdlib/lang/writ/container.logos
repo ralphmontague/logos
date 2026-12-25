@@ -114,6 +114,7 @@ pub unsafe fn writ_alloc<T>(h: *mut Writ) -> *mut T {
 /// Places `n` contiguous uninitialised `T` (array backing) in one segment.
 ///
 /// Returns a pointer to element 0, stable for the container's lifetime. Null on OOM.
+#[inline]
 pub unsafe fn writ_alloc_n<T>(h: *mut Writ, n: i64) -> *mut T {
     return allocator_alloc(h.allocator.get(), (sizeof::<T>() as i64) * n, align_of::<T>() as i64) as *mut T;
 }
@@ -135,9 +136,14 @@ pub unsafe fn writ_alloc_bytes(h: *mut Writ, n: i64) -> *mut u8 {
 ///
 /// Codes 1..=222 take one byte at `obj[-1]`; larger codes take a header byte at `obj[-1]`
 /// plus little-endian code bytes below it. `code == 0` writes nothing.
+#[inline]
 pub unsafe fn w_write_tag(obj: *mut u8, code: u64) {
     if code == 0u64 { return; }
     if code <= 222u64 { *(((obj as i64) - 1i64) as *mut u8) = code as u8; return; }
+    w_write_tag_long(obj, code);
+}
+/// w_write_tag of a code past 222: the header byte and the little-endian code bytes.
+pub unsafe fn w_write_tag_long(obj: *mut u8, code: u64) {
     let mut v: u64 = code;
     let mut off: i64 = 1i64;
     loop {
@@ -160,6 +166,7 @@ pub unsafe fn w_write_tag(obj: *mut u8, code: u64) {
 ///
 /// Writes the varint type `code` ending at `obj[-1]` and returns the object pointer;
 /// `w_type_code(obj)` reads the code back.
+#[inline]
 pub unsafe fn alloc_tagged(a: *mut WritZone, size: i64, code: u64) -> *mut u8 {
     let base: *mut u8 = allocator_alloc(a, 8i64 + size, 8i64);
     let obj: *mut u8 = ((base as i64) + 8i64) as *mut u8;
@@ -170,6 +177,7 @@ pub unsafe fn alloc_tagged(a: *mut WritZone, size: i64, code: u64) -> *mut u8 {
 // Box a WIDE scalar — a value that doesn't fit the 56-bit inline Pod — into its
 // own 8-byte tagged arena object, returning an WAny Ref to it.
 /// Boxes `v` into its own `W_I64`-tagged 8-byte arena object; returns a Ref `WAny` to it.
+#[inline]
 pub unsafe fn box_i64(a: *mut WritZone, v: i64) -> WAny {
     let obj: *mut u8 = alloc_tagged(a, 8i64, W_I64);
     *(obj as *mut i64) = v;
@@ -184,6 +192,7 @@ pub unsafe fn box_f64(a: *mut WritZone, v: f64) -> WAny {
 /// Boxes `v` into its own `W_U64`-tagged 8-byte arena object; returns a Ref `WAny` to it.
 ///
 /// `u64` is ALWAYS boxed (no inline unsigned-56 tag — keeps `is_u64`/`as_u64` exact).
+#[inline]
 pub unsafe fn box_u64(a: *mut WritZone, v: u64) -> WAny {
     let obj: *mut u8 = alloc_tagged(a, 8i64, W_U64);
     *(obj as *mut u64) = v;
@@ -204,6 +213,7 @@ pub unsafe fn box_f32(a: *mut WritZone, v: f32) -> WAny {
     return WAny::ref_to(obj as *const u8);
 }
 /// Makes an integer `WAny`: inline Pod when `v` fits i56, else boxed via `box_i64`.
+#[inline]
 pub unsafe fn make_int(a: *mut WritZone, v: i64) -> WAny {
     if fits_i56(v) { return WAny::pod(v, WA_I56); }
     return box_i64(a, v);

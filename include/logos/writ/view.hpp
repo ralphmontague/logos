@@ -61,7 +61,7 @@ public:
 
     // Construct from a value-form Ref AnyVal (resolves self-relatively). null/Pod → a
     // null view. The cut-over uses this in place of the legacy `View(av.to_offset(), h)`.
-    View(AnyVal av, MemHolder* holder) noexcept {
+    View(const AnyVal& av, MemHolder* holder) noexcept {
         if (av.is_ref()) {
             obj_ = reinterpret_cast<Obj*>(const_cast<uint8_t*>(av.resolve()));
             holder_ = holder;
@@ -144,7 +144,8 @@ protected:
 // u64 is a boxed u64 and an f64 a boxed f64 (Logos box_u64 / box_f64).
 template <typename T>
 [[nodiscard]] inline logos::expected<AnyVal> box_in(Arena& a, T v, uint64_t code) noexcept {
-    LOGOS_TRY(void* mem, a.allocate(sizeof(T), alignof(T) < 2 ? 2 : alignof(T), TypeTag(code)));
+    // Uninit: the memcpy writes every byte of the box.
+    LOGOS_TRY(void* mem, a.allocate_uninit(sizeof(T), alignof(T) < 2 ? 2 : alignof(T), TypeTag(code)));
     std::memcpy(mem, &v, sizeof(T));
     AnyVal r; r.set_ref(mem); return r;
 }
@@ -190,7 +191,9 @@ public:
     uint64_t size() const noexcept { return obj_ ? obj_->size() : 0; }
     bool empty() const noexcept { return size() == 0; }
     AnyVal get(uint64_t i) const noexcept { return obj_ ? obj_->get(i) : AnyVal{}; }
-    [[nodiscard]] logos::expected<void> push_back(AnyVal v) noexcept { return obj_->push_back(v, arena()); }
+    [[nodiscard]] [[gnu::always_inline]] logos::expected<void> push_back(const AnyVal& v) noexcept { return obj_->push_back(v, arena()); }
+    [[nodiscard]] [[gnu::always_inline]] logos::expected<void> push_pod(int64_t word) noexcept { return obj_->push_pod(word, arena()); }
+    [[nodiscard]] [[gnu::always_inline]] logos::expected<void> push_ref(const void* target) noexcept { return obj_->push_ref(target, arena()); }
     void set(uint64_t i, AnyVal v) noexcept { if (obj_) { writable_(obj_, "ArrayView::set"); obj_->set(i, v); } }
     void pop_back() noexcept { if (obj_) { writable_(obj_, "ArrayView::pop_back"); obj_->pop_back(); } }
     // A string made in this array's document, appended (Hermes `push_back_t<Varchar>`).
@@ -204,7 +207,12 @@ public:
     uint64_t size() const noexcept { return obj_ ? obj_->size() : 0; }
     bool has_key(uint8_t key) const noexcept { return obj_ && obj_->has_key(key); }
     AnyVal get(uint8_t key) const noexcept { return obj_ ? obj_->get(key) : AnyVal{}; }
-    [[nodiscard]] logos::expected<void> put(uint8_t key, AnyVal v) noexcept { return obj_->put(key, v, arena()); }
+    // The slot under `key` in place (a null AnyVal when absent): read without a copy.
+    const AnyVal& at(uint8_t key) const noexcept { return obj_ ? obj_->at(key) : TinyObjectMap::null_slot(); }
+    [[nodiscard]] [[gnu::always_inline]] logos::expected<void> put(uint8_t key, AnyVal v) noexcept { return obj_->put(key, v, arena()); }
+    // A value as an inline Pod word / a Ref's absolute target (TinyObjectMap::put_pod / put_ref).
+    [[nodiscard]] [[gnu::always_inline]] logos::expected<void> put_pod(uint8_t key, int64_t word) noexcept { return obj_->put_pod(key, word, arena()); }
+    [[nodiscard]] [[gnu::always_inline]] logos::expected<void> put_ref(uint8_t key, const void* target) noexcept { return obj_->put_ref(key, target, arena()); }
     uint64_t schema_type_code() const noexcept { return obj_ ? obj_->schema_type_code() : 0; }
     void set_schema_type_code(uint64_t c) noexcept {
         if (obj_) { writable_(obj_, "TinyMapView::set_schema_type_code"); obj_->set_schema_type_code(c); }
@@ -300,6 +308,7 @@ public:
     uint64_t size() const noexcept { return obj_ ? obj_->size() : 0; }
     bool has_key(uint8_t key) const noexcept { return obj_ && obj_->has_key(key); }
     AnyVal get(uint8_t key) const noexcept { return obj_ ? obj_->get(key) : AnyVal{}; }
+    const AnyVal& at(uint8_t key) const noexcept { return obj_ ? obj_->at(key) : TinyObjectMap::null_slot(); }
     uint64_t schema_type_code() const noexcept { return obj_ ? obj_->schema_type_code() : 0; }
     uint64_t bitmap() const noexcept { return obj_ ? obj_->bitmap() : 0; }
     uint64_t capacity() const noexcept { return obj_ ? obj_->capacity() : 0; }
@@ -348,44 +357,44 @@ inline bool operator!=(std::string_view a, const StringView& b) noexcept { retur
 // (Sharing the parent's holder — the child lives in the same segment set.)
 
 // The in-band type code of a value: its Pod code, its object's tag, 0 for null.
-inline uint64_t kind_code(AnyVal av) noexcept {
+inline uint64_t kind_code(const AnyVal& av) noexcept {
     if (av.is_null()) return 0;
     if (av.is_pod()) return av.pod_code();
     return TypeTag::read_before(av.resolve()).type_code();
 }
-inline bool is_ref_of(AnyVal av, uint64_t code) noexcept { return av.is_ref() && kind_code(av) == code; }
+inline bool is_ref_of(const AnyVal& av, uint64_t code) noexcept { return av.is_ref() && TypeTag::is_before(av.resolve(), code); }
 
 // The free as_* below are CHECKED: a value of another kind yields a null view, never
 // its bytes reinterpreted as the asked kind.
-inline StringView as_string(AnyVal av, MemHolder* h) noexcept {
+inline StringView as_string(const AnyVal& av, MemHolder* h) noexcept {
     return is_ref_of(av, tc::STRING) ? StringView(reinterpret_cast<ArenaString*>(const_cast<uint8_t*>(av.resolve())), h) : StringView{};
 }
-inline ArrayView as_array(AnyVal av, MemHolder* h) noexcept {
+inline ArrayView as_array(const AnyVal& av, MemHolder* h) noexcept {
     return is_ref_of(av, tc::ARRAY) ? ArrayView(reinterpret_cast<ObjectArray*>(const_cast<uint8_t*>(av.resolve())), h) : ArrayView{};
 }
-inline TinyMapView as_tinymap(AnyVal av, MemHolder* h) noexcept {
+inline TinyMapView as_tinymap(const AnyVal& av, MemHolder* h) noexcept {
     return is_ref_of(av, tc::TINYMAP) ? TinyMapView(reinterpret_cast<TinyObjectMap*>(const_cast<uint8_t*>(av.resolve())), h) : TinyMapView{};
 }
-inline OrdMapView as_ordmap(AnyVal av, MemHolder* h) noexcept {
+inline OrdMapView as_ordmap(const AnyVal& av, MemHolder* h) noexcept {
     return is_ref_of(av, tc::ORDMAP) ? OrdMapView(reinterpret_cast<OrderedMap*>(const_cast<uint8_t*>(av.resolve())), h) : OrdMapView{};
 }
-inline MapView as_map(AnyVal av, MemHolder* h) noexcept {
+inline MapView as_map(const AnyVal& av, MemHolder* h) noexcept {
     return is_ref_of(av, tc::MAP) ? MapView(reinterpret_cast<ObjectMap*>(const_cast<uint8_t*>(av.resolve())), h) : MapView{};
 }
 // The same, borrowed (no ref; the document outlives the view).
-inline StringRef as_string_ref(AnyVal av, MemHolder* h) noexcept {
+inline StringRef as_string_ref(const AnyVal& av, MemHolder* h) noexcept {
     return is_ref_of(av, tc::STRING) ? StringRef(reinterpret_cast<ArenaString*>(const_cast<uint8_t*>(av.resolve())), h) : StringRef{};
 }
-inline ArrayRef as_array_ref(AnyVal av, MemHolder* h) noexcept {
+inline ArrayRef as_array_ref(const AnyVal& av, MemHolder* h) noexcept {
     return is_ref_of(av, tc::ARRAY) ? ArrayRef(reinterpret_cast<ObjectArray*>(const_cast<uint8_t*>(av.resolve())), h) : ArrayRef{};
 }
-inline TinyMapRef as_tinymap_ref(AnyVal av, MemHolder* h) noexcept {
+inline TinyMapRef as_tinymap_ref(const AnyVal& av, MemHolder* h) noexcept {
     return is_ref_of(av, tc::TINYMAP) ? TinyMapRef(reinterpret_cast<TinyObjectMap*>(const_cast<uint8_t*>(av.resolve())), h) : TinyMapRef{};
 }
-inline OrdMapRef as_ordmap_ref(AnyVal av, MemHolder* h) noexcept {
+inline OrdMapRef as_ordmap_ref(const AnyVal& av, MemHolder* h) noexcept {
     return is_ref_of(av, tc::ORDMAP) ? OrdMapRef(reinterpret_cast<OrderedMap*>(const_cast<uint8_t*>(av.resolve())), h) : OrdMapRef{};
 }
-inline MapRef as_map_ref(AnyVal av, MemHolder* h) noexcept {
+inline MapRef as_map_ref(const AnyVal& av, MemHolder* h) noexcept {
     return is_ref_of(av, tc::MAP) ? MapRef(reinterpret_cast<ObjectMap*>(const_cast<uint8_t*>(av.resolve())), h) : MapRef{};
 }
 

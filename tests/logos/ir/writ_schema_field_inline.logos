@@ -1,0 +1,29 @@
+// A schema field write and read at -O2 are inline: the WritField conversions and the
+// tiny map's set / slot reach the caller as bodies (ADR 0044 #[inline]), so a field
+// costs a few instructions, not two calls into the stdlib archive (series writ-speed).
+package t;
+use logos.lang.option;
+use logos.lang.result;
+use logos.lang.writ.container;
+use logos.lang.writ.anyval;
+use logos.lang.writ.wmap;
+
+pub schema Rel : code(0x0005000000000900) {
+    id: i64 = 0,
+    kind: u8 = 1,
+    left: i64 = 2,
+}
+
+#[no_mangle]
+pub fn fill(r: Rel, i: i64) {
+    r.id = i;
+    r.kind = i as u8;
+    r.left = i - 1i64;
+}
+
+#[no_mangle]
+pub fn sum(r: Rel) -> i64 {
+    return r.id + (r.kind as i64) + r.left;
+}
+
+fn main() -> i32 { return 0i32; }

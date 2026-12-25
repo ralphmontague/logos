@@ -1,0 +1,52 @@
+// The tiny map's set: the inline cases (replace a present key, append past every
+// present one) and set_slow (an insert that shifts) leave the same map; w_tag_is
+// answers w_type_code for the tag spelling w_write_tag lays down and for a longer
+// one (series writ-speed).
+package test;
+use logos.lang.option;
+use logos.lang.result;
+use logos.lang.writ.container;
+use logos.lang.writ.anyval;
+use logos.lang.writ.wmap;
+use logos.std.fmt;
+
+fn show(m: &WMap<Wu6, WAny>) {
+    let mut k: u8 = 0u8;
+    while k < 6u8 {
+        if m.contains(k) { print!("k{}={} ", k as i64, m.get(k).as_i64()); }
+        k = k + 1u8;
+    }
+    println!("size={}", m.size());
+}
+
+fn main() -> i32 {
+    let h: Writ = writ_new(4096i64);
+    let m = h.tinymap(5i64);
+    m.set(3u8, WAny::pod(30i64, WA_I56));   // append (empty)
+    m.set(5u8, WAny::pod(50i64, WA_I56));   // append past 3
+    m.set(1u8, WAny::pod(10i64, WA_I56));   // shifts 3, 5
+    m.set(4u8, WAny::pod(40i64, WA_I56));   // shifts 5
+    m.set(3u8, WAny::pod(31i64, WA_I56));   // replace in place
+    m.set(0u8, WAny::pod(1i64, WA_I56));    // shifts all: the map is full
+    m.set(5u8, WAny::pod(51i64, WA_I56));   // replace in a full map
+    show(m);
+
+    unsafe {
+        let hp: *mut Writ = &h as *const Writ as *mut Writ;
+        let b: *mut u8 = writ_alloc_bytes(hp, 32i64);
+        // minimal spellings
+        let o1: *mut u8 = b.byte_add(8usize);
+        w_write_tag(o1, W_ARRAY);
+        let o2: *mut u8 = b.byte_add(24usize);
+        w_write_tag(o2, 2101u64);
+        println!("{} {} {} {}", w_tag_is(o1 as *const u8, W_ARRAY), w_tag_is(o1 as *const u8, W_MAP),
+                 w_tag_is(o2 as *const u8, 2101u64), w_tag_is(o2 as *const u8, 2102u64));
+        // longer spellings: code 100 in a one-code-byte tag, code 2101 in three code bytes
+        *b.byte_add(6usize) = 100u8;  *b.byte_add(7usize) = 223u8;
+        *b.byte_add(20usize) = 0u8; *b.byte_add(21usize) = 0x08u8; *b.byte_add(22usize) = 0x35u8; *b.byte_add(23usize) = 225u8;
+        println!("{} {} {} {} {} {}", w_type_code(o1 as *const u8), w_tag_is(o1 as *const u8, W_ARRAY),
+                 WAny::ref_to(o1 as *const u8).is_array(), w_type_code(o2 as *const u8),
+                 w_tag_is(o2 as *const u8, 2101u64), w_tag_is(o2 as *const u8, 0x350800u64));
+    }
+    return 0i32;
+}

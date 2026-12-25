@@ -42,7 +42,34 @@ public:
         return index < size_ ? &elements()[index] : nullptr;
     }
 
-    [[nodiscard]] logos::expected<void> push_back(AnyVal value, Arena& arena) noexcept {
+    // Inline when there is room; growth and a borrowed chunk are push_slow.
+    [[nodiscard]] [[gnu::always_inline]] logos::expected<void> push_back(const AnyVal& value, Arena& arena) noexcept {
+        if (size_ < capacity_ && !arena.is_borrowed(this)) [[likely]] {
+            elements()[size_] = value;   // assignment lowers (re-anchors) the Ref to the slot
+            ++size_;
+            return {};
+        }
+        return push_slow(AnyVal(value), arena);
+    }
+    // The same for an inline Pod word / a Ref's absolute target (lowered into the slot).
+    [[nodiscard]] [[gnu::always_inline]] logos::expected<void> push_pod(int64_t word, Arena& arena) noexcept {
+        if (size_ < capacity_ && !arena.is_borrowed(this)) [[likely]] {
+            elements()[size_] = AnyVal::from_raw(word);
+            ++size_;
+            return {};
+        }
+        return push_slow(AnyVal::from_raw(word), arena);
+    }
+    [[nodiscard]] [[gnu::always_inline]] logos::expected<void> push_ref(const void* target, Arena& arena) noexcept {
+        if (size_ < capacity_ && !arena.is_borrowed(this)) [[likely]] {
+            elements()[size_].set_ref(target);
+            ++size_;
+            return {};
+        }
+        AnyVal v; v.set_ref(target);
+        return push_slow(v, arena);
+    }
+    [[nodiscard]] [[gnu::noinline]] logos::expected<void> push_slow(AnyVal value, Arena& arena) noexcept {
         if (arena.is_borrowed(this)) [[unlikely]] return std::unexpected(logos::err(ErrCode::read_only));   // a borrowed chunk is never written
         if (size_ >= capacity_) {
             LOGOS_TRY_VOID(grow(arena, capacity_ == 0 ? 4 : capacity_ * 2));
@@ -84,11 +111,15 @@ public:
 
     [[nodiscard]] static logos::expected<ObjectArray*>
     create(Arena& arena, uint64_t initial_capacity = 4) noexcept {
-        TypeTag tag(tc::ARRAY);
-        LOGOS_TRY(auto* mem, arena.allocate(sizeof(ObjectArray), alignof(ObjectArray), tag));
+        // ONE allocation: the header, then the first buffer right behind it — the bytes
+        // the header's allocation and grow's would lay down in an open chunk.
+        // Zeroed: every slot null.
+        LOGOS_TRY(auto* mem, arena.allocate(sizeof(ObjectArray) + initial_capacity * sizeof(AnyVal),
+                                            alignof(ObjectArray), TypeTag(tc::ARRAY)));
         auto* arr = new (mem) ObjectArray();
         if (initial_capacity > 0) {
-            LOGOS_TRY_VOID(arr->grow(arena, initial_capacity));
+            arr->data_ = reinterpret_cast<AnyVal*>(static_cast<uint8_t*>(mem) + sizeof(ObjectArray));
+            arr->capacity_ = initial_capacity;
         }
         return arr;
     }

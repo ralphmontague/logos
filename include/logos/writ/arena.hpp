@@ -127,6 +127,7 @@ public:
     // was built with, so assignment rebuilds it rather than mixing two resources).
     Arena(Arena&& o) noexcept
         : mode_(o.mode_),
+          borrowed_head_(o.borrowed_head_),
           sealed_(o.sealed_.load(std::memory_order_relaxed)),
           res_(o.res_),
           chunks_(std::move(o.chunks_)) {}
@@ -134,6 +135,7 @@ public:
     Arena& operator=(Arena&& o) noexcept {
         if (this == &o) return *this;
         mode_   = o.mode_;
+        borrowed_head_ = o.borrowed_head_;
         sealed_.store(o.sealed_.load(std::memory_order_relaxed),
                       std::memory_order_relaxed);
         res_ = o.res_;
@@ -151,7 +153,7 @@ public:
     //
     // Inline fast path: the tail chunk has room and the arena is open. Growth, a sealed
     // arena and a bad request (asserted) take allocate_slow.
-    [[nodiscard]] logos::expected<void*>
+    [[nodiscard]] [[gnu::always_inline]] logos::expected<void*>
     allocate(size_t size, size_t alignment, TypeTag tag) noexcept {
         if (void* p = try_bump(size, alignment, tag.byte_length())) [[likely]] {
             tag.write_before(static_cast<uint8_t*>(p));
@@ -162,7 +164,7 @@ public:
 
     // Allocate raw memory without a type tag (for untagged structures like DocumentHeader).
     // Returns an error on OOM.
-    [[nodiscard]] logos::expected<void*>
+    [[nodiscard]] [[gnu::always_inline]] logos::expected<void*>
     allocate_raw(size_t size, size_t alignment) noexcept {
         if (void* p = try_bump(size, alignment, 0)) [[likely]] return p;
         return allocate_raw_slow(size, alignment);
@@ -173,7 +175,7 @@ public:
     // before anything reads the arena (a copied element buffer, a string's bytes): the
     // image stays a function of the value — every byte in [0, used) is written exactly once,
     // and none holds stale memory — as long as the caller keeps that contract.
-    [[nodiscard]] logos::expected<void*>
+    [[nodiscard]] [[gnu::always_inline]] logos::expected<void*>
     allocate_uninit(size_t size, size_t alignment, TypeTag tag) noexcept {
         if (void* p = try_bump(size, alignment, tag.byte_length(), false)) [[likely]] {
             tag.write_before(static_cast<uint8_t*>(p));
@@ -181,7 +183,7 @@ public:
         }
         return allocate_slow(size, alignment, tag, false);
     }
-    [[nodiscard]] logos::expected<void*>
+    [[nodiscard]] [[gnu::always_inline]] logos::expected<void*>
     allocate_raw_uninit(size_t size, size_t alignment) noexcept {
         if (void* p = try_bump(size, alignment, 0, false)) [[likely]] return p;
         return allocate_raw_slow(size, alignment, false);
@@ -253,6 +255,7 @@ public:
     // copies it away (GrowableSingleChunk) or appends past it (MultiChunk). Every in-place
     // mutator asks this of its own object: one compare when nothing is borrowed.
     bool is_borrowed(const void* p) const noexcept {
+        if (!borrowed_head_) [[likely]] return false;   // the common arena: one byte read
         if (chunks_.empty()) return false;
         const Chunk& h = chunks_.front();
         auto* b = static_cast<const uint8_t*>(p);
@@ -276,6 +279,9 @@ private:
         : mode_(mode), res_(res), chunks_(res) {}
 
     ArenaMode                   mode_ = ArenaMode::MultiChunk;
+    // Whether the head chunk is borrowed (over_bytes) — is_borrowed's one-byte answer for
+    // every other arena. Set with the borrowed head, cleared when growth copies it away.
+    bool                        borrowed_head_ = false;
     std::atomic<bool>           sealed_{false};
     std::pmr::memory_resource*  res_ = default_memory_resource();
     std::pmr::vector<Chunk>     chunks_{res_};
@@ -287,7 +293,7 @@ private:
     // before them, in the tail chunk, zeroed (the region from the old end: padding, the tag
     // gap and, unless `zero` is false, the object). nullptr when it does not fit, or the
     // request is one the slow path must see (sealed arena, alignment < 2, size 0, no chunk).
-    void* try_bump(size_t size, size_t alignment, size_t tag_bytes, bool zero = true) noexcept {
+    [[gnu::always_inline]] void* try_bump(size_t size, size_t alignment, size_t tag_bytes, bool zero = true) noexcept {
         if (chunks_.empty() || size == 0 || alignment < 2 || sealed_.load(std::memory_order_relaxed)) [[unlikely]]
             return nullptr;
         Chunk& c = chunks_.back();
@@ -295,9 +301,29 @@ private:
         const size_t aligned = (pos + tag_bytes + alignment - 1) & ~(alignment - 1);
         if (aligned + size > c.capacity) return nullptr;
         uint8_t* base = c.data();
-        std::memset(base + pos, 0, (zero ? aligned + size : aligned) - pos);
+        const size_t n = (zero ? aligned + size : aligned) - pos;
+        // A small region is zeroed by a fixed run of stores (inline, no memset call) when
+        // the chunk has the room: the bytes past the region are free space nothing reads,
+        // and an uninit object's own bytes its caller overwrites. `bound` is n's ceiling,
+        // a constant where the request is, so one arm remains.
+        const size_t bound = alignment - 1 + tag_bytes + (zero ? size : 0);
+        uint8_t* z = base + pos;
+        if (bound <= 16 && pos + 16 <= c.capacity)       zero_run<16>(z);
+        else if (bound <= 32 && pos + 32 <= c.capacity)  zero_run<32>(z);
+        else if (bound <= 64 && pos + 64 <= c.capacity)  zero_run<64>(z);
+        else if (bound <= 128 && pos + 128 <= c.capacity) zero_run<128>(z);
+        else std::memset(z, 0, n);
         c.used = aligned + size;
         return base + aligned;
+    }
+
+    template <size_t N>
+    [[gnu::always_inline]] static void zero_run(uint8_t* p) noexcept {
+#if defined(__clang__)
+        __builtin_memset_inline(p, 0, N);
+#else
+        std::memset(p, 0, N);
+#endif
     }
 
     // Find space in the current chunk for the given allocation.

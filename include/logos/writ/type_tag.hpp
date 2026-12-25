@@ -142,6 +142,23 @@ public:
         return t;
     }
 
+    // Whether the tag before `object_addr` names `code` — read_before(..).type_code() ==
+    // code, but with `code` usually a constant it is a byte compare or two: the encoding
+    // write_before lays down is matched in place, and only another spelling of the tag
+    // (more code bytes than the code needs) takes the full decode.
+    [[gnu::always_inline]] static bool is_before(const uint8_t* object_addr, uint64_t code) noexcept {
+        const uint8_t b = object_addr[-1];
+        const size_t  n = TypeTag(code).byte_length();
+        if (n <= 1) {
+            if (b == static_cast<uint8_t>(code)) return true;
+        } else if (b == static_cast<uint8_t>(223 + (n - 2))) {
+            uint64_t c = 0;
+            for (size_t i = 0; i + 1 < n; ++i) c |= uint64_t(object_addr[-2 - static_cast<ptrdiff_t>(i)]) << (i * 8);
+            return c == code;
+        }
+        return b > 222 && read_before(object_addr).type_code() == code;
+    }
+
     // Construct from a raw value (kept for codec-level interop).
     // In this encoding "raw" is just the numeric type_code.
     static constexpr TypeTag from_raw(uint64_t raw) noexcept {

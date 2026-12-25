@@ -54,6 +54,9 @@ add_executable(writ_exerciser_bulk_fill exerciser_bulk_fill.cpp)
 target_link_libraries(writ_exerciser_bulk_fill PRIVATE logos_writ)
 add_executable(writ_exerciser_read_only exerciser_read_only.cpp)
 target_link_libraries(writ_exerciser_read_only PRIVATE logos_writ)
+# Series writ-speed: the inline fast paths (put / push / reads / one-allocation creates).
+add_executable(writ_exerciser_fast_paths exerciser_fast_paths.cpp)
+target_link_libraries(writ_exerciser_fast_paths PRIVATE logos_writ)
 add_executable(writ_exerciser_ordered_map exerciser_ordered_map.cpp)
 target_link_libraries(writ_exerciser_ordered_map PRIVATE logos_writ)
 # Memoria L2: ValueView — a value as "type code + raw body", no tag in the arena.

@@ -115,6 +115,7 @@ logos::expected<Arena> Arena::over_bytes(const void* data, size_t size, std::sha
     c.capacity = c.used = size;
     if (!push_chunk(arena.chunks_, std::move(c))) [[unlikely]]
         return std::unexpected(logos::err(ErrCode::out_of_memory));
+    arena.borrowed_head_ = true;
     return arena;
 }
 
@@ -255,6 +256,7 @@ logos::expected<void> Arena::grow(size_t needed) noexcept {
         chunk.memory = std::unique_ptr<uint8_t[], ChunkFree>(new_mem, ChunkFree{res_, new_cap + chunk.front});
         chunk.keep.reset();
         chunk.borrowed = false;
+        borrowed_head_ = false;
         chunk.capacity = new_cap;
     } else {
         // MultiChunk: append a new chunk (existing chunks never move). Size it to
