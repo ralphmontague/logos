@@ -59,6 +59,13 @@ public:
         if (!has_key(key)) return AnyVal{};
         return elements()[index_of(key)];     // by-value copy re-anchors the Ref
     }
+    // The slot under `key` in place, or a null AnyVal when absent: a reader resolves a Ref
+    // from where it lies, no by-value copy to re-anchor.
+    const AnyVal& at(uint8_t key) const noexcept {
+        if (!has_key(key)) return null_slot();
+        return elements()[index_of(key)];
+    }
+    static const AnyVal& null_slot() noexcept { static const AnyVal n; return n; }
     // CUT-OVER VESTIGIAL (base ignored; self-relative needs none) — lets the logosc
     // base-threading call sites compile unchanged. Remove with the base-arg sweep.
     AnyVal get(uint8_t key, const void*) const noexcept { return get(key); }
@@ -70,7 +77,48 @@ public:
     // Insert or update `key → value`. On a new key the value array is kept in
     // key order. A put that cannot be honoured is an ERROR, never a silent
     // drop — see the class comment.
-    [[nodiscard]] logos::expected<void> put(uint8_t key, AnyVal value, Arena& arena) noexcept {
+    //
+    // The common cases are inline: an existing key (replace in place) and a new key
+    // past every present one with room left (append; a schema writer setting fields
+    // in key order takes only this). Everything else — a borrowed chunk, a bad key, a
+    // full map, an insert that shifts — is put_slow.
+    [[nodiscard]] [[gnu::always_inline]] logos::expected<void> put(uint8_t key, AnyVal value, Arena& arena) noexcept {
+        return put_with(key, arena, [&](AnyVal& s) noexcept { s = value; },   // `=` lowers (re-anchors) a Ref
+                        [&]() noexcept { return value; });
+    }
+    // The same for a value given as an inline Pod word, and as a Ref's absolute target
+    // (lowered straight into the slot): no AnyVal temporary to re-anchor on the way.
+    [[nodiscard]] [[gnu::always_inline]] logos::expected<void> put_pod(uint8_t key, int64_t word, Arena& arena) noexcept {
+        return put_with(key, arena, [&](AnyVal& s) noexcept { s = AnyVal::from_raw(word); },
+                        [&]() noexcept { return AnyVal::from_raw(word); });
+    }
+    [[nodiscard]] [[gnu::always_inline]] logos::expected<void> put_ref(uint8_t key, const void* target, Arena& arena) noexcept {
+        return put_with(key, arena, [&](AnyVal& s) noexcept { s.set_ref(target); },
+                        [&]() noexcept { AnyVal v; v.set_ref(target); return v; });
+    }
+
+private:
+    template <typename Store, typename Value>
+    [[nodiscard]] [[gnu::always_inline]] logos::expected<void> put_with(uint8_t key, Arena& arena, Store store, Value value) noexcept {
+        const uint64_t bm = bitmap();
+        if (key < MAX_KEYS && !arena.is_borrowed(this)) [[likely]] {
+            const uint64_t kb = 1ull << key;
+            if (bm & kb) {                                    // replace
+                store(elements()[index_of(key)]);
+                return {};
+            }
+            const uint64_t sz = size(), cap = capacity();
+            if ((bm >> key) == 0 && sz < cap) [[likely]] {    // append: no present key above
+                store(elements()[sz]);
+                header_ = (bm | kb) | (cap << 52) | ((sz + 1) << 58);
+                return {};
+            }
+        }
+        return put_slow(key, value(), arena);
+    }
+
+public:
+    [[nodiscard]] [[gnu::noinline]] logos::expected<void> put_slow(uint8_t key, AnyVal value, Arena& arena) noexcept {
         if (arena.is_borrowed(this)) [[unlikely]] return std::unexpected(logos::err(ErrCode::read_only));   // a borrowed chunk is never written
         if (key >= MAX_KEYS) {
             std::fprintf(stderr,
@@ -115,16 +163,13 @@ public:
     [[nodiscard]] static logos::expected<TinyObjectMap*>
     create(Arena& arena, uint64_t cap) noexcept {
         if (cap > MAX_KEYS) cap = MAX_KEYS;
-        TypeTag tag(tc::TINYMAP);
-        LOGOS_TRY(auto* mem, arena.allocate(sizeof(TinyObjectMap), alignof(TinyObjectMap), tag));
-        // GrowableSingleChunk REALLOCS on the buffer alloc below, which would dangle
-        // `mem` — remember its offset and recompute after (no-op for never-move).
-        size_t hdr_off = static_cast<size_t>(static_cast<uint8_t*>(mem) - arena.head().data());
-        LOGOS_TRY(auto* buf_mem, arena.allocate_raw(cap * sizeof(AnyVal), alignof(AnyVal)));
-        if (arena.mode() == ArenaMode::GrowableSingleChunk) mem = arena.head().data() + hdr_off;
+        // ONE allocation: the header, then the value buffer right behind it — the bytes
+        // two allocations (a tagged header, an untagged 8-aligned buffer) would lay down
+        // in an open chunk, so the image is unchanged. Zeroed: every slot null.
+        LOGOS_TRY(auto* mem, arena.allocate(sizeof(TinyObjectMap) + cap * sizeof(AnyVal),
+                                            alignof(TinyObjectMap), TypeTag(tc::TINYMAP)));
         auto* m = new (mem) TinyObjectMap();
-        auto* buf = static_cast<AnyVal*>(buf_mem);
-        for (uint64_t i = 0; i < cap; ++i) new (&buf[i]) AnyVal();
+        auto* buf = reinterpret_cast<AnyVal*>(static_cast<uint8_t*>(mem) + sizeof(TinyObjectMap));
         m->header_           = (cap << 52);    // bitmap 0, size 0, cap bits
         m->data_             = buf;
         m->schema_type_code_ = 0;              // no schema by default

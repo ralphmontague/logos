@@ -116,8 +116,8 @@ namespace detail {
 // A sum visited holding no variant.
 [[noreturn]] inline void empty_visit() noexcept { std::abort(); }
 inline logos::writ::Arena& arena(MemHolder* h) noexcept { return h->arena(); }
-inline uint64_t kind(AnyVal v) noexcept { return logos::writ::kind_code(v); }
-template <typename T> T boxed(AnyVal v) noexcept { T x; std::memcpy(&x, v.resolve(), sizeof(T)); return x; }
+inline uint64_t kind(const AnyVal& v) noexcept { return logos::writ::kind_code(v); }
+template <typename T> T boxed(const AnyVal& v) noexcept { T x; std::memcpy(&x, v.resolve(), sizeof(T)); return x; }
 // A composite of the document `src` as a value of `dst`: itself, or its deep copy
 // when it lives in another (Cap'n Proto's set from a reader of another message;
 // the Logos side's `copy_to`).
@@ -128,22 +128,77 @@ inline logos::expected<AnyVal> into(AnyVal v, MemHolder* src, MemHolder* dst) no
     if (c.is_null()) return std::unexpected(logos::err(logos::writ::ErrCode::too_deep));
     return c;
 }
+// Where Wire<T>::store puts a value: a schema field (a tiny map's key; a null value
+// removes it) or the next element of an array. `pod` takes an inline Pod word, `ref`
+// a Ref's absolute target (lowered straight into the slot), `any` a made AnyVal.
+struct FieldSlot {
+    TinyMapView& m;
+    uint8_t k;
+    MemHolder* holder() const noexcept { return m.holder(); }
+    [[gnu::always_inline]] logos::expected<void> pod(int64_t w) noexcept { return m.put_pod(k, w); }
+    [[gnu::always_inline]] logos::expected<void> ref(const void* p) noexcept { return m.put_ref(k, p); }
+    [[gnu::always_inline]] logos::expected<void> any(const AnyVal& a) noexcept {
+        if (a.is_null()) { remove(); return {}; }
+        return m.put(k, a);
+    }
+    [[gnu::noinline]] void remove() noexcept { m.remove(k); }
+};
+struct ElemSlot {
+    logos::writ::ArrayView& a;
+    MemHolder* holder() const noexcept { return a.holder(); }
+    [[gnu::always_inline]] logos::expected<void> pod(int64_t w) noexcept { return a.push_pod(w); }
+    [[gnu::always_inline]] logos::expected<void> ref(const void* p) noexcept { return a.push_ref(p); }
+    [[gnu::always_inline]] logos::expected<void> any(const AnyVal& v) noexcept { return a.push_back(v); }
+};
+// A boxed scalar stored: the box (box_in's bytes), its address lowered into the slot.
+template <typename B, typename S>
+[[gnu::always_inline]] inline logos::expected<void> store_box(S& s, B v, uint64_t code) noexcept {
+    LOGOS_TRY(void* mem, arena(s.holder()).allocate_uninit(sizeof(B), alignof(B) < 2 ? 2 : alignof(B), logos::writ::TypeTag(code)));
+    std::memcpy(mem, &v, sizeof(B));
+    return s.ref(mem);
+}
+// Wire<T>::store when T has one, else Wire<T>::make then `any`.
+template <typename T, typename S>
+[[gnu::always_inline]] inline logos::expected<void> store(S& s, const T& v) noexcept {
+    if constexpr (requires { Wire<T>::store(s, v); }) {
+        return Wire<T>::store(s, v);
+    } else {
+        LOGOS_TRY(auto a, Wire<T>::make(s.holder(), v));
+        return s.any(a);
+    }
+}
 }  // namespace detail
 
 template <> struct Wire<bool> {
-    static bool read(AnyVal v, MemHolder* h) noexcept { return Object(v, h).as_bool().value_or(false); }
+    static bool read(const AnyVal& v, MemHolder* h) noexcept { return Object(v, h).as_bool().value_or(false); }
     static logos::expected<AnyVal> make(MemHolder*, bool x) noexcept { return AnyVal::pod(x ? 1 : 0, uint8_t(tc::WA_BOOL)); }
+    template <typename S>
+    [[gnu::always_inline]] static logos::expected<void> store(S& s, bool x) noexcept {
+        return s.pod(AnyVal::pod(x ? 1 : 0, uint8_t(tc::WA_BOOL)).raw());
+    }
 };
 
 template <typename T>
     requires(std::is_integral_v<T> && !std::is_same_v<T, bool>)
 struct Wire<T> {
-    static T read(AnyVal v, MemHolder* h) noexcept {
+    // Inline: an inline-int Pod (the common case) decodes in place; a boxed i64 / u64
+    // or another kind takes read_slow. The answers are Object::as_i64 / as_u64's.
+    [[gnu::always_inline]] static T read(const AnyVal& v, MemHolder* h) noexcept {
+        if (v.is_pod()) [[likely]] {
+            const uint64_t c = v.pod_code();
+            if (c != tc::WA_I56 && (c < tc::WT_I8 || c > tc::WT_U24)) return T{};
+            const int64_t i = v.as_i56();
+            if constexpr (!std::is_signed_v<T>) { if (i < 0) return T{}; }
+            return static_cast<T>(i);
+        }
+        return read_slow(v, h);
+    }
+    [[gnu::noinline]] static T read_slow(const AnyVal& v, MemHolder* h) noexcept {
         Object o(v, h);
         if constexpr (std::is_signed_v<T>) return static_cast<T>(o.as_i64().value_or(0));
         else return static_cast<T>(o.as_u64().value_or(0));
     }
-    static logos::expected<AnyVal> make(MemHolder* h, T x) noexcept {
+    [[gnu::always_inline]] static logos::expected<AnyVal> make(MemHolder* h, T x) noexcept {
         if constexpr (sizeof(T) <= 2) {
             constexpr uint64_t code = std::is_signed_v<T> ? (sizeof(T) == 1 ? tc::WT_I8 : tc::WT_I16)
                                                           : (sizeof(T) == 1 ? tc::WT_U8 : tc::WT_U16);
@@ -154,12 +209,28 @@ struct Wire<T> {
             return logos::writ::box_in<uint64_t>(detail::arena(h), static_cast<uint64_t>(x), tc::U64);
         }
     }
+    // make's value stored into a slot (detail::FieldSlot / ElemSlot): the Pod word
+    // straight in; a boxed value's box made and its address lowered in. make's bytes.
+    template <typename S>
+    [[gnu::always_inline]] static logos::expected<void> store(S& s, T x) noexcept {
+        if constexpr (sizeof(T) <= 2) {
+            constexpr uint64_t code = std::is_signed_v<T> ? (sizeof(T) == 1 ? tc::WT_I8 : tc::WT_I16)
+                                                          : (sizeof(T) == 1 ? tc::WT_U8 : tc::WT_U16);
+            return s.pod(AnyVal::pod(static_cast<int64_t>(x), uint8_t(code)).raw());
+        } else if constexpr (std::is_signed_v<T>) {
+            if (AnyVal::fits_i56(int64_t(x))) [[likely]]
+                return s.pod(AnyVal::pod(static_cast<int64_t>(x), uint8_t(tc::WA_I56)).raw());
+            return detail::store_box<int64_t>(s, static_cast<int64_t>(x), tc::I64);
+        } else {
+            return detail::store_box<uint64_t>(s, static_cast<uint64_t>(x), tc::U64);
+        }
+    }
 };
 
 template <typename T>
     requires std::is_floating_point_v<T>
 struct Wire<T> {
-    static T read(AnyVal v, MemHolder*) noexcept {
+    static T read(const AnyVal& v, MemHolder*) noexcept {
         if (!v.is_ref()) return T{};
         const uint64_t k = detail::kind(v);
         if (k == tc::F64) return static_cast<T>(detail::boxed<double>(v));
@@ -170,17 +241,27 @@ struct Wire<T> {
         if constexpr (sizeof(T) == 4) return logos::writ::box_in<float>(detail::arena(h), x, tc::F32);
         else return logos::writ::box_in<double>(detail::arena(h), static_cast<double>(x), tc::F64);
     }
+    template <typename S>
+    [[gnu::always_inline]] static logos::expected<void> store(S& s, T x) noexcept {
+        if constexpr (sizeof(T) == 4) return detail::store_box<float>(s, x, tc::F32);
+        else return detail::store_box<double>(s, static_cast<double>(x), tc::F64);
+    }
 };
 
 template <> struct Wire<std::string_view> {
-    static std::string_view read(AnyVal v, MemHolder* h) noexcept { return logos::writ::as_string(v, h).view(); }
+    static std::string_view read(const AnyVal& v, MemHolder* h) noexcept { return logos::writ::as_string(v, h).view(); }
     static logos::expected<AnyVal> make(MemHolder* h, std::string_view x) noexcept {
         return logos::writ::make_str_in(detail::arena(h), x);
+    }
+    template <typename S>
+    [[gnu::always_inline]] static logos::expected<void> store(S& s, std::string_view x) noexcept {
+        LOGOS_TRY(auto* p, logos::writ::ArenaString::create(detail::arena(s.holder()), x));
+        return s.ref(p);
     }
 };
 
 template <> struct Wire<std::span<const uint8_t>> {
-    static std::span<const uint8_t> read(AnyVal v, MemHolder*) noexcept {
+    static std::span<const uint8_t> read(const AnyVal& v, MemHolder*) noexcept {
         if (!v.is_ref() || detail::kind(v) != tc::ARRAY_U8) return {};
         auto* a = reinterpret_cast<logos::writ::ArrayU8*>(const_cast<uint8_t*>(v.resolve()));
         return a->size() == 0 ? std::span<const uint8_t>{} : std::span<const uint8_t>(a->slot(0), a->size());
@@ -193,7 +274,7 @@ template <> struct Wire<std::span<const uint8_t>> {
 };
 
 template <typename T> struct Wire<std::optional<T>> {
-    static std::optional<T> read(AnyVal v, MemHolder* h) noexcept {
+    static std::optional<T> read(const AnyVal& v, MemHolder* h) noexcept {
         if (v.is_null()) return std::nullopt;
         return Wire<T>::read(v, h);
     }
@@ -204,7 +285,7 @@ template <typename T> struct Wire<std::optional<T>> {
 };
 
 template <typename T, typename E> struct Wire<std::expected<T, E>> {
-    static std::expected<T, E> read(AnyVal v, MemHolder* h) noexcept {
+    static std::expected<T, E> read(const AnyVal& v, MemHolder* h) noexcept {
         auto m = logos::writ::as_tinymap(v, h);
         if (m.has_key(1) && !m.has_key(0)) return std::unexpected(Wire<E>::read(m.get(1), h));
         return Wire<T>::read(m.get(0), h);
@@ -219,7 +300,7 @@ template <typename T, typename E> struct Wire<std::expected<T, E>> {
 };
 
 template <typename I> struct Wire<Ref<I>> {
-    static Ref<I> read(AnyVal v, MemHolder* h) noexcept {
+    static Ref<I> read(const AnyVal& v, MemHolder* h) noexcept {
         auto b = Wire<std::span<const uint8_t>>::read(v, h);
         Ref<I> r;
         if (b.size() != 32) return r;
@@ -234,14 +315,14 @@ template <typename I> struct Wire<Ref<I>> {
 };
 
 template <> struct Wire<Object> {
-    static Object read(AnyVal v, MemHolder* h) noexcept { return Object(v, h); }
+    static Object read(const AnyVal& v, MemHolder* h) noexcept { return Object(v, h); }
     static logos::expected<AnyVal> make(MemHolder* h, const Object& x) noexcept { return detail::into(x.tagged(), x.holder(), h); }
 };
 
 // A generated schema view (bound over a tiny map of its code; another value, or
 // one of another code, reads as the empty view, every field absent).
 template <SchemaView V> struct Wire<V> {
-    static V read(AnyVal v, MemHolder* h) noexcept {
+    static V read(const AnyVal& v, MemHolder* h) noexcept {
         auto m = logos::writ::as_tinymap(v, h);
         if (m.is_null() || m.schema_type_code() != V::idl_code) return V{};
         return V{std::move(m)};
@@ -255,7 +336,7 @@ template <SchemaView V> struct Wire<V> {
 // A generated schema enum: the variant the document's code names (another
 // value, or a document of none of its codes, reads as holding none).
 template <SumView E> struct Wire<E> {
-    static E read(AnyVal v, MemHolder* h) noexcept { return E::idl_read(logos::writ::as_tinymap(v, h)); }
+    static E read(const AnyVal& v, MemHolder* h) noexcept { return E::idl_read(logos::writ::as_tinymap(v, h)); }
     static logos::expected<AnyVal> make(MemHolder* h, const E& x) noexcept {
         const TinyMapView m = x.idl_map();
         if (m.is_null()) return AnyVal{};
@@ -280,8 +361,8 @@ public:
     uint64_t size() const noexcept { return a_.size(); }
     T operator[](uint64_t i) const noexcept { return Wire<T>::read(a_.get(i), a_.holder()); }
     logos::expected<void> push_back(const T& x) noexcept {
-        LOGOS_TRY(auto v, Wire<T>::make(a_.holder(), x));
-        return a_.push_back(v);
+        detail::ElemSlot s{a_};
+        return detail::store<T>(s, x);
     }
     const logos::writ::ArrayView& array() const noexcept { return a_; }
     /// The borrowed sequence (free; the document outlives it).
@@ -291,10 +372,18 @@ private:
 };
 
 template <typename T> struct Wire<Seq<T>> {
-    static Seq<T> read(AnyVal v, MemHolder* h) noexcept { return Seq<T>(logos::writ::as_array(v, h)); }
+    static Seq<T> read(const AnyVal& v, MemHolder* h) noexcept { return Seq<T>(logos::writ::as_array(v, h)); }
     static logos::expected<AnyVal> make(MemHolder* h, const Seq<T>& x) noexcept {
         if (x.array().is_null()) return AnyVal{};
         return detail::into(x.array().to_anyval(), x.array().holder(), h);
+    }
+    // The array itself when it is in this document (make's `into` answers it), lowered
+    // straight into the slot.
+    template <typename S>
+    [[gnu::always_inline]] static logos::expected<void> store(S& s, const Seq<T>& x) noexcept {
+        if (!x.array().is_null() && x.array().holder() == s.holder()) [[likely]] return s.ref(x.array().ptr());
+        LOGOS_TRY(auto a, make(s.holder(), x));
+        return s.any(a);
     }
 };
 
@@ -302,17 +391,25 @@ template <typename T> struct Wire<Seq<T>> {
 // WireRef<T>: what a borrowed view's getter answers for a field of type T, and its read.
 // A scalar or a string_view is the same value; a schema, a sum, a sequence or a map is
 // its borrowed view (no ref on the holder: the document outlives it).
+// A schema field set (the generated `set_x`): the value stored under key `k` — a null
+// one (an absent Option) removes the key.
+template <typename T>
+[[gnu::always_inline]] inline logos::expected<void> set_field(TinyMapView& m, uint8_t k, const T& v) noexcept {
+    detail::FieldSlot s{m, k};
+    return detail::store<T>(s, v);
+}
+
 template <typename T> struct WireRef {
     using type = T;
-    static T read(AnyVal v, MemHolder* h) noexcept { return Wire<T>::read(v, h); }
+    static T read(const AnyVal& v, MemHolder* h) noexcept { return Wire<T>::read(v, h); }
 };
 template <> struct WireRef<std::string_view> {
     using type = std::string_view;
-    static std::string_view read(AnyVal v, MemHolder* h) noexcept { return logos::writ::as_string_ref(v, h).view(); }
+    static std::string_view read(const AnyVal& v, MemHolder* h) noexcept { return logos::writ::as_string_ref(v, h).view(); }
 };
 template <SchemaView V> struct WireRef<V> {
     using type = typename V::Ref;
-    static type read(AnyVal v, MemHolder* h) noexcept {
+    static type read(const AnyVal& v, MemHolder* h) noexcept {
         auto m = logos::writ::as_tinymap_ref(v, h);
         if (m.is_null() || m.schema_type_code() != V::idl_code) return type{};
         return type{m};
@@ -320,18 +417,18 @@ template <SchemaView V> struct WireRef<V> {
 };
 template <SumView E> struct WireRef<E> {
     using type = typename E::Ref;
-    static type read(AnyVal v, MemHolder* h) noexcept { return type::idl_read(logos::writ::as_tinymap_ref(v, h)); }
+    static type read(const AnyVal& v, MemHolder* h) noexcept { return type::idl_read(logos::writ::as_tinymap_ref(v, h)); }
 };
 template <typename T> struct WireRef<std::optional<T>> {
     using type = std::optional<typename WireRef<T>::type>;
-    static type read(AnyVal v, MemHolder* h) noexcept {
+    static type read(const AnyVal& v, MemHolder* h) noexcept {
         if (v.is_null()) return std::nullopt;
         return WireRef<T>::read(v, h);
     }
 };
 template <typename T, typename E> struct WireRef<std::expected<T, E>> {
     using type = std::expected<typename WireRef<T>::type, typename WireRef<E>::type>;
-    static type read(AnyVal v, MemHolder* h) noexcept {
+    static type read(const AnyVal& v, MemHolder* h) noexcept {
         auto m = logos::writ::as_tinymap_ref(v, h);
         if (m.has_key(1) && !m.has_key(0)) return std::unexpected(WireRef<E>::read(m.get(1), h));
         return WireRef<T>::read(m.get(0), h);
@@ -375,7 +472,7 @@ private:
 };
 template <typename T> struct WireRef<Seq<T>> {
     using type = SeqRef<T>;
-    static type read(AnyVal v, MemHolder* h) noexcept { return SeqRef<T>(logos::writ::as_array_ref(v, h)); }
+    static type read(const AnyVal& v, MemHolder* h) noexcept { return SeqRef<T>(logos::writ::as_array_ref(v, h)); }
 };
 
 // A string-keyed map field (Logos `WDict<V>`): a view over a document's map.
@@ -424,14 +521,14 @@ private:
 };
 template <typename V> struct WireRef<Dict<V>> {
     using type = DictRef<V>;
-    static type read(AnyVal v, MemHolder* h) noexcept { return DictRef<V>(logos::writ::as_map_ref(v, h)); }
+    static type read(const AnyVal& v, MemHolder* h) noexcept { return DictRef<V>(logos::writ::as_map_ref(v, h)); }
 };
 
 template <typename T> SeqRef<T> Seq<T>::idl_borrow() const noexcept { return SeqRef<T>(a_.borrow()); }
 template <typename V> DictRef<V> Dict<V>::idl_borrow() const noexcept { return DictRef<V>(m_.borrow()); }
 
 template <typename V> struct Wire<Dict<V>> {
-    static Dict<V> read(AnyVal v, MemHolder* h) noexcept { return Dict<V>(logos::writ::as_map(v, h)); }
+    static Dict<V> read(const AnyVal& v, MemHolder* h) noexcept { return Dict<V>(logos::writ::as_map(v, h)); }
     static logos::expected<AnyVal> make(MemHolder* h, const Dict<V>& x) noexcept {
         if (x.map().is_null()) return AnyVal{};
         return detail::into(x.map().to_anyval(), x.map().holder(), h);

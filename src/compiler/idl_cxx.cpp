@@ -450,19 +450,17 @@ int emit_idl_cxx(const logos::writ::WritCtr& desc, const std::string& source, co
             const std::string absent = dflt.empty() ? std::string()
                 : std::format("    if (!idl_map_.has_key({})) return {};\n", f.key, dflt);
             bodies += std::format("inline auto {}::{}() const noexcept -> {} {{\n{}"
-                                  "    return ::logos::idl::Wire<{}>::read(idl_map_.get({}), idl_map_.holder());\n}}\n",
+                                  "    return ::logos::idl::Wire<{}>::read(idl_map_.at({}), idl_map_.holder());\n}}\n",
                                   q, fn, ct, absent, ct, f.key);
             // The borrowed twin's getter: the same field, its child borrowed (WireRef).
             rmembers += std::format("    /// `{}: {}` (key {}), borrowed.\n    ::logos::idl::WireRef<{}>::type {}() const noexcept;\n",
                                     f.name, f.type, f.key, ct, fn);
             bodies += std::format("inline auto {}::Ref::{}() const noexcept -> ::logos::idl::WireRef<{}>::type {{\n{}"
-                                  "    return ::logos::idl::WireRef<{}>::read(idl_map_.get({}), idl_map_.holder());\n}}\n",
+                                  "    return ::logos::idl::WireRef<{}>::read(idl_map_.at({}), idl_map_.holder());\n}}\n",
                                   q, fn, ct, absent, ct, f.key);
             bodies += std::format("inline auto {}::set_{}(const {}& v) noexcept -> ::logos::expected<void> {{\n"
-                                  "    LOGOS_TRY(auto a, ::logos::idl::Wire<{}>::make(idl_map_.holder(), v));\n"
-                                  "    if (a.is_null()) {{ idl_map_.remove({}); return {{}}; }}\n"
-                                  "    return idl_map_.put({}, a);\n}}\n",
-                                  q, f.name, ct, ct, f.key, f.key);
+                                  "    return ::logos::idl::set_field<{}>(idl_map_, {}, v);\n}}\n",
+                                  q, f.name, ct, ct, f.key);
         }
         const std::string ns = ns_of(s.ty.name);
         views += std::format("namespace {} {{\n/// The schema `{}`.\n{} {{\n"

@@ -86,6 +86,10 @@ SINGLETONS = {
         T('writ_exerciser_read_only',
           ['{build}/src/writ/writ_exerciser_read_only'],
           'writ;cpp;tier_full'),
+        # Series writ-speed: the inline write / read fast paths answer what the general paths do.
+        T('writ_exerciser_fast_paths',
+          ['{build}/src/writ/writ_exerciser_fast_paths'],
+          'writ;cpp;tier_full'),
         # Memoria: the ORDERED map kind (OrderedMap, tc::ORDMAP; LOGOS_WRIT_ORDERED_MAP), laws 1-6.
         T('writ_exerciser_ordered_map',
           ['{build}/src/writ/writ_exerciser_ordered_map'],
