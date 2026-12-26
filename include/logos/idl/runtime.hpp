@@ -578,7 +578,7 @@ inline logos::expected<std::vector<uint64_t>> image_of(const WritCtr& doc) noexc
     LOGOS_TRY(auto packed, logos::writ::compactify(doc));
     const size_t n = packed.blob_size();
     std::vector<uint64_t> words((n + 7) / 8, 0);
-    std::memcpy(words.data(), packed.blob_data(), n);
+    if (n) std::memcpy(words.data(), packed.blob_data(), n);   // n == 0: words.data() may be null
     return words;
 }
 
