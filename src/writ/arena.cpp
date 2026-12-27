@@ -98,7 +98,7 @@ logos::expected<Arena> Arena::from_bytes(const void* data, size_t size, ArenaMod
     auto chunk_exp = Chunk::make(size ? size : 1, arena.res_);
     if (!chunk_exp) [[unlikely]]
         return std::unexpected(std::move(chunk_exp.error()));
-    std::memcpy(chunk_exp->data(), data, size);
+    if (size) std::memcpy(chunk_exp->data(), data, size);   // (nullptr, 0) is an empty image
     chunk_exp->used = size;
     if (!push_chunk(arena.chunks_, std::move(*chunk_exp))) [[unlikely]]
         return std::unexpected(logos::err(ErrCode::out_of_memory));

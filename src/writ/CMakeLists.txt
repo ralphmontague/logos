@@ -1,4 +1,4 @@
-add_library(logos_writ
+set(LOGOS_WRIT_SOURCES
     arena.cpp
     clone.cpp
     binary_codec.cpp
@@ -13,6 +13,7 @@ add_library(logos_writ
     import_table.cpp
     arena_publish.cpp
 )
+add_library(logos_writ ${LOGOS_WRIT_SOURCES})
 
 target_include_directories(logos_writ PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../include>
@@ -57,6 +58,15 @@ target_link_libraries(writ_exerciser_read_only PRIVATE logos_writ)
 # Series writ-speed: the inline fast paths (put / push / reads / one-allocation creates).
 add_executable(writ_exerciser_fast_paths exerciser_fast_paths.cpp)
 target_link_libraries(writ_exerciser_fast_paths PRIVATE logos_writ)
+# No entry point hands memcpy a null pointer, even for zero bytes (Memoria's UBSan run):
+# the exerciser and the library's own sources, built with the nonnull check trapping
+# (no sanitizer runtime needed), so a violation in the headers or in a .cpp stops it.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    add_executable(writ_exerciser_nonnull exerciser_nonnull.cpp ${LOGOS_WRIT_SOURCES})
+    target_include_directories(writ_exerciser_nonnull PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../include)
+    target_link_libraries(writ_exerciser_nonnull PRIVATE logos_verification)
+    target_compile_options(writ_exerciser_nonnull PRIVATE -fsanitize=nonnull-attribute -fsanitize-trap=all)
+endif()
 add_executable(writ_exerciser_ordered_map exerciser_ordered_map.cpp)
 target_link_libraries(writ_exerciser_ordered_map PRIVATE logos_writ)
 # Memoria L2: ValueView — a value as "type code + raw body", no tag in the arena.

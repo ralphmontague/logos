@@ -90,6 +90,10 @@ SINGLETONS = {
         T('writ_exerciser_fast_paths',
           ['{build}/src/writ/writ_exerciser_fast_paths'],
           'writ;cpp;tier_full'),
+        # Memoria's UBSan run: no Writ entry point hands memcpy a null pointer at size 0.
+        T('writ_exerciser_nonnull',
+          ['{build}/src/writ/writ_exerciser_nonnull'],
+          'writ;cpp;tier_full'),
         # Memoria: the ORDERED map kind (OrderedMap, tc::ORDMAP; LOGOS_WRIT_ORDERED_MAP), laws 1-6.
         T('writ_exerciser_ordered_map',
           ['{build}/src/writ/writ_exerciser_ordered_map'],

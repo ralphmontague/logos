@@ -63,7 +63,8 @@ public:
         LOGOS_TRY(auto* mem_void, arena.allocate_uninit(total, 2, tag));
         auto* dest = static_cast<uint8_t*>(mem_void);
         std::memcpy(dest, vlen_buf, vlen_size);
-        std::memcpy(dest + vlen_size, str.data(), str.size());
+        // An empty view may have a null data(): memcpy's pointers are nonnull even at size 0.
+        if (!str.empty()) std::memcpy(dest + vlen_size, str.data(), str.size());
         return reinterpret_cast<ArenaString*>(mem_void);
     }
 };
