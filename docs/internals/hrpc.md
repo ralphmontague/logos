@@ -20,41 +20,74 @@ HRPC is conceptually similar to gRPC: a typed RPC protocol with unary calls, str
 - **No HTTP/2.** Framing is a fixed 16-byte header followed by a Writ blob; one TCP connection multiplexes all calls.
 - **Designed for direct hardware implementation.** The wire shape and message-type set are kept small and regular so HRPC can be implemented in HDL without sweating an HTTP/2 stack. Today only the software path is realised.
 
-The wire format and message type codes are wire-compatible with Memoria's HRPC; [Memoria](https://github.com/victor-smirnov/memoria) is the original venue for the protocol and is currently the other implementer.
+The wire is Memoria's HRPC **protocol version 2** ([Memoria](https://github.com/victor-smirnov/memoria): `docs/hrpc-transport.md`, and `docs/hrpc-quic.md`, "On TCP since step 1" and "Calls in flight on TCP"). Memoria is the original venue for the protocol and the other implementer. [src/hrpc/exerciser_v2.cpp](../../src/hrpc/exerciser_v2.cpp) checks this side against a raw peer whose frames are built by hand from Memoria's description.
 
 ## Wire Format (Summary)
 
-Every message is `MessageHeader` (16 bytes, little-endian) followed by an optional fixed field block and an optional Writ payload.
+Every message is a `MessageHeader` (16 bytes, little-endian), the optional fields its `bits` name, and a document image.
 
 ```
-+--------+--------+----------------+------------------+----------------+
-| size   | bits   | call_id (u64)  | optional fields  | Writ payload |
-| (u32)  | (u32)  |                | (e.g. EndpointID)|                |
-+--------+--------+----------------+------------------+----------------+
-   4         4           8              0 or 32          variable
++--------+--------+----------------+-----------------------------+----------------+
+| size   | bits   | call_id (u64)  | optional fields, in order:  | document image |
+| (u32)  | (u32)  |                | session 32, endpoint 32,    |                |
+|        |        |                | shard 8, credit 8           |                |
++--------+--------+----------------+-----------------------------+----------------+
 ```
 
-`bits` packs `message_type` (6 bits), `channel_code` (16 bits), and an `optionals` nibble (currently: `has_endpoint_id`).
+`bits`: message type in bits 0-5, a durability bit 6 and an ordering bit 7 (both 0 here), the channel code in bits 8-23, the optional fields present in bits 24-27 (`1` session ID, `2` endpoint ID, `4` shard ID, `8` credit), extra data in bits 28-31 (0 here). `size` counts the whole message. The image is a compactified Writ document read in place (`check_image`, then `WritCtr::from_buffer`), not the tree codec; a message with no document ends at its optional fields.
 
-The `MessageType` enum (numeric values match Memoria HRPC):
-
-| Code | Type | Direction |
-|------|------|-----------|
-| 0 | `SessionStart` | both — handshake |
+| Code | Type | Sent by |
+|------|------|---------|
+| 0 | `SessionStart` | both; `call_id` carries the protocol version, 2 |
 | 1 | `SessionClose` | both |
-| 2 | `Call` | client → server |
-| 3 | `Return` | server → client |
-| 4 | `CallChannelMessage` | client → server (input stream) |
-| 5 | `ContextChannelMessage` | server → client (output stream) |
-| 6 | `CallCloseInput` | client → server (end of input stream) |
-| 7 | `ContextCloseInput` | server → client |
-| 8 | `CallCloseOutput` | client → server |
-| 9 | `ContextCloseOutput` | server → client (end of output stream) |
-| 10 | `CallBufferReset` | flow control |
-| 11 | `ContextBufferReset` | flow control |
-| 12 | `CancelCall` | client → server |
+| 2 | `Call` | the call side; carries the endpoint ID field |
+| 3 | `Return` | the context (handler) side |
+| 4 | `CallChannelMessage` | the call side (the handler's input channels) |
+| 5 | `ContextChannelMessage` | the context side (the handler's output channels) |
+| 6 | `CallCloseInput` | the call side: it reads no more of an output channel |
+| 7 | `ContextCloseInput` | the context side: it reads no more of an input channel |
+| 8 | `CallCloseOutput` | the call side: an input channel ends |
+| 9 | `ContextCloseOutput` | the context side: an output channel ends |
+| 10 | `CallChannelCredit` | the call side credits an output channel |
+| 11 | `ContextChannelCredit` | the context side credits an input channel |
+| 12 | `CancelCall` | the call side |
+| 13 | `SessionDrain` | sent only to a peer that announced it (feature bit 1); never sent here |
 
-Authoritative source: [include/logos/hrpc/common.hpp](../../include/logos/hrpc/common.hpp).
+A type of 14 or more, a credit field on a type other than 10/11 or a credit type without it, or anything but `SessionStart` first, is a parse error: the session ends.
+
+Authoritative sources: [common.hpp](../../include/logos/hrpc/common.hpp), [schema.hpp](../../include/logos/hrpc/schema.hpp).
+
+### Session start
+
+The client sends its `SessionStart` first; the server answers with its own. A version other than 2 is refused: the server still answers with its start (so the peer learns the version), then closes; either side then fails with `unsupported`. The document is a record (tiny map) of `ConnectionMetadata`:
+
+| Key | Field | |
+|-----|-------|---|
+| 1 | `channel_buffer_size` | this side's receive window per channel, bytes; default 64 KiB |
+| 2 | `features` | feature bits; 0 here |
+| 3 | `max_concurrent_calls` | calls this side runs at once; default 100, 0 or absent = no limit |
+| 4 | schemas | Logos: the IDL schema digests (reserved for Logos by Memoria) |
+| 5 | refused | Logos: the reason a session was refused (reserved likewise) |
+
+### Flow control
+
+Each channel has a window: the smaller `channel_buffer_size` of the two sides. Bytes are whole framed messages, header included.
+
+- The sender may start a message while what it has sent less what it was credited is below the window; then it waits. A message that starts below the window goes whole, so up to window − 1 + one message may be in flight.
+- The receiver credits what its reader has *consumed* (popped), as an absolute total: a 24-byte message (`CallChannelCredit` or `ContextChannelCredit`, optional field `8`, no document), once the unreported consumption reaches half the window.
+- A message that starts at or past the window, or a credit that goes back or past the bytes sent, is a parse error.
+
+### Calls in flight
+
+A side with `max_concurrent_calls` *N* runs at most *N* handlers at once. When a CALL arrives at the limit, the reader keeps it and stops reading until a handler ends; the peer's calls wait in TCP. A handler's slot frees when it returns and its output channels are closed, before its `Return` goes out. The calling side waits too: `call_async` does not send past the peer's announced limit.
+
+### Errors
+
+An error `Response` is a record: `STATUS_CODE` 1 (error), and `ERROR` 3, a record of `TYPE` 1 (`ErrorType`: Memoria 0, HRPC 1, Boost 2, C++ std 3, C++ system 4, unknown 5), `DESCRIPTION` 2 and, for an HRPC error, `CODE` 3 (`HrpcErrors`: invalid endpoint 0, other 1, refused 2, limit 3). A CALL to an endpoint nobody registered answers HRPC / invalid endpoint. The endpoint ID field 4 of Memoria's record is left out: a name-derived ID is not a valid Memoria UID256.
+
+### Limits
+
+A message larger than `max_message_bytes` (default 64 MiB, at most 256 MiB) ends the session. Session sockets set `TCP_NODELAY`: HRPC writes small messages back to back, and with Nagle's algorithm a CALL waited for the ACK of the one before it, which the peer sent only with a `Return`.
 
 ## Endpoint Identification
 
@@ -89,7 +122,7 @@ A call has *N* input channels (client → server) and *M* output channels (serve
 - Client mirror: `Call::push(msg, code)` writes a `CallChannelMessage`; `Call::pop(msg, code)` reads from a `ContextChannelMessage`-fed channel.
 - End-of-stream is signalled by an explicit `*CloseOutput` message; `pop` returns `false` when a sentinel arrives.
 
-Flow control is via `*BufferReset` messages; the current C++ implementation uses these conservatively.
+Flow control is per channel, by credit: see [Flow control](#flow-control). `pop` credits the bytes it consumes; `push` waits while the window is full.
 
 ## IDL and Code Generation
 
@@ -135,5 +168,6 @@ The wire format does not change across this split. A Logos client can talk to a 
 - **Logos-side implementation.** Mirror the C++ surface (`Session`, `Context`, `Call`, `EndpointRegistry`) in Logos, on top of Logos green fibers and Hest-native channels. Codegen path through `hrpc_gen` to Logos stubs.
 - **Decouple from the Logos reactor.** Port the C++ implementation off `logos::reactor::*` to threads + coroutines (Boost.Asio or sockets); migrate the reactor itself out of this repository.
 - **Transports beyond TCP.** Shared-memory rings (intra-host), read-only mmap zones, eventual hardware transports for LCM. The wire format is transport-agnostic; only the byte mover changes.
+- **Byte streams.** Channels of raw bytes beside the document channels (a feature bit, a per-message mark), to be designed with Memoria after measuring `ARRAY_U8` documents.
 - **Schema evolution.** Versioning rules, additive vs. breaking change semantics, on-the-wire negotiation during `SESSION_START`.
 - **Hardware HRPC.** Long-term — IDL → IP generation, see [LCM](../lcm/README.md).

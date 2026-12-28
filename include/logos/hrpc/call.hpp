@@ -1,10 +1,16 @@
 // Logos project — https://github.com/victor-smirnov/logos
 //
-// HRPC Call — client-side handle for a pending RPC invocation.
+// HRPC Call — the client side of one RPC (Session::call_async's handle).
 //
-// Obtained from Session::call_async(). Caller blocks on wait() to get the
-// response, or uses push()/pop() for streaming communication.
-
+// Channels (protocol version 2 windows, Memoria docs/hrpc-quic.md "On TCP since
+// step 1"):
+//   - push(msg, k) sends on the call's output channel k (the handler's input k). It
+//     waits while the bytes in flight on k (sent less the peer's credit) are at least
+//     the session's window; a closed channel or session fails it (ErrCode::closed).
+//     A null message closes the channel. The call's output channels close when its
+//     response arrives.
+//   - pop(msg, k) takes the next message of the call's input channel k (the
+//     handler's output k): false at its end. What it takes is credited to the peer.
 #pragma once
 
 #include <logos/hrpc/common.hpp>
@@ -19,39 +25,43 @@
 
 namespace logos::hrpc {
 
-// Forward declaration — Call needs to call back into Session for push().
 class Session;
 
-// ---------------------------------------------------------------------------
-// PendingCall — internal state shared between Session and Call.
-//
-// Lives behind a shared_ptr so Session and Call can both reference it safely
-// even if one outlives the other.
-// ---------------------------------------------------------------------------
-struct PendingCall {
-    // Set by Session when the Return message arrives.
-    std::optional<Response> response;
+// A channel this side sends on: the framed bytes sent and the peer's credit (the
+// total it has consumed). `closed`: by this side's close, the peer's close of its
+// input, the call's response, or the session's end.
+struct OutWindow {
+    uint64_t sent     = 0;
+    uint64_t credited = 0;
+    bool     closed   = false;
+};
 
+// A channel this side receives on: the framed bytes received, consumed (popped) and
+// last reported to the peer as credit.
+struct InWindow {
+    uint64_t received = 0;
+    uint64_t consumed = 0;
+    uint64_t reported = 0;
+};
+
+// Shared state between Session (feeds the response and the input channels) and
+// Call (waits on them).
+struct PendingCall {
+    std::optional<Response> response;
     logos::reactor::Mutex             mutex;
     logos::reactor::ConditionVariable cv;
-
-    // output_channels[i]: Context (server) sends → Call (client) receives.
-    // These are filled by Session::handle_ctx_channel_msg().
-    // Using unique_ptr because Channel is not movable/copyable.
+    // The call's input channels (the handler's outputs), fed by the session.
     std::vector<std::unique_ptr<logos::reactor::Channel<StreamMessage>>> output_channels;
-
-    // The call_id for this pending call (needed for push()).
+    std::vector<InWindow>  in_win;    // per output_channels
+    std::vector<OutWindow> out_win;   // per channel this call pushes on
     CallID call_id = 0;
 };
 
-// ---------------------------------------------------------------------------
-// Call — client-side view of a pending RPC call.
-//
-// Not copyable. Share via shared_ptr<Call>.
-// ---------------------------------------------------------------------------
+// The session's side of a popped message: credit for it (session.cpp).
+void session_consumed_call(Session* s, PendingCall& pc, ChannelCode code, uint32_t size) noexcept;
+
 class Call {
 public:
-    // session is a raw pointer — Call must not outlive Session.
     Call(std::shared_ptr<PendingCall> state, Session* session) noexcept
         : state_(std::move(state))
         , session_(session)
@@ -60,7 +70,7 @@ public:
     Call(const Call&)            = delete;
     Call& operator=(const Call&) = delete;
 
-    // Block the current fiber until the server sends a Return message.
+    // Block until the response arrives (an error response if the session ends).
     Response wait() {
         auto& s = *state_;
         s.mutex.lock();
@@ -70,21 +80,18 @@ public:
         return rs;
     }
 
-    // Non-blocking check — true if a response has arrived.
     bool is_done() const noexcept {
         return state_->response.has_value();
     }
 
-    // Send a message to the context (server) side on input_channel[code].
-    // Immediately sends a CallChannelMessage over the wire.
     logos::expected<void> push(StreamMessage msg, ChannelCode code = 0) noexcept;
 
-    // Block until a message arrives from the context (server) on output_channel[code].
-    // Returns false when the channel is closed (sentinel empty doc received).
     bool pop(StreamMessage& msg, ChannelCode code = 0) {
         if (code >= state_->output_channels.size()) return false;
         msg = state_->output_channels[code]->recv();
-        return !msg.doc.is_null();
+        if (msg.doc.is_null()) return false;
+        if (session_) session_consumed_call(session_, *state_, code, msg.wire_size);
+        return true;
     }
 
     std::shared_ptr<PendingCall> state() const noexcept { return state_; }

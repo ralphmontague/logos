@@ -26,6 +26,9 @@ class Session;
 // Non-copyable. Created and owned by Session internally; passed by reference
 // to handler functions. The handler may block fibers via push()/pop().
 // ---------------------------------------------------------------------------
+// The session's side of a popped message: credit for it (session.cpp).
+void session_consumed_ctx(Session* s, CallID call_id, ChannelCode code, uint32_t size) noexcept;
+
 class Context {
 public:
     Context() = default;
@@ -53,7 +56,9 @@ public:
     bool pop(StreamMessage& msg, ChannelCode code = 0) {
         if (code >= input_channels_.size()) return false;
         msg = input_channels_[code]->recv();
-        return !msg.doc.is_null();
+        if (msg.doc.is_null()) return false;
+        if (session_) session_consumed_ctx(session_, call_id_, code, msg.wire_size);
+        return true;
     }
 
     // --- Streaming: output channels (server writes, client reads via wire) ---

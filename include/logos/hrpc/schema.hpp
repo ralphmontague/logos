@@ -44,23 +44,41 @@ inline constexpr NamedCode<uint8_t> RESULT       {"RESULT",       1};
 inline constexpr NamedCode<uint8_t> STATUS_CODE  {"STATUS_CODE",  2};
 inline constexpr NamedCode<uint8_t> ERROR        {"ERROR",        3};
 
-// Error fields
+// Error fields (Memoria ResponseError; HrpcError adds CODE)
 inline constexpr NamedCode<uint8_t> ERROR_TYPE   {"ERROR_TYPE",   1};
 inline constexpr NamedCode<uint8_t> ERROR_DESC   {"ERROR_DESC",   2};
+inline constexpr NamedCode<uint8_t> ERROR_CODE   {"ERROR_CODE",   3};
 
 // StreamMessage fields
 inline constexpr NamedCode<uint8_t> MSG_DATA     {"MSG_DATA",     1};
 
-// ConnectionMetadata fields
-inline constexpr NamedCode<uint8_t> CHAN_BUF_SIZE{"CHAN_BUF_SIZE", 1};
-inline constexpr NamedCode<uint8_t> SCHEMAS{"SCHEMAS", 2};   // array of schema type documents (ADR 0065 W6)
-inline constexpr NamedCode<uint8_t> REFUSED{"REFUSED", 3};   // the server's refusal, one reason per line
+// ConnectionMetadata fields (Memoria's 1-3; 4 and 5 reserved for Logos by Memoria)
+inline constexpr NamedCode<uint8_t> CHAN_BUF_SIZE{"CHAN_BUF_SIZE", 1};          // the channel window, bytes
+inline constexpr NamedCode<uint8_t> FEATURES{"FEATURES", 2};                    // SessionFeatures bits
+inline constexpr NamedCode<uint8_t> MAX_CONCURRENT_CALLS{"MAX_CONCURRENT_CALLS", 3}; // the peer's calls run at once
+inline constexpr NamedCode<uint8_t> SCHEMAS{"SCHEMAS", 4};   // array of schema type documents (ADR 0065 W6)
+inline constexpr NamedCode<uint8_t> REFUSED{"REFUSED", 5};   // the server's refusal, one reason per line
 
 } // namespace keys
 
 // ---------------------------------------------------------------------------
 // StatusCode
 // ---------------------------------------------------------------------------
+
+// Memoria ErrorType: what an error record's ERROR_TYPE says.
+enum class ErrorType : uint32_t { Memoria = 0, Hrpc = 1, Boost = 2, CxxStd = 3, CxxSystem = 4, Unknown = 5 };
+// Memoria HrpcErrors: an ErrorType::Hrpc record's ERROR_CODE.
+enum class HrpcErrors : int32_t { InvalidEndpoint = 0, Other = 1, Refused = 2, Limit = 3 };
+
+// An integer field's value: an inline i56 (every reader takes it through as_i64).
+inline AnyVal int_val(int64_t v) noexcept { return AnyVal::pod(v, uint8_t(logos::writ::tc::WA_I56)); }
+
+// An integer field of `map` (any integer encoding), or `dflt` when absent or not one.
+inline int64_t int_field(const TinyMapView& map, NamedCode<uint8_t> k, int64_t dflt) noexcept {
+    if (!map.has_key(k)) return dflt;
+    auto i = logos::writ::Object(map.get(k), map.holder()).as_i64();
+    return i ? *i : dflt;
+}
 
 enum class StatusCode : uint32_t {
     Ok    = 0,
@@ -109,21 +127,21 @@ struct Request {
     }
 
     uint16_t input_channels() const noexcept {
-        if (!map.has_key(keys::INPUT_CHANNELS)) return 0;
-        return map.get(keys::INPUT_CHANNELS).as_value<uint16_t>();
+        int64_t n = int_field(map, keys::INPUT_CHANNELS, 0);
+        return n < 0 || n > 0xFFFF ? 0 : uint16_t(n);
     }
 
     uint16_t output_channels() const noexcept {
-        if (!map.has_key(keys::OUTPUT_CHANNELS)) return 0;
-        return map.get(keys::OUTPUT_CHANNELS).as_value<uint16_t>();
+        int64_t n = int_field(map, keys::OUTPUT_CHANNELS, 0);
+        return n < 0 || n > 0xFFFF ? 0 : uint16_t(n);
     }
 
     [[nodiscard]] logos::expected<void> set_input_channels(uint16_t n) noexcept {
-        return map.put(keys::INPUT_CHANNELS, AnyVal::from_value(n));
+        return map.put(keys::INPUT_CHANNELS, int_val(n));
     }
 
     [[nodiscard]] logos::expected<void> set_output_channels(uint16_t n) noexcept {
-        return map.put(keys::OUTPUT_CHANNELS, AnyVal::from_value(n));
+        return map.put(keys::OUTPUT_CHANNELS, int_val(n));
     }
 };
 
@@ -149,8 +167,7 @@ struct Response {
         TinyMapView tiny(tiny_raw, rs.doc.holder());
         rs.doc.set_root(tiny.to_anyval());
         rs.map = tiny;
-        LOGOS_TRY_VOID(rs.map.put(keys::STATUS_CODE,
-                       AnyVal::from_value(static_cast<uint32_t>(StatusCode::Ok))));
+        LOGOS_TRY_VOID(rs.map.put(keys::STATUS_CODE, int_val(int64_t(StatusCode::Ok))));
         return rs;
     }
 
@@ -161,8 +178,11 @@ struct Response {
         return rs;
     }
 
-    // Error response with a human-readable description.
-    [[nodiscard]] static logos::expected<Response> error(std::string_view description) noexcept {
+    // Error response with a human-readable description: an error record of `type`
+    // (Memoria ResponseError), with `code` when the type is Hrpc (HrpcError).
+    [[nodiscard]] static logos::expected<Response> error(std::string_view description,
+                                                         ErrorType type = ErrorType::Unknown,
+                                                         HrpcErrors code = HrpcErrors::Other) noexcept {
         Response rs;
         LOGOS_TRY(rs.doc, logos::writ::make_doc());
         LOGOS_TRY(auto root_raw, rs.doc.make_tiny_map(4));
@@ -170,14 +190,19 @@ struct Response {
         rs.doc.set_root(root.to_anyval());
         rs.map = root;
 
-        LOGOS_TRY_VOID(rs.map.put(keys::STATUS_CODE,
-                       AnyVal::from_value(static_cast<uint32_t>(StatusCode::Error))));
+        LOGOS_TRY_VOID(rs.map.put(keys::STATUS_CODE, int_val(int64_t(StatusCode::Error))));
 
         // Error sub-map with description string.
-        LOGOS_TRY(auto err_map_raw,  rs.doc.make_tiny_map(2));
+        LOGOS_TRY(auto err_map_raw,  rs.doc.make_tiny_map(3));
         TinyMapView err_map(err_map_raw, rs.doc.holder());
+        LOGOS_TRY_VOID(err_map.put(keys::ERROR_TYPE, int_val(int64_t(type))));
         LOGOS_TRY(auto desc_str, rs.doc.make_string(description));
         LOGOS_TRY_VOID(err_map.put(keys::ERROR_DESC, desc_str.to_anyval()));
+        // No endpoint ID field (HrpcError 4): an ID derived from a name is not a
+        // valid UID256, and a peer that checks the document would refuse it.
+        if (type == ErrorType::Hrpc) {
+            LOGOS_TRY_VOID(err_map.put(keys::ERROR_CODE, int_val(int64_t(code))));
+        }
         LOGOS_TRY_VOID(rs.map.put(keys::ERROR, err_map.to_anyval()));
         return rs;
     }
@@ -191,9 +216,19 @@ struct Response {
     }
 
     bool is_ok() const noexcept {
-        if (!map.has_key(keys::STATUS_CODE)) return false;
-        uint32_t code = map.get(keys::STATUS_CODE).as_value<uint32_t>();
-        return code == static_cast<uint32_t>(StatusCode::Ok);
+        return int_field(map, keys::STATUS_CODE, int64_t(StatusCode::Error)) == int64_t(StatusCode::Ok);
+    }
+
+    // The error record's type and HRPC code (Other when absent).
+    ErrorType error_type() const noexcept {
+        if (!map.has_key(keys::ERROR)) return ErrorType::Unknown;
+        TinyMapView err(map.get(keys::ERROR), doc.holder());
+        return ErrorType(int_field(err, keys::ERROR_TYPE, int64_t(ErrorType::Unknown)));
+    }
+    HrpcErrors hrpc_error() const noexcept {
+        if (!map.has_key(keys::ERROR)) return HrpcErrors::Other;
+        TinyMapView err(map.get(keys::ERROR), doc.holder());
+        return HrpcErrors(int_field(err, keys::ERROR_CODE, int64_t(HrpcErrors::Other)));
     }
 
     AnyVal result() const noexcept {
@@ -230,6 +265,9 @@ struct Response {
 struct StreamMessage {
     Writ   doc;
     TinyMapView map;
+    // The message's framed size on the wire (header and image), set by the session
+    // that received it: what popping it hands back to the sender as credit.
+    uint32_t wire_size = 0;
 
     [[nodiscard]] static logos::expected<StreamMessage> make(AnyVal data) noexcept {
         StreamMessage msg;
@@ -256,29 +294,42 @@ struct StreamMessage {
 };
 
 // ---------------------------------------------------------------------------
-// ConnectionMetadata — exchanged during session negotiation.
+// ConnectionMetadata — each side's SESSION_START document (Memoria's, version 2).
 //
 // Wire format: TinyObjectMap root with fields:
-//   CHAN_BUF_SIZE (1) — uint64_t (channel buffer size in bytes)
-//   SCHEMAS (2)       — array of the sender's schema type documents (key 11, ADR 0065 W6)
-//   REFUSED (3)       — server only: why it refuses the client's schemas (it then closes)
+//   CHAN_BUF_SIZE (1)        — integer: the channel window this side offers, bytes
+//   FEATURES (2)             — integer: SessionFeatures bits
+//   MAX_CONCURRENT_CALLS (3) — integer >= 1: the peer's calls this side runs at
+//                              once; absent: no limit
+//   SCHEMAS (4)              — array of the sender's schema type documents (key 11,
+//                              ADR 0065 W6)
+//   REFUSED (5)              — server only: why it refuses the client's schemas
+//                              (it then closes)
 // ---------------------------------------------------------------------------
+
+// The channel window this side offers by default (Memoria ProtocolConfigDefaults).
+inline constexpr uint64_t DEFAULT_CHANNEL_BUFFER_SIZE = 64 * 1024;
+// The peer's calls this side runs at once by default; 0 turns the limit off.
+inline constexpr uint64_t DEFAULT_MAX_CONCURRENT_CALLS = 100;
 
 struct ConnectionMetadata {
     Writ   doc;
     TinyMapView map;
 
-    [[nodiscard]] static logos::expected<ConnectionMetadata> make(uint64_t buffer_size = 1024 * 1024) noexcept {
+    [[nodiscard]] static logos::expected<ConnectionMetadata>
+    make(uint64_t buffer_size = DEFAULT_CHANNEL_BUFFER_SIZE,
+         uint64_t max_calls   = DEFAULT_MAX_CONCURRENT_CALLS) noexcept {
         ConnectionMetadata meta;
         LOGOS_TRY(meta.doc, logos::writ::make_doc());
-        LOGOS_TRY(auto tiny_raw, meta.doc.make_tiny_map(4));
+        LOGOS_TRY(auto tiny_raw, meta.doc.make_tiny_map(5));
         TinyMapView tiny(tiny_raw, meta.doc.holder());
         meta.doc.set_root(tiny.to_anyval());
         meta.map = tiny;
-        // uint64_t doesn't fit in 7 bytes as value mode, store as uint32_t
-        // (buffer sizes under 4GB are sufficient).
-        LOGOS_TRY_VOID(meta.map.put(keys::CHAN_BUF_SIZE,
-                         AnyVal::from_value(static_cast<uint32_t>(buffer_size))));
+        LOGOS_TRY_VOID(meta.map.put(keys::CHAN_BUF_SIZE, int_val(int64_t(buffer_size))));
+        LOGOS_TRY_VOID(meta.map.put(keys::FEATURES, int_val(int64_t(SESSION_FEATURES))));
+        if (max_calls) {
+            LOGOS_TRY_VOID(meta.map.put(keys::MAX_CONCURRENT_CALLS, int_val(int64_t(max_calls))));
+        }
         return meta;
     }
 
@@ -290,9 +341,25 @@ struct ConnectionMetadata {
     }
 
     uint64_t channel_buffer_size() const noexcept {
-        if (!map.has_key(keys::CHAN_BUF_SIZE)) return 1024 * 1024;
-        return static_cast<uint64_t>(
-            map.get(keys::CHAN_BUF_SIZE).as_value<uint32_t>());
+        return uint64_t(int_field(map, keys::CHAN_BUF_SIZE, int64_t(DEFAULT_CHANNEL_BUFFER_SIZE)));
+    }
+    uint64_t features() const noexcept { return uint64_t(int_field(map, keys::FEATURES, 0)); }
+    // 0 when absent: no limit.
+    uint64_t max_concurrent_calls() const noexcept {
+        return uint64_t(int_field(map, keys::MAX_CONCURRENT_CALLS, 0));
+    }
+
+    // A received start (Memoria ConnectionMetadata::validate): a window of at least
+    // one byte; features, when present, a non-negative integer; the call limit,
+    // when present, at least one.
+    bool valid() const noexcept {
+        auto ok_int = [&](NamedCode<uint8_t> k, bool required, int64_t lo) {
+            if (!map.has_key(k)) return !required;
+            auto i = logos::writ::Object(map.get(k), map.holder()).as_i64();
+            return i && *i >= lo;
+        };
+        return ok_int(keys::CHAN_BUF_SIZE, true, 1) && ok_int(keys::FEATURES, false, 0)
+            && ok_int(keys::MAX_CONCURRENT_CALLS, false, 1);
     }
 };
 

@@ -19,6 +19,8 @@
 #include <logos/reactor/condition_variable.hpp>
 
 #include <memory>
+#include <optional>
+#include <span>
 #include <unordered_map>
 
 namespace logos::hrpc {
@@ -38,6 +40,8 @@ struct ActiveContext {
     // Fed by Session::handle_call_channel_msg() when a CallChannelMessage arrives.
     // Context owns the underlying Channel objects (via unique_ptr).
     std::vector<logos::reactor::Channel<StreamMessage>*> raw_input_ptrs;
+    std::vector<InWindow>  in_win;    // per raw_input_ptrs
+    std::vector<OutWindow> out_win;   // per output channel of the call (the request's count)
 };
 
 // ---------------------------------------------------------------------------
@@ -70,6 +74,34 @@ public:
     // Why the server refused this session's schemas (client: its reasons; server:
     // what it sent); empty when it did not.
     const std::string& refusal() const noexcept { return refusal_; }
+
+    // Protocol version 2 settings, each sent in SESSION_START (call before start()):
+    //   - the channel window this side offers (the session's window is the smaller
+    //     of the two sides'), DEFAULT_CHANNEL_BUFFER_SIZE;
+    //   - the peer's calls this side runs at once (0: no limit; the peer waits in
+    //     call() at that many calls without a response, and a CALL past it from a
+    //     peer that does not wait stops this side's reading until a handler
+    //     finishes), DEFAULT_MAX_CONCURRENT_CALLS;
+    //   - the largest message accepted from the peer, header included (at most
+    //     MESSAGE_SIZE_LIMIT; past it the session ends), 64 MiB.
+    void set_channel_buffer_size(uint64_t bytes) noexcept { our_window_ = bytes ? bytes : 1; }
+    void set_max_concurrent_calls(uint64_t n) noexcept    { our_max_calls_ = n; }
+    void set_max_message_bytes(uint64_t bytes) noexcept {
+        max_message_bytes_ = bytes < MESSAGE_SIZE_LIMIT ? bytes : MESSAGE_SIZE_LIMIT;
+    }
+
+    // The session's channel window (valid after the negotiation) and the peer's
+    // call limit (0: none).
+    uint64_t channel_window() const noexcept { return window_; }
+    uint64_t peer_max_concurrent_calls() const noexcept { return peer_max_calls_; }
+    // The peer's handlers this side runs now, and its own calls without a response.
+    uint64_t running_handlers() const noexcept { return running_; }
+    uint64_t calls_in_flight() const noexcept { return calls_out_; }
+
+    // Why the session ended or the negotiation failed (ErrCode::unsupported: the
+    // peer's protocol version; ErrCode::parse_error: a malformed or unexpected
+    // message; ErrCode::schema_refused); nullopt while it runs or after a close.
+    std::optional<ErrCode> failure() const noexcept { return failure_; }
 
     // --- Session lifecycle ---
 
@@ -106,36 +138,65 @@ public:
 
     // --- Wire send helpers (used by Call::push and Context::push) ---
 
-    // Send a channel message over the wire (acquires write_mutex_).
+    // Send a channel message over the wire: waits for the window, then writes
+    // (under write_mutex_). A null message closes the channel.
     logos::expected<void> send_channel_message(MessageType type, CallID call_id,
                                                ChannelCode code, StreamMessage msg) noexcept;
+
+    // A message of `size` framed bytes was popped from an input channel: credit.
+    void consumed(InWindow& w, MessageType credit_type, CallID call_id,
+                  ChannelCode code, uint32_t size) noexcept;
+    void consumed_ctx(CallID call_id, ChannelCode code, uint32_t size) noexcept;
 
 private:
     // --- Internal message sending ---
 
-    logos::expected<void> send_raw(const std::vector<uint8_t>& buf) noexcept;
+    logos::expected<void> send_raw(const uint8_t* data, size_t size) noexcept;
+
+    // A message, framed: its header (with the endpoint and credit fields when given)
+    // in front of the payload's compactified image (none for a null payload).
+    struct Frame {
+        logos::writ::WritCtr packed;                 // the image, with the header's bytes in front
+        std::vector<uint8_t> bare;      // a message of only a header
+        std::span<const uint8_t> bytes() const noexcept;
+    };
+    logos::expected<Frame> frame(MessageType type, CallID call_id,
+                                 const EndpointID* endpoint, ChannelCode ch_code,
+                                 const Writ* payload, const uint64_t* credit = nullptr) noexcept;
 
     logos::expected<void> send_message(MessageType type, CallID call_id,
                                        const EndpointID* endpoint = nullptr,
                                        ChannelCode ch_code        = 0,
                                        const Writ* payload   = nullptr) noexcept;
+    logos::expected<void> send_credit(MessageType type, CallID call_id, ChannelCode code,
+                                      uint64_t credit) noexcept;
+    logos::expected<void> send_start() noexcept;
 
     logos::expected<void> send_return(CallID call_id, Response response) noexcept;
 
     // --- Inbound message handling ---
 
+    // The header's checks (Memoria validate_header); false: the peer's fault.
+    bool header_valid(const MessageHeader& hdr, size_t size) const noexcept;
+
+    // `endpoint` / `credit`: the header's optional fields, when present.
     logos::expected<void> handle_message(const MessageHeader& hdr,
-                                         const uint8_t* buf,
+                                         const EndpointID& endpoint,
+                                         uint64_t credit,
                                          Writ payload) noexcept;
+    logos::expected<void> fail(ErrCode code) noexcept;
 
     logos::expected<void> handle_session_start(const MessageHeader& hdr, Writ payload) noexcept;
     void handle_session_close() noexcept;
-    logos::expected<void> handle_call(const MessageHeader& hdr, const uint8_t* buf, Writ payload) noexcept;
+    logos::expected<void> handle_call(const MessageHeader& hdr, const EndpointID& endpoint, Writ payload) noexcept;
     void handle_return(const MessageHeader& hdr, Writ payload) noexcept;
-    void handle_call_channel_msg(const MessageHeader& hdr, Writ payload) noexcept;
-    void handle_ctx_channel_msg(const MessageHeader& hdr, Writ payload) noexcept;
+    logos::expected<void> handle_call_channel_msg(const MessageHeader& hdr, Writ payload) noexcept;
+    logos::expected<void> handle_ctx_channel_msg(const MessageHeader& hdr, Writ payload) noexcept;
     void handle_call_close_output(const MessageHeader& hdr) noexcept;
     void handle_ctx_close_output(const MessageHeader& hdr) noexcept;
+    void handle_close_input(const MessageHeader& hdr) noexcept;
+    logos::expected<void> handle_credit(const MessageHeader& hdr, uint64_t credit) noexcept;
+    void end_session() noexcept;
     void handle_cancel(const MessageHeader& hdr) noexcept;
 
     // --- State ---
@@ -145,8 +206,8 @@ private:
 
     EndpointRegistry endpoints_;
 
-    // Serializes all writes to sock_.
-    std::mutex write_mutex_;
+    // Serializes all writes to sock_. A fiber mutex: a write may suspend the fiber.
+    logos::reactor::Mutex write_mutex_;
 
     // Pending client-side calls (keyed by call_id).
     std::unordered_map<CallID, std::shared_ptr<PendingCall>> pending_calls_;
@@ -166,6 +227,21 @@ private:
     CallID call_id_cnt_;
 
     bool closed_ = false;
+
+    // Protocol version 2 (see the setters above).
+    uint64_t our_window_         = DEFAULT_CHANNEL_BUFFER_SIZE;
+    uint64_t window_             = DEFAULT_CHANNEL_BUFFER_SIZE;
+    uint64_t our_max_calls_      = DEFAULT_MAX_CONCURRENT_CALLS;
+    uint64_t peer_max_calls_     = 0;
+    uint64_t max_message_bytes_  = 64u * 1024u * 1024u;
+    uint64_t calls_out_          = 0;   // our calls without a RETURN (counted when the peer limits)
+    uint64_t running_            = 0;   // the peer's handlers running here
+    std::optional<ErrCode> failure_;
+    // Every flow wait: a channel window, the peer's call limit, this side's handler
+    // limit. Fibers re-check their condition on each notify_all.
+    logos::reactor::Mutex             flow_mutex_;
+    logos::reactor::ConditionVariable flow_cv_;
+    void flow_notify() noexcept;
 
     // ADR 0065 W6: this side's schema documents and their shapes.
     std::vector<AnyVal>                   schema_docs_;
