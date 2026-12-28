@@ -1,18 +1,24 @@
 // Logos project — https://github.com/victor-smirnov/logos
 //
-// HRPC common types — wire-format compatible with Memoria HRPC.
+// HRPC common types — wire-compatible with Memoria HRPC, protocol version 2
+// (Memoria docs/hrpc-transport.md, docs/hrpc-quic.md "On TCP since step 1").
 //
 // MessageHeader layout (16 bytes fixed, little-endian):
 //   bytes [0..3]  = message_size  (total message size including header)
-//   bytes [4..7]  = bits          ([5:0]=message_type, [23:8]=channel_code, [27:24]=optionals)
-//   bytes [8..15] = call_id
+//   bytes [4..7]  = bits          ([5:0] message_type, [6] durability, [7] ordering,
+//                                  [23:8] channel_code, [27:24] optional fields,
+//                                  [31:28] extra data, zero)
+//   bytes [8..15] = call_id       (in SESSION_START: the protocol version)
 //
-// Optional fields follow the fixed header:
-//   optionals bit 1 (value 2) = endpoint_id (32 bytes)
+// The optional fields follow the fixed header in this order, each present when its
+// bit is set: session ID (bit 0, 32 bytes), endpoint ID (bit 1, 32 bytes), shard ID
+// (bit 2, 8 bytes), credit (bit 3, 8 bytes). Then the message's document image, if
+// it has one.
 
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <random>
@@ -22,6 +28,23 @@
 
 namespace logos::hrpc {
 
+// The protocol version this side speaks; SESSION_START carries it in the call ID
+// field, and a peer with another one is refused (ErrCode::unsupported).
+inline constexpr uint32_t PROTOCOL_VERSION = 2;
+
+// The largest message accepted from the peer, header included (Memoria
+// MESSAGE_SIZE_LIMIT): a frame that declares more is malformed.
+inline constexpr uint32_t MESSAGE_SIZE_LIMIT = 256u * 1024u * 1024u;
+
+// What a side understands beyond protocol version 2, announced in SESSION_START
+// (ConnectionMetadata FEATURES). A peer that does not announce a feature is never
+// sent what it adds. Logos announces none: it is never sent SESSION_DRAIN.
+enum class SessionFeatures : uint64_t {
+    None         = 0,
+    SessionDrain = 1,
+};
+inline constexpr uint64_t SESSION_FEATURES = 0;
+
 // ---------------------------------------------------------------------------
 // HRPC error codes (range 0x0002'0000 … 0x0002'FFFF).
 // ---------------------------------------------------------------------------
@@ -29,6 +52,9 @@ enum class ErrCode : uint64_t {
     transport_error = 0x0002'0001,  // TCP connect / read / write failure
     out_of_memory   = 0x0002'0002,  // arena or container allocation failed
     schema_refused  = 0x0002'0003,  // SESSION_START: the server refused a client schema (ADR 0065 W6)
+    unsupported     = 0x0002'0004,  // SESSION_START: the peer speaks another protocol version
+    parse_error     = 0x0002'0005,  // a malformed or unexpected message from the peer
+    closed          = 0x0002'0006,  // an operation on a closed session or channel
 };
 
 // ---------------------------------------------------------------------------
@@ -45,7 +71,7 @@ enum class SessionSide : uint8_t {
     Server = 1,
 };
 
-// Message type codes — numeric values match Memoria HRPC for wire compatibility.
+// Message type codes — numeric values match Memoria HRPC.
 enum class MessageType : uint8_t {
     SessionStart          =  0,
     SessionClose          =  1,
@@ -57,10 +83,21 @@ enum class MessageType : uint8_t {
     ContextCloseInput     =  7,
     CallCloseOutput       =  8,
     ContextCloseOutput    =  9,
-    CallBufferReset       = 10,
-    ContextBufferReset    = 11,
+    // Channel credit (version 2; BUFFER_RESET in version 1): a message of only a
+    // header whose CREDIT field is the total of framed bytes the sender of the
+    // credit has consumed from the channel. CallChannelCredit is sent by the call's
+    // side, for a context's output channel; ContextChannelCredit by the context's
+    // side, for a call's output channel.
+    CallChannelCredit     = 10,
+    ContextChannelCredit  = 11,
     CancelCall            = 12,
+    // The sender serves no new calls (call ID = the limit). Sent only to a peer
+    // that announced SessionFeatures::SessionDrain, which Logos does not.
+    SessionDrain          = 13,
 };
+
+// The number of message types: a received type at or above it is malformed.
+inline constexpr uint32_t MESSAGE_TYPES = 14;
 
 // ---------------------------------------------------------------------------
 // EndpointIDHash — for use with std::unordered_map<EndpointID, ...>
@@ -76,15 +113,12 @@ struct EndpointIDHash {
     }
 };
 
+static_assert(std::endian::native == std::endian::little,
+              "HRPC's wire is little-endian; MessageHeader reads it in place");
+
 // ---------------------------------------------------------------------------
-// MessageHeader — 16 bytes, alignas(8).
-//
-// Bit layout of 'bits' field (uint32_t):
-//   [5:0]   message_type   (6 bits)
-//   [7:6]   reserved
-//   [23:8]  channel_code   (16 bits)
-//   [27:24] optionals      (4 bits; bit 1 = has_endpoint_id)
-//   [31:28] reserved
+// MessageHeader — the 16 fixed bytes, alignas(8). The optional fields are read
+// and written through the message's bytes (`msg` is the message's first byte).
 // ---------------------------------------------------------------------------
 struct alignas(8) MessageHeader {
     uint32_t message_size;  // total wire size of this message (header + payload)
@@ -94,10 +128,19 @@ struct alignas(8) MessageHeader {
     // Total size of the fixed base header (without optional fields).
     static constexpr size_t kBaseSize = 16;
 
-    // Bit 1 of optionals nibble = has_endpoint_id.
+    // The optional-field bits, in wire order.
+    static constexpr uint32_t kOptSessionId  = 1u;
     static constexpr uint32_t kOptEndpointId = 2u;
+    static constexpr uint32_t kOptShardId    = 4u;
+    static constexpr uint32_t kOptCredit     = 8u;
+
+    static constexpr size_t opt_field_size(uint32_t bit) noexcept {
+        return bit == kOptSessionId || bit == kOptEndpointId ? 32u : 8u;
+    }
 
     // --- Accessors ---
+
+    uint32_t type_code() const noexcept { return bits & 0x3Fu; }
 
     MessageType type() const noexcept {
         return static_cast<MessageType>(bits & 0x3Fu);
@@ -111,9 +154,12 @@ struct alignas(8) MessageHeader {
         return (bits >> 24) & 0xFu;
     }
 
-    bool has_endpoint_id() const noexcept {
-        return (optionals() & kOptEndpointId) != 0;
+    uint32_t extra_data() const noexcept {
+        return (bits >> 28) & 0xFu;
     }
+
+    bool has_endpoint_id() const noexcept { return (optionals() & kOptEndpointId) != 0; }
+    bool has_credit() const noexcept      { return (optionals() & kOptCredit) != 0; }
 
     // --- Mutators ---
 
@@ -131,32 +177,52 @@ struct alignas(8) MessageHeader {
 
     // --- Size helpers ---
 
-    // Total size of the header section (fixed + optional fields).
-    size_t header_size() const noexcept {
-        size_t extra = has_endpoint_id() ? 32u : 0u;
-        return kBaseSize + extra;
+    // The size of the optional fields `opt` names.
+    static constexpr size_t optionals_size(uint32_t opt) noexcept {
+        size_t n = 0;
+        for (uint32_t b = 1; b <= kOptCredit; b <<= 1)
+            if (opt & b) n += opt_field_size(b);
+        return n;
     }
 
-    // Size of the payload (Writ document bytes) following the header.
+    // Total size of the header section (fixed + optional fields).
+    size_t header_size() const noexcept {
+        return kBaseSize + optionals_size(optionals());
+    }
+
+    // Size of the payload (the document image) following the header.
     size_t payload_size() const noexcept {
         size_t hdr = header_size();
         if (static_cast<size_t>(message_size) <= hdr) return 0;
         return static_cast<size_t>(message_size) - hdr;
     }
 
-    // --- Optional field: endpoint_id ---
-    //
-    // The endpoint_id bytes immediately follow the fixed 16-byte header.
-    // Caller must ensure has_endpoint_id() is true before calling endpoint_id().
+    // The offset of the optional field `bit` from the message's first byte (the
+    // fields before it that are present come first).
+    size_t opt_offset(uint32_t bit) const noexcept {
+        return kBaseSize + optionals_size(optionals() & (bit - 1u));
+    }
 
-    EndpointID endpoint_id(const uint8_t* buf_after_header) const noexcept {
+    // --- Optional fields, through the message's bytes ---
+
+    EndpointID endpoint_id(const uint8_t* msg) const noexcept {
         EndpointID id{};
-        std::memcpy(id.data(), buf_after_header, 32);
+        std::memcpy(id.data(), msg + opt_offset(kOptEndpointId), 32);
         return id;
     }
 
-    void set_endpoint_id(uint8_t* buf_after_header, const EndpointID& id) noexcept {
-        std::memcpy(buf_after_header, id.data(), 32);
+    void set_endpoint_id(uint8_t* msg, const EndpointID& id) const noexcept {
+        std::memcpy(msg + opt_offset(kOptEndpointId), id.data(), 32);
+    }
+
+    uint64_t credit(const uint8_t* msg) const noexcept {
+        uint64_t c;
+        std::memcpy(&c, msg + opt_offset(kOptCredit), 8);
+        return c;
+    }
+
+    void set_credit(uint8_t* msg, uint64_t c) const noexcept {
+        std::memcpy(msg + opt_offset(kOptCredit), &c, 8);
     }
 };
 

@@ -1,33 +1,52 @@
 //
-// HRPC Session implementation.
+// HRPC Session implementation — Memoria's protocol version 2 over TCP.
 //
-// Wire framing:
-//   1. Read 4 bytes → message_size (total wire bytes for this message).
-//   2. Allocate message_size bytes; copy first 4 bytes (message_size).
-//   3. Read remaining (message_size - 4) bytes into the buffer.
-//   4. Parse MessageHeader from buffer start.
-//   5. If payload_size > 0, binary_decode the payload bytes.
+// Wire framing (common.hpp has the header):
+//   1. Read 4 bytes → message_size (total wire bytes for this message). Below a
+//      header or above the configured limit ends the session (parse_error).
+//   2. Read the rest into one buffer; check the header (header_valid).
+//   3. The document, if any, is the compactified image after the header and its
+//      optional fields: checked (check_image), then read in place
+//      (logos::writ::WritCtr::from_buffer, which takes the buffer).
+//
+// Session start: each side sends SESSION_START with the protocol version in the call
+// ID field and its ConnectionMetadata. The client sends first; the server answers
+// with its own, also when it refuses the client's version (then it closes). A side
+// refuses another version (ErrCode::unsupported).
+//
+// Channels (Memoria docs/hrpc-quic.md, "On TCP since step 1"): both sides count each
+// channel message's framed size. A sender waits while the bytes in flight on the
+// channel (sent less the peer's credit) are at least the window; the receiver
+// credits the total it has consumed when the bytes consumed since its last credit
+// reach half the window, and refuses a message that starts while the bytes received
+// and not yet credited are at least the window. The window is the smaller of the two
+// sides' CHAN_BUF_SIZE.
+//
+// Calls in flight (docs/hrpc-quic.md, "Calls in flight on TCP"): a side whose peer
+// sent MAX_CONCURRENT_CALLS waits in call_async() at that many calls without a
+// RETURN; the receiver runs at most its own limit of handlers and stops reading while
+// a CALL past it waits (one CALL parked: the reader itself).
 //
 // Streaming design:
-//   - Call::push()    → sends CallChannelMessage over the wire immediately.
-//   - Context::push() → sends ContextChannelMessage over the wire immediately.
+//   - Call::push()    → sends CallChannelMessage over the wire (after the window).
+//   - Context::push() → sends ContextChannelMessage over the wire (after the window).
 //   - Context::pop()  → blocks on a local Channel fed by handle_call_channel_msg().
 //   - Call::pop()     → blocks on a local Channel fed by handle_ctx_channel_msg().
-//
-// This avoids needing an extra "forward from local channel to wire" fiber.
 
 #include <logos/hrpc/session.hpp>
-#include <logos/writ/binary_codec.hpp>
 #include <logos/writ/clone.hpp>
+#include <logos/writ/image_check.hpp>
 #include <logos/reactor/scheduler.hpp>
 #include <logos/verification/assert.hpp>
 
 #include <cstring>
 
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+
 namespace logos::hrpc {
 
-using logos::writ::binary_encode;
-using logos::writ::binary_decode;
 using logos::reactor::Scheduler;
 
 // ---------------------------------------------------------------------------
@@ -54,28 +73,49 @@ Session::Session(logos::reactor::TcpSocket sock, SessionSide side)
     : sock_(std::move(sock))
     , side_(side)
     , call_id_cnt_(side == SessionSide::Client ? 2u : 1u)
-{}
+{
+    // No Nagle: HRPC writes small messages (CALLs, credits, RETURNs) back to back,
+    // and with Nagle's algorithm the second waits for the ACK of the first, which a
+    // peer with nothing to send delays (pipelined calls stalled for a whole handler).
+    int on = 1;
+    if (sock_.valid()) (void)::setsockopt(sock_.fd(), IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+}
 
 Session::~Session() {
     closed_ = true;
+}
+
+void Session::flow_notify() noexcept {
+    logos::reactor::LockGuard lock(flow_mutex_);
+    flow_cv_.notify_all();
 }
 
 // ---------------------------------------------------------------------------
 // start() — session negotiation
 // ---------------------------------------------------------------------------
 
+logos::expected<void> Session::send_start() noexcept {
+    LOGOS_TRY(auto meta, ConnectionMetadata::make(our_window_, our_max_calls_));
+    LOGOS_TRY_VOID(put_schemas(meta));
+    if (!refusal_.empty()) {
+        LOGOS_TRY(auto s, meta.doc.make_string(refusal_));
+        LOGOS_TRY_VOID(meta.map.put(keys::REFUSED, s.to_anyval()));
+    }
+    return send_message(MessageType::SessionStart, PROTOCOL_VERSION, nullptr, 0, &meta.doc);
+}
+
 logos::expected<void> Session::start() noexcept {
     if (side_ == SessionSide::Client) {
         // Send SESSION_START to server, then block until run() receives the ack.
         // The run() fiber must already be spawned before calling start().
-        LOGOS_TRY(auto meta, ConnectionMetadata::make(1024 * 1024));
-        LOGOS_TRY_VOID(put_schemas(meta));
-        LOGOS_TRY_VOID(send_message(MessageType::SessionStart, 0, nullptr, 0, &meta.doc));
+        LOGOS_TRY_VOID(send_start());
 
         ngt_mutex_.lock();
         ngt_cv_.wait(ngt_mutex_, [this] { return negotiated_; });
         ngt_mutex_.unlock();
+        if (failure_) return std::unexpected(logos::err(*failure_));
         if (!refusal_.empty()) return std::unexpected(logos::err(ErrCode::schema_refused));
+        if (closed_) return std::unexpected(logos::err(ErrCode::closed));
     }
     // Server side: no-op. Negotiation is handled by run() when it receives
     // the client's SESSION_START and sends back the ack automatically.
@@ -87,6 +127,19 @@ logos::expected<void> Session::start() noexcept {
 // run() — inbound message loop
 // ---------------------------------------------------------------------------
 
+bool Session::header_valid(const MessageHeader& hdr, size_t size) const noexcept {
+    if (size < MessageHeader::kBaseSize) return false;
+    if (hdr.header_size() > size) return false;
+    if (hdr.type_code() >= MESSAGE_TYPES) return false;
+    // A peer that did not hear SessionFeatures::SessionDrain from us never sends it.
+    if (hdr.type() == MessageType::SessionDrain) return false;
+    if (hdr.type() == MessageType::Call && !hdr.has_endpoint_id()) return false;
+    bool credit_type = hdr.type() == MessageType::CallChannelCredit ||
+                       hdr.type() == MessageType::ContextChannelCredit;
+    if (credit_type != hdr.has_credit()) return false;
+    return true;
+}
+
 void Session::run() noexcept {
     while (!closed_) {
         // Step 1: read first 4 bytes (message_size field).
@@ -95,39 +148,60 @@ void Session::run() noexcept {
             break;
         }
 
-        if (msg_size < MessageHeader::kBaseSize) {
+        if (msg_size < MessageHeader::kBaseSize || msg_size > max_message_bytes_) {
+            (void)fail(ErrCode::parse_error);
             break;
         }
 
-        // Step 2: allocate full message buffer and copy message_size into it.
-        std::vector<uint8_t> buf(msg_size);
-        std::memcpy(buf.data(), &msg_size, 4);
+        // Step 2: one buffer for the whole message (new[]: aligned for the header and
+        // for the image, which starts at a multiple of 8).
+        std::unique_ptr<uint8_t[]> buf(new (std::nothrow) uint8_t[msg_size]);
+        if (!buf) { (void)fail(ErrCode::parse_error); break; }
+        std::memcpy(buf.get(), &msg_size, 4);
 
         // Step 3: read remaining bytes.
         size_t remaining = static_cast<size_t>(msg_size) - 4u;
         if (remaining > 0) {
-            if (!read_exact(sock_, buf.data() + 4, remaining)) {
+            if (!read_exact(sock_, buf.get() + 4, remaining)) {
                 break;
             }
         }
 
-        // Step 4: parse header.
-        const MessageHeader* hdr =
-            reinterpret_cast<const MessageHeader*>(buf.data());
+        // Step 4: the header, and its optional fields, before the buffer goes to the
+        // document.
+        MessageHeader hdr;
+        std::memcpy(&hdr, buf.get(), sizeof(hdr));
+        if (!header_valid(hdr, msg_size)) { (void)fail(ErrCode::parse_error); break; }
+        EndpointID endpoint{};
+        if (hdr.has_endpoint_id()) endpoint = hdr.endpoint_id(buf.get());
+        uint64_t credit = hdr.has_credit() ? hdr.credit(buf.get()) : 0;
 
-        // Step 5: decode payload if present.
+        // Step 5: the document image, checked, then read in place.
         Writ payload;
-        size_t hdr_size     = hdr->header_size();
-        size_t payload_size = hdr->payload_size();
-        if (payload_size > 0 && hdr_size + payload_size <= static_cast<size_t>(msg_size)) {
-            auto dec = binary_decode(buf.data() + hdr_size, payload_size);
-            if (!dec) break;
-            payload = std::move(*dec);   // writ WritCtr move
+        size_t hdr_size = hdr.header_size();
+        if (msg_size >= hdr_size + logos::writ::WritCtr::minimum_ctr_size()) {
+            std::span<const uint8_t> image(buf.get() + hdr_size, msg_size - hdr_size);
+            if (logos::writ::check_image(image)) { (void)fail(ErrCode::parse_error); break; }
+            auto doc = logos::writ::WritCtr::from_buffer(std::move(buf), msg_size, hdr_size);
+            if (!doc) { (void)fail(ErrCode::parse_error); break; }
+            payload = std::move(*doc);
+        } else if (msg_size != hdr_size) {
+            (void)fail(ErrCode::parse_error);
+            break;
         }
 
-        if (!handle_message(*hdr, buf.data(), std::move(payload))) break;
+        if (!handle_message(hdr, endpoint, credit, std::move(payload))) {
+            if (!failure_) failure_ = ErrCode::parse_error;
+            break;
+        }
     }
 
+    end_session();
+}
+
+// The session's end: every waiter wakes. Calls without a response get an error
+// response; input channels end; windows close.
+void Session::end_session() noexcept {
     closed_ = true;
 
     // Wake any fibers waiting for negotiation (prevent hang on error).
@@ -137,19 +211,40 @@ void Session::run() noexcept {
         ngt_cv_.notify_all();
     }
 
-    // Wake any fibers waiting for responses (deliver error responses).
+    std::vector<std::shared_ptr<PendingCall>> calls;
     {
         std::lock_guard lock(pending_calls_mutex_);
-        for (auto& kv : pending_calls_) {
-            auto& pc = kv.second;
-            logos::reactor::LockGuard pc_lock(pc->mutex);
-            if (!pc->response.has_value()) {
-                auto err_resp = Response::error("Session closed");
-                pc->response = err_resp ? std::move(*err_resp) : Response{};
-                pc->cv.notify_one();
-            }
+        for (auto& kv : pending_calls_) calls.push_back(kv.second);
+    }
+    for (auto& pc : calls) {
+        for (auto& w : pc->out_win) w.closed = true;
+        for (auto& ch : pc->output_channels) ch->send(StreamMessage{});
+        logos::reactor::LockGuard pc_lock(pc->mutex);
+        if (!pc->response.has_value()) {
+            auto err_resp = Response::error("Session closed", ErrorType::Hrpc, HrpcErrors::Other);
+            pc->response = err_resp ? std::move(*err_resp) : Response{};
+            pc->cv.notify_one();
         }
     }
+
+    std::vector<std::shared_ptr<ActiveContext>> ctxs;
+    {
+        std::lock_guard lock(contexts_mutex_);
+        for (auto& kv : contexts_) ctxs.push_back(kv.second);
+    }
+    for (auto& actx : ctxs) {
+        for (auto& w : actx->out_win) w.closed = true;
+        for (auto* ch : actx->raw_input_ptrs) ch->send(StreamMessage{});
+    }
+
+    flow_notify();
+}
+
+logos::expected<void> Session::fail(ErrCode code) noexcept {
+    if (!failure_) failure_ = code;
+    closed_ = true;
+    sock_.shutdown_and_close();
+    return std::unexpected(logos::err(code));
 }
 
 // ---------------------------------------------------------------------------
@@ -158,9 +253,10 @@ void Session::run() noexcept {
 
 void Session::close() noexcept {
     if (closed_) return;
+    (void)send_message(MessageType::SessionClose, 0);  // best-effort, ignore error
     closed_ = true;
-    send_message(MessageType::SessionClose, 0);  // best-effort, ignore error
-    sock_.close();
+    sock_.shutdown_and_close();
+    flow_notify();
 }
 
 // ---------------------------------------------------------------------------
@@ -180,6 +276,23 @@ logos::expected<std::shared_ptr<Call>> Session::call_async(
     Request           request,
     uint16_t          input_channels,
     uint16_t          output_channels) noexcept {
+
+    // The peer's call limit is known after the negotiation.
+    if (!negotiated_) {
+        ngt_mutex_.lock();
+        ngt_cv_.wait(ngt_mutex_, [this] { return negotiated_; });
+        ngt_mutex_.unlock();
+    }
+    if (closed_) return std::unexpected(logos::err(ErrCode::closed));
+
+    // At the peer's limit, wait for a RETURN. Counted before anything can suspend.
+    if (peer_max_calls_) {
+        flow_mutex_.lock();
+        flow_cv_.wait(flow_mutex_, [this] { return closed_ || calls_out_ < peer_max_calls_; });
+        flow_mutex_.unlock();
+        if (closed_) return std::unexpected(logos::err(ErrCode::closed));
+        ++calls_out_;
+    }
 
     // Allocate call ID.
     CallID call_id = call_id_cnt_;
@@ -204,6 +317,8 @@ logos::expected<std::shared_ptr<Call>> Session::call_async(
         pending->output_channels.push_back(
             std::make_unique<logos::reactor::Channel<StreamMessage>>(0));
     }
+    pending->in_win.resize(output_channels);
+    pending->out_win.resize(input_channels);
 
     // Register in pending map before sending (avoid race with fast response).
     {
@@ -211,59 +326,91 @@ logos::expected<std::shared_ptr<Call>> Session::call_async(
         pending_calls_[call_id] = pending;
     }
 
-    // Send the CALL message.
-    LOGOS_TRY_VOID(send_message(MessageType::Call, call_id, &endpoint, 0, &request.doc));
+    // Send the CALL message. A failed send gives the slot back.
+    auto sent = send_message(MessageType::Call, call_id, &endpoint, 0, &request.doc);
+    if (!sent) {
+        {
+            std::lock_guard lock(pending_calls_mutex_);
+            pending_calls_.erase(call_id);
+        }
+        if (peer_max_calls_ && calls_out_ > 0) { --calls_out_; flow_notify(); }
+        return std::unexpected(std::move(sent.error()));
+    }
 
     return std::make_shared<Call>(std::move(pending), this);
 }
 
 // ---------------------------------------------------------------------------
-// send_raw() — write a fully formed buffer under write_mutex_
+// Sending
 // ---------------------------------------------------------------------------
 
-logos::expected<void> Session::send_raw(const std::vector<uint8_t>& buf) noexcept {
-    std::lock_guard lock(write_mutex_);
-    return sock_.write_all(buf.data(), buf.size());
+logos::expected<void> Session::send_raw(const uint8_t* data, size_t size) noexcept {
+    if (closed_) return std::unexpected(logos::err(ErrCode::closed));
+    logos::reactor::LockGuard lock(write_mutex_);
+    return sock_.write_all(data, size);
 }
 
-// ---------------------------------------------------------------------------
-// send_message() — build a wire message and send it
-// ---------------------------------------------------------------------------
+std::span<const uint8_t> Session::Frame::bytes() const noexcept {
+    if (!bare.empty()) return {bare.data(), bare.size()};
+    auto s = packed.framed_span();
+    return s ? std::span<const uint8_t>(s->data(), s->size()) : std::span<const uint8_t>{};
+}
+
+logos::expected<Session::Frame> Session::frame(MessageType type, CallID call_id,
+                                               const EndpointID* endpoint,
+                                               ChannelCode ch_code,
+                                               const Writ* payload,
+                                               const uint64_t* credit) noexcept {
+    uint32_t opt = (endpoint ? MessageHeader::kOptEndpointId : 0u) |
+                   (credit ? MessageHeader::kOptCredit : 0u);
+    size_t hdr_size = MessageHeader::kBaseSize + MessageHeader::optionals_size(opt);
+
+    Frame f;
+    uint8_t* msg = nullptr;
+    size_t total = 0;
+    if (payload && !payload->is_null()) {
+        // The image, compactified with the header's bytes reserved in front of it.
+        logos::writ::CompactifyOpts o;
+        o.front = hdr_size;
+        LOGOS_TRY(f.packed, logos::writ::compactify(*payload, o));
+        auto span = f.packed.framed_span();
+        if (!span) return std::unexpected(logos::err(ErrCode::out_of_memory));
+        msg   = span->data();
+        total = span->size();
+    } else {
+        f.bare.assign(hdr_size, 0);
+        msg   = f.bare.data();
+        total = hdr_size;
+    }
+    if (total > MESSAGE_SIZE_LIMIT) return std::unexpected(logos::err(ErrCode::out_of_memory));
+
+    MessageHeader hdr{};
+    hdr.message_size = static_cast<uint32_t>(total);
+    hdr.call_id      = call_id;
+    hdr.set_type(type);
+    hdr.set_channel_code(ch_code);
+    hdr.set_optionals(opt);
+    std::memcpy(msg, &hdr, sizeof(hdr));
+    std::memset(msg + MessageHeader::kBaseSize, 0, hdr_size - MessageHeader::kBaseSize);
+    if (endpoint) hdr.set_endpoint_id(msg, *endpoint);
+    if (credit)   hdr.set_credit(msg, *credit);
+    return f;
+}
 
 logos::expected<void> Session::send_message(MessageType type, CallID call_id,
                                              const EndpointID* endpoint,
                                              ChannelCode ch_code,
                                              const Writ* payload) noexcept {
-    // Encode payload bytes.
-    std::vector<uint8_t> payload_bytes;
-    if (payload && !payload->is_null()) {
-        LOGOS_TRY(payload_bytes, binary_encode(*payload));
-    }
+    LOGOS_TRY(auto f, frame(type, call_id, endpoint, ch_code, payload));
+    auto b = f.bytes();
+    return send_raw(b.data(), b.size());
+}
 
-    // Compute sizes.
-    size_t hdr_size = MessageHeader::kBaseSize + (endpoint ? 32u : 0u);
-    size_t total    = hdr_size + payload_bytes.size();
-
-    std::vector<uint8_t> msg_buf(total, 0);
-    MessageHeader* hdr = reinterpret_cast<MessageHeader*>(msg_buf.data());
-    hdr->message_size  = static_cast<uint32_t>(total);
-    hdr->bits          = 0;
-    hdr->call_id       = call_id;
-
-    hdr->set_type(type);
-    hdr->set_channel_code(ch_code);
-
-    if (endpoint) {
-        hdr->set_optionals(MessageHeader::kOptEndpointId);
-        hdr->set_endpoint_id(msg_buf.data() + MessageHeader::kBaseSize, *endpoint);
-    }
-
-    if (!payload_bytes.empty()) {
-        std::memcpy(msg_buf.data() + hdr_size,
-                    payload_bytes.data(), payload_bytes.size());
-    }
-
-    return send_raw(msg_buf);
+logos::expected<void> Session::send_credit(MessageType type, CallID call_id, ChannelCode code,
+                                            uint64_t credit) noexcept {
+    LOGOS_TRY(auto f, frame(type, call_id, nullptr, code, nullptr, &credit));
+    auto b = f.bytes();
+    return send_raw(b.data(), b.size());
 }
 
 // ---------------------------------------------------------------------------
@@ -281,15 +428,80 @@ logos::expected<void> Session::send_return(CallID call_id, Response response) no
 logos::expected<void> Session::send_channel_message(MessageType type, CallID call_id,
                                                      ChannelCode code,
                                                      StreamMessage msg) noexcept {
+    // The channel's window: a call's (the call's side) or a context's.
+    std::shared_ptr<PendingCall> pc;
+    std::shared_ptr<ActiveContext> actx;
+    OutWindow* w = nullptr;
+    if (type == MessageType::CallChannelMessage) {
+        std::lock_guard lock(pending_calls_mutex_);
+        auto it = pending_calls_.find(call_id);
+        if (it != pending_calls_.end()) pc = it->second;
+        if (pc && code < pc->out_win.size()) w = &pc->out_win[code];
+    } else {
+        std::lock_guard lock(contexts_mutex_);
+        auto it = contexts_.find(call_id);
+        if (it != contexts_.end()) actx = it->second;
+        if (actx && code < actx->out_win.size()) w = &actx->out_win[code];
+    }
+    // No such channel, or a call already answered: the channel is closed.
+    if (!w || w->closed || closed_) return std::unexpected(logos::err(ErrCode::closed));
+
     if (msg.doc.is_null()) {
         // Null doc = end-of-stream sentinel: send close-output message instead.
+        w->closed = true;
         MessageType close_type = (type == MessageType::CallChannelMessage)
             ? MessageType::CallCloseOutput
             : MessageType::ContextCloseOutput;
         return send_message(close_type, call_id, nullptr, code, nullptr);
-    } else {
-        return send_message(type, call_id, nullptr, code, &msg.doc);
     }
+
+    LOGOS_TRY(auto f, frame(type, call_id, nullptr, code, &msg.doc));
+    auto b = f.bytes();
+
+    // Wait while a full window is in flight; then count the bytes before the write
+    // (the write may suspend, and the credit for them may be handled first).
+    flow_mutex_.lock();
+    flow_cv_.wait(flow_mutex_, [&] { return closed_ || w->closed || w->sent - w->credited < window_; });
+    flow_mutex_.unlock();
+    if (closed_ || w->closed) return std::unexpected(logos::err(ErrCode::closed));
+    w->sent += b.size();
+    return send_raw(b.data(), b.size());
+}
+
+// ---------------------------------------------------------------------------
+// Credit for what was consumed
+// ---------------------------------------------------------------------------
+
+void Session::consumed(InWindow& w, MessageType credit_type, CallID call_id,
+                       ChannelCode code, uint32_t size) noexcept {
+    w.consumed += size;
+    if (closed_) return;
+    uint64_t half = window_ / 2;
+    if (w.consumed - w.reported >= (half ? half : 1)) {
+        w.reported = w.consumed;
+        (void)send_credit(credit_type, call_id, code, w.consumed);   // a failed send ends the session
+    }
+}
+
+void session_consumed_call(Session* s, PendingCall& pc, ChannelCode code, uint32_t size) noexcept {
+    if (code < pc.in_win.size())
+        s->consumed(pc.in_win[code], MessageType::CallChannelCredit, pc.call_id, code, size);
+}
+
+void Session::consumed_ctx(CallID call_id, ChannelCode code, uint32_t size) noexcept {
+    std::shared_ptr<ActiveContext> actx;
+    {
+        std::lock_guard lock(contexts_mutex_);
+        auto it = contexts_.find(call_id);
+        if (it == contexts_.end()) return;
+        actx = it->second;
+    }
+    if (code < actx->in_win.size())
+        consumed(actx->in_win[code], MessageType::ContextChannelCredit, call_id, code, size);
+}
+
+void session_consumed_ctx(Session* s, CallID call_id, ChannelCode code, uint32_t size) noexcept {
+    s->consumed_ctx(call_id, code, size);
 }
 
 // ---------------------------------------------------------------------------
@@ -297,31 +509,43 @@ logos::expected<void> Session::send_channel_message(MessageType type, CallID cal
 // ---------------------------------------------------------------------------
 
 logos::expected<void> Session::handle_message(const MessageHeader& hdr,
-                                               const uint8_t* buf,
+                                               const EndpointID& endpoint,
+                                               uint64_t credit,
                                                Writ payload) noexcept {
+    // Nothing but the start (or a close) before the negotiation; no second start.
+    if (hdr.type() == MessageType::SessionStart) {
+        if (negotiated_) return fail(ErrCode::parse_error);
+        return handle_session_start(hdr, std::move(payload));
+    }
+    if (hdr.type() == MessageType::SessionClose) {
+        handle_session_close();
+        return {};
+    }
+    if (!negotiated_) return fail(ErrCode::parse_error);
+
     switch (hdr.type()) {
-        case MessageType::SessionStart:
-            return handle_session_start(hdr, std::move(payload));
-        case MessageType::SessionClose:
-            handle_session_close();
-            break;
         case MessageType::Call:
-            return handle_call(hdr, buf, std::move(payload));
+            return handle_call(hdr, endpoint, std::move(payload));
         case MessageType::Return:
             handle_return(hdr, std::move(payload));
             break;
         case MessageType::CallChannelMessage:
-            handle_call_channel_msg(hdr, std::move(payload));
-            break;
+            return handle_call_channel_msg(hdr, std::move(payload));
         case MessageType::ContextChannelMessage:
-            handle_ctx_channel_msg(hdr, std::move(payload));
-            break;
+            return handle_ctx_channel_msg(hdr, std::move(payload));
         case MessageType::CallCloseOutput:
             handle_call_close_output(hdr);
             break;
         case MessageType::ContextCloseOutput:
             handle_ctx_close_output(hdr);
             break;
+        case MessageType::CallCloseInput:
+        case MessageType::ContextCloseInput:
+            handle_close_input(hdr);
+            break;
+        case MessageType::CallChannelCredit:
+        case MessageType::ContextChannelCredit:
+            return handle_credit(hdr, credit);
         case MessageType::CancelCall:
             handle_cancel(hdr);
             break;
@@ -356,53 +580,66 @@ logos::expected<void> Session::put_schemas(ConnectionMetadata& meta) noexcept {
     return meta.map.put(keys::SCHEMAS, arr.to_anyval());
 }
 
-logos::expected<void> Session::handle_session_start(const MessageHeader& /*hdr*/,
+logos::expected<void> Session::handle_session_start(const MessageHeader& hdr,
                                                      Writ payload) noexcept {
+    // The peer's protocol version. A server answers another one with its own start
+    // first, so that the peer learns this side's version and refuses it the same way.
+    if (hdr.call_id != PROTOCOL_VERSION) {
+        if (side_ == SessionSide::Server) (void)send_start();
+        auto r = fail(ErrCode::unsupported);
+        logos::reactor::LockGuard lock(ngt_mutex_);
+        negotiated_ = true;
+        ngt_cv_.notify_all();
+        return r;
+    }
+    if (!payload.live_header()) return fail(ErrCode::parse_error);
+    auto peer = ConnectionMetadata::from_doc(std::move(payload));
+    if (!peer.valid()) return fail(ErrCode::parse_error);
+
+    uint64_t theirs = peer.channel_buffer_size();
+    window_         = theirs < our_window_ ? theirs : our_window_;
+    peer_max_calls_ = peer.max_concurrent_calls();
+
     if (side_ == SessionSide::Server) {
         // Compare each client schema with ours of the same schema code.
         std::string why;
-        if (payload.live_header()) {
-            auto peer = ConnectionMetadata::from_doc(std::move(payload));
-            auto arr = logos::writ::as_array(peer.map.get(keys::SCHEMAS), peer.doc.holder());
-            for (uint64_t i = 0; i < arr.size(); ++i) {
-                auto theirs = logos::writ::schema_shape(logos::writ::TypeDoc::of(arr.get(i)));
-                if (!theirs.valid) { why += "a SESSION_START schema is not a schema document\n"; continue; }
-                for (auto& ours : schema_shapes_) {
-                    if (ours.code != theirs.code) continue;
-                    for (auto& r : logos::writ::schema_compat(ours, theirs))
-                        why += "schema " + std::to_string(ours.code) + ": " + r + "\n";
-                }
+        auto arr = logos::writ::as_array(peer.map.get(keys::SCHEMAS), peer.doc.holder());
+        for (uint64_t i = 0; i < arr.size(); ++i) {
+            auto theirs_s = logos::writ::schema_shape(logos::writ::TypeDoc::of(arr.get(i)));
+            if (!theirs_s.valid) { why += "a SESSION_START schema is not a schema document\n"; continue; }
+            for (auto& ours : schema_shapes_) {
+                if (ours.code != theirs_s.code) continue;
+                for (auto& r : logos::writ::schema_compat(ours, theirs_s))
+                    why += "schema " + std::to_string(ours.code) + ": " + r + "\n";
             }
         }
         // Acknowledge: send our own SESSION_START, with the refusal if any.
-        LOGOS_TRY(auto meta, ConnectionMetadata::make(1024 * 1024));
-        LOGOS_TRY_VOID(put_schemas(meta));
-        if (!why.empty()) {
-            LOGOS_TRY(auto s, meta.doc.make_string(why));
-            LOGOS_TRY_VOID(meta.map.put(keys::REFUSED, s.to_anyval()));
-        }
-        LOGOS_TRY_VOID(send_message(MessageType::SessionStart, 0, nullptr, 0, &meta.doc));
+        refusal_ = why;
+        LOGOS_TRY_VOID(send_start());
 
         {
             logos::reactor::LockGuard lock(ngt_mutex_);
-            refusal_ = why;
             negotiated_ = true;
             ngt_cv_.notify_all();
         }
-        if (!why.empty()) { handle_session_close(); return std::unexpected(logos::err(ErrCode::schema_refused)); }
+        if (!why.empty()) {
+            failure_ = ErrCode::schema_refused;
+            handle_session_close();
+            return std::unexpected(logos::err(ErrCode::schema_refused));
+        }
     } else {
         // Client received server's acknowledgment: a refusal ends the session.
         std::string why;
-        if (payload.live_header()) {
-            auto peer = ConnectionMetadata::from_doc(std::move(payload));
-            if (peer.map.has_key(keys::REFUSED))
-                why = std::string(logos::writ::as_string(peer.map.get(keys::REFUSED), peer.doc.holder()).view());
-        }
+        if (peer.map.has_key(keys::REFUSED))
+            why = std::string(logos::writ::as_string(peer.map.get(keys::REFUSED), peer.doc.holder()).view());
         logos::reactor::LockGuard lock(ngt_mutex_);
         refusal_ = why;
         negotiated_ = true;
         ngt_cv_.notify_all();
-        if (!why.empty()) return std::unexpected(logos::err(ErrCode::schema_refused));
+        if (!why.empty()) {
+            failure_ = ErrCode::schema_refused;
+            return std::unexpected(logos::err(ErrCode::schema_refused));
+        }
     }
     return {};
 }
@@ -413,7 +650,7 @@ logos::expected<void> Session::handle_session_start(const MessageHeader& /*hdr*/
 
 void Session::handle_session_close() noexcept {
     closed_ = true;
-    sock_.close();
+    sock_.shutdown_and_close();
 }
 
 // ---------------------------------------------------------------------------
@@ -421,18 +658,22 @@ void Session::handle_session_close() noexcept {
 // ---------------------------------------------------------------------------
 
 logos::expected<void> Session::handle_call(const MessageHeader& hdr,
-                                            const uint8_t* buf,
+                                            const EndpointID& endpoint_id,
                                             Writ payload) noexcept {
-    // Extract endpoint ID from the optional field.
-    EndpointID endpoint_id{};
-    if (hdr.has_endpoint_id()) {
-        endpoint_id = hdr.endpoint_id(buf + MessageHeader::kBaseSize);
-    }
-
     HandlerFn* handler_fn_ptr = endpoints_.get(endpoint_id);
     if (!handler_fn_ptr) {
-        LOGOS_TRY(auto err_resp, Response::error("Unknown endpoint"));
+        LOGOS_TRY(auto err_resp, Response::error("Unknown endpoint", ErrorType::Hrpc,
+                                                 HrpcErrors::InvalidEndpoint));
         return send_return(hdr.call_id, std::move(err_resp));
+    }
+
+    // At this side's limit of handlers, the CALL waits here, and so does the reading:
+    // the peer's data behind it waits in TCP (one CALL parked).
+    if (our_max_calls_) {
+        flow_mutex_.lock();
+        flow_cv_.wait(flow_mutex_, [this] { return closed_ || running_ < our_max_calls_; });
+        flow_mutex_.unlock();
+        if (closed_) return {};
     }
 
     // The handler stays in the registry (a node container: the pointer is stable)
@@ -442,7 +683,8 @@ logos::expected<void> Session::handle_call(const MessageHeader& hdr,
 
     Request request = Request::from_doc(std::move(payload));
 
-    uint16_t in_count = request.input_channels();
+    uint16_t in_count  = request.input_channels();
+    uint16_t out_count = request.output_channels();
 
     // Build ActiveContext.
     auto actx = std::make_shared<ActiveContext>();
@@ -458,6 +700,8 @@ logos::expected<void> Session::handle_call(const MessageHeader& hdr,
         actx->raw_input_ptrs.push_back(ch.get());
         owned_channels.push_back(std::move(ch));
     }
+    actx->in_win.resize(in_count);
+    actx->out_win.resize(out_count);
 
     // Set up Context.
     actx->ctx.set_session(this);
@@ -473,6 +717,7 @@ logos::expected<void> Session::handle_call(const MessageHeader& hdr,
         std::lock_guard lock(contexts_mutex_);
         contexts_[hdr.call_id] = actx;
     }
+    ++running_;
 
     CallID call_id = hdr.call_id;
 
@@ -480,7 +725,21 @@ logos::expected<void> Session::handle_call(const MessageHeader& hdr,
     Scheduler::current()->spawn(
         [this, handler_fn, actx, call_id]() mutable {
             Response rs = (*handler_fn)(actx->ctx);
-            send_return(call_id, std::move(rs));  // best-effort, connection dies if this fails
+
+            // The handler's output channels still open close toward the peer before
+            // the response, so that the caller's input channels always end.
+            for (size_t k = 0; k < actx->out_win.size(); ++k) {
+                if (actx->out_win[k].closed) continue;
+                actx->out_win[k].closed = true;
+                if (!closed_) (void)send_message(MessageType::ContextCloseOutput, call_id, nullptr,
+                                                 static_cast<ChannelCode>(k), nullptr);
+            }
+            // The handler's slot is free before the RETURN is written (so the peer,
+            // counting RETURNs, never makes this side run more than its limit).
+            --running_;
+            flow_notify();
+
+            if (!closed_) (void)send_return(call_id, std::move(rs));  // a failed send ends the session
 
             std::lock_guard lock(contexts_mutex_);
             contexts_.erase(call_id);
@@ -496,6 +755,12 @@ logos::expected<void> Session::handle_call(const MessageHeader& hdr,
 // ---------------------------------------------------------------------------
 
 void Session::handle_return(const MessageHeader& hdr, Writ payload) noexcept {
+    // Every CALL is answered by one RETURN, also when the call was dropped here.
+    if (peer_max_calls_ && calls_out_ > 0) {
+        --calls_out_;
+        flow_notify();
+    }
+
     std::shared_ptr<PendingCall> pc;
     {
         std::lock_guard lock(pending_calls_mutex_);
@@ -505,6 +770,10 @@ void Session::handle_return(const MessageHeader& hdr, Writ payload) noexcept {
         pending_calls_.erase(it);
     }
 
+    // The peer's context and its windows are gone: the call's output channels close.
+    for (auto& w : pc->out_win) w.closed = true;
+    flow_notify();
+
     Response rs = Response::from_doc(std::move(payload));
 
     logos::reactor::LockGuard pc_lock(pc->mutex);
@@ -513,43 +782,53 @@ void Session::handle_return(const MessageHeader& hdr, Writ payload) noexcept {
 }
 
 // ---------------------------------------------------------------------------
-// handle_call_channel_msg() — client pushed a message → feed context channel
+// Channel messages: the receiver's window
 // ---------------------------------------------------------------------------
 
-void Session::handle_call_channel_msg(const MessageHeader& hdr, Writ payload) noexcept {
+// A message that starts while the bytes received and not yet credited are at least
+// the window is the peer's fault.
+static bool window_admits(InWindow& w, uint64_t window, uint32_t size) noexcept {
+    if (w.received - w.reported >= window) return false;
+    w.received += size;
+    return true;
+}
+
+logos::expected<void> Session::handle_call_channel_msg(const MessageHeader& hdr, Writ payload) noexcept {
     std::shared_ptr<ActiveContext> actx;
     {
         std::lock_guard lock(contexts_mutex_);
         auto it = contexts_.find(hdr.call_id);
-        if (it == contexts_.end()) return;
+        if (it == contexts_.end()) return {};   // late: its call is gone
         actx = it->second;
     }
 
     ChannelCode code = hdr.channel_code();
     if (code < actx->raw_input_ptrs.size()) {
+        if (!window_admits(actx->in_win[code], window_, hdr.message_size)) return fail(ErrCode::parse_error);
         StreamMessage msg = StreamMessage::from_doc(std::move(payload));
+        msg.wire_size = hdr.message_size;
         actx->raw_input_ptrs[code]->send(std::move(msg));
     }
+    return {};
 }
 
-// ---------------------------------------------------------------------------
-// handle_ctx_channel_msg() — context pushed a message → feed call channel
-// ---------------------------------------------------------------------------
-
-void Session::handle_ctx_channel_msg(const MessageHeader& hdr, Writ payload) noexcept {
+logos::expected<void> Session::handle_ctx_channel_msg(const MessageHeader& hdr, Writ payload) noexcept {
     std::shared_ptr<PendingCall> pc;
     {
         std::lock_guard lock(pending_calls_mutex_);
         auto it = pending_calls_.find(hdr.call_id);
-        if (it == pending_calls_.end()) return;
+        if (it == pending_calls_.end()) return {};   // late: its call is gone
         pc = it->second;
     }
 
     ChannelCode code = hdr.channel_code();
     if (code < pc->output_channels.size()) {
+        if (!window_admits(pc->in_win[code], window_, hdr.message_size)) return fail(ErrCode::parse_error);
         StreamMessage msg = StreamMessage::from_doc(std::move(payload));
+        msg.wire_size = hdr.message_size;
         pc->output_channels[code]->send(std::move(msg));
     }
+    return {};
 }
 
 // ---------------------------------------------------------------------------
@@ -589,6 +868,59 @@ void Session::handle_ctx_close_output(const MessageHeader& hdr) noexcept {
     if (code < pc->output_channels.size()) {
         pc->output_channels[code]->send(StreamMessage{});
     }
+}
+
+// ---------------------------------------------------------------------------
+// handle_close_input() — the peer stopped reading one of our output channels: it
+// is closed here (a sender waiting for its credit wakes).
+//   CallCloseInput:    the call's side released a context's output channel.
+//   ContextCloseInput: the context's side released a call's output channel.
+// ---------------------------------------------------------------------------
+
+void Session::handle_close_input(const MessageHeader& hdr) noexcept {
+    ChannelCode code = hdr.channel_code();
+    if (hdr.type() == MessageType::CallCloseInput) {
+        std::lock_guard lock(contexts_mutex_);
+        auto it = contexts_.find(hdr.call_id);
+        if (it != contexts_.end() && code < it->second->out_win.size())
+            it->second->out_win[code].closed = true;
+    } else {
+        std::lock_guard lock(pending_calls_mutex_);
+        auto it = pending_calls_.find(hdr.call_id);
+        if (it != pending_calls_.end() && code < it->second->out_win.size())
+            it->second->out_win[code].closed = true;
+    }
+    flow_notify();
+}
+
+// ---------------------------------------------------------------------------
+// handle_credit() — the peer's credit for one of our output channels
+//   CallChannelCredit:    from the call's side, for a context's output channel.
+//   ContextChannelCredit: from the context's side, for a call's output channel.
+// A credit that goes back or passes the bytes sent is the peer's fault.
+// ---------------------------------------------------------------------------
+
+logos::expected<void> Session::handle_credit(const MessageHeader& hdr, uint64_t credit) noexcept {
+    ChannelCode code = hdr.channel_code();
+    std::shared_ptr<PendingCall> pc;
+    std::shared_ptr<ActiveContext> actx;
+    OutWindow* w = nullptr;
+    if (hdr.type() == MessageType::CallChannelCredit) {
+        std::lock_guard lock(contexts_mutex_);
+        auto it = contexts_.find(hdr.call_id);
+        if (it != contexts_.end()) actx = it->second;
+        if (actx && code < actx->out_win.size()) w = &actx->out_win[code];
+    } else {
+        std::lock_guard lock(pending_calls_mutex_);
+        auto it = pending_calls_.find(hdr.call_id);
+        if (it != pending_calls_.end()) pc = it->second;
+        if (pc && code < pc->out_win.size()) w = &pc->out_win[code];
+    }
+    if (!w) return {};   // the channel's call or context is gone
+    if (credit < w->credited || credit > w->sent) return fail(ErrCode::parse_error);
+    w->credited = credit;
+    flow_notify();
+    return {};
 }
 
 // ---------------------------------------------------------------------------

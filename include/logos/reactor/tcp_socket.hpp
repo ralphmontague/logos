@@ -168,6 +168,13 @@ public:
         if (fd_ >= 0) { ::close(fd_); fd_ = -1; }
     }
 
+    // Both directions shut down, then closed. A read or write still pending on the
+    // socket (another fiber's) holds the file open, so close() alone neither wakes
+    // it nor sends the peer a FIN; shutdown does both.
+    void shutdown_and_close() noexcept {
+        if (fd_ >= 0) { ::shutdown(fd_, SHUT_RDWR); ::close(fd_); fd_ = -1; }
+    }
+
     bool valid() const noexcept { return fd_ >= 0; }
     int  fd()    const noexcept { return fd_; }
 

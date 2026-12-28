@@ -30,3 +30,10 @@ target_link_libraries(hrpc_exerciser_streaming PRIVATE logos_hrpc)
 # ---------------------------------------------------------------------------
 add_executable(hrpc_exerciser_local exerciser_local.cpp)
 target_link_libraries(hrpc_exerciser_local PRIVATE logos_hrpc)
+
+# ---------------------------------------------------------------------------
+# Protocol version 2 (Memoria's): start, windows and credit, call limit, against
+# a raw peer whose frames are built by hand from Memoria's description.
+# ---------------------------------------------------------------------------
+add_executable(hrpc_exerciser_v2 exerciser_v2.cpp)
+target_link_libraries(hrpc_exerciser_v2 PRIVATE logos_hrpc)
