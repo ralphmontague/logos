@@ -40,10 +40,6 @@ public:
     // compactify report `failed` as ErrCode::too_deep, as before.
     size_t stack_limit = size_t(64) << 20;
     int    max_depth   = 0;            // 0: no limit of depth
-    // DEPRECATED: the limit of depth a copy had before it walked in the heap, kept for
-    // Memoria's code that refuses at it (jsonb.cpp, wire.cpp) until it has moved off;
-    // Writ no longer uses it. HRPC's own is hrpc::MAX_DOCUMENT_DEPTH.
-    static constexpr int kCopyMaxDepth = 4096;
     int  depth  = 0;                   // nesting of the copy in progress
     bool failed = false;
 
