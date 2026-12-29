@@ -129,6 +129,9 @@ add_executable(writ_exerciser_user_datatype exerciser_user_datatype.cpp)   # R11
 target_link_libraries(writ_exerciser_user_datatype PRIVATE logos_writ)
 add_executable(writ_exerciser_image_check exerciser_image_check.cpp)
 target_link_libraries(writ_exerciser_image_check PRIVATE logos_writ)
+# Walks as deep as their data, on a stack in the heap (series writ-heap-stack).
+add_executable(writ_exerciser_deep exerciser_deep.cpp)
+target_link_libraries(writ_exerciser_deep PRIVATE logos_writ)
 
 # Exerciser: Layer 6 (binary codec — encode/decode roundtrip)
 add_executable(writ_exerciser_codec exerciser_codec.cpp)

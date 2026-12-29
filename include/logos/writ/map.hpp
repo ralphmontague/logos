@@ -45,6 +45,10 @@ public:
         return AnyVal{};
     }
 
+    // Entry i, i < size(), as for_each gives it.
+    K      key_at(uint64_t i) const noexcept { return keys_.get()[i]; }
+    AnyVal val_at(uint64_t i) const noexcept { return vals_.get()[i]; }
+
     // Visit every entry as fn(K key, AnyVal val).
     template <typename F>
     void for_each(F&& fn) const {

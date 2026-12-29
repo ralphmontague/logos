@@ -2,6 +2,10 @@
 # writ_xparity_text fails on a difference not listed here AND on a listed row that no
 # longer differs, so this file is always the true list.
 #
-# Since R5 there is none: both sides read and write one SDN text, one binary format
-# and one document image for every corpus value, with one equality, order, hash and
-# check.
+# Since R5 both sides read and write one SDN text, one binary format and one document
+# image for every corpus value, with one equality, order, hash and check, within 4096
+# levels. Deeper, they differ on purpose (series writ-heap-stack): Writ/C++'s walks are
+# on a stack in the heap, within a limit in bytes, and go as deep as the data;
+# Writ/Logos keeps its fixed 4096 for now.
+deep_5000 edge_image Writ/C++ copies 5000 levels (its copy walks on a heap stack, series writ-heap-stack); Writ/Logos refuses past 4096
+deep_5000 edge_eq_clone Writ/C++ copies 5000 levels, so it has a clone to compare (series writ-heap-stack); Writ/Logos refuses past 4096

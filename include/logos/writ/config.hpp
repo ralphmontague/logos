@@ -22,7 +22,7 @@ enum class ErrCode : uint64_t {
                                    // body for, or nesting past the depth bound
     bad_image      = 0x0001'0006,  // a document image shorter than its header, or
                                    // not 8-aligned (WritCtr::from_buffer)
-    too_deep       = 0x0001'0007,  // a copy nested past DeepCopyState::kCopyMaxDepth,
+    too_deep       = 0x0001'0007,  // a copy past its stack_limit or max_depth (DeepCopyState),
                                    // or an object it could not copy
     unknown_type   = 0x0001'0008,  // a user datatype code nobody registered
                                    // (user_datatype.hpp, ADR 0062 R11g)

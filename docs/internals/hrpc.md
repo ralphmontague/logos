@@ -97,7 +97,7 @@ A `Request`'s field 4, `METADATA`, is a record of what the caller tells of itsel
 
 ### Limits
 
-A message larger than `max_message_bytes` (default 64 MiB, at most 256 MiB) ends the session. A document's values may be nested 4096 deep, as deep as Writ copies: a deeper one does not go (`call_async` and `push` return `too_deep` to the sender, the session goes on), and a peer's deeper image fails `check_image` (parse error). Writ's check and copy recurse once a level; fiber stacks are 16 MiB, as Memoria's, so that 4096 levels fit (with 256 KiB a peer's document 1000 deep overflowed the reader). Session sockets set `TCP_NODELAY`: HRPC writes small messages back to back, and with Nagle's algorithm a CALL waited for the ACK of the one before it, which the peer sent only with a `Return`.
+A message larger than `max_message_bytes` (default 64 MiB, at most 256 MiB) ends the session. A document's values may be nested 4096 deep (`MAX_DOCUMENT_DEPTH`, Memoria's `hrpc-transport.md`): a deeper one does not go (the session packs with `CompactifyOpts::max_depth`, so `call_async` and `push` return `too_deep` to the sender, the session goes on), and a peer's deeper image fails `check_image` with `ImageCheckOpts::max_depth` (parse error). Writ's walks go on a stack in the heap below their first levels (ADR 0062 U22), so a peer's depth costs heap within a limit in bytes, not the fiber's stack. Fiber stacks are still 16 MiB, as Memoria's. Session sockets set `TCP_NODELAY`: HRPC writes small messages back to back, and with Nagle's algorithm a CALL waited for the ACK of the one before it, which the peer sent only with a `Return`.
 
 ## Endpoint Identification
 

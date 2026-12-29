@@ -665,6 +665,33 @@ static void test_too_deep() {
     }, "raw-client");
     r2.run();
     CHECK(answered && depth_seen == 4000, "too_deep: a peer's document 4000 deep reaches the handler whole");
+
+    // A peer's CALL 4097 deep, past MAX_DOCUMENT_DEPTH: Writ checks deeper now (its walk
+    // is in the heap), so the session asks check_image for 4096; the image is a parse
+    // error, the session ends, the handler never runs.
+    Reactor r3;
+    bool ran = false, closed = false;
+    r3.spawn([&] {
+        auto l = listen_at(uint16_t(port + 101)).value();
+        Session session(l.accept().value(), SessionSide::Server);
+        session.endpoints().add(kEcho, [&](Context&) noexcept -> Response { ran = true; return Response::ok().value(); }).value();
+        session.run();
+    }, "server");
+    r3.spawn([&] {
+        auto s = connect_at(uint16_t(port + 101)).value();
+        raw_send(s, raw_start(2, 65536));
+        std::vector<uint8_t> m;
+        CHECK(raw_read(s, m) && m_type(m) == 0, "too_deep: the server's start (4097)");
+        auto rq = Request::make().value();
+        rq.map.put(keys::PARAMETERS, nested(rq.doc, 4097)).value();
+        raw_send(s, raw_frame(2, 2, 0, &kEcho, nullptr, &rq.doc));
+        closed = true;
+        while (raw_read(s, m))
+            if (m_type(m) == 3) { closed = false; break; }             // a RETURN: it was run
+        s.shutdown_and_close();
+    }, "raw-client");
+    r3.run();
+    CHECK(closed && !ran, "too_deep: a peer's document 4097 deep ends the session unrun (parse error)");
     std::printf("  [ok] test_too_deep\n");
 }
 

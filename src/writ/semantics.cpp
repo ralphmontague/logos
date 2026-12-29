@@ -22,7 +22,11 @@
 #include <unordered_set>
 #include <logos/writ/typed_array.hpp>
 
+#include <logos/core/heap_stack.hpp>
+
 #include <cstring>
+#include <optional>
+#include <span>
 #include <unordered_set>
 #include <string_view>
 #include <vector>
@@ -221,156 +225,224 @@ int bytes_cmp(std::string_view a, std::string_view b) noexcept {
     return 0;
 }
 
-std::optional<int> order_d(AnyVal a, AnyVal b, int depth = 0) noexcept {
-    if (depth > kMaxDepth) return std::nullopt;     // a cycle or an over-deep chain: unordered
-    const int ca = class_of(a), cb = class_of(b);
-    // Classes decide first: a map orders after every array. Two values both of the
-    // unordered class are refused, where Writ/Logos panics.
-    if (ca != cb) return ca < cb ? -1 : 1;
-    if (ca == CL_OTHER) return std::nullopt;
-    if (ca == CL_NULL) return 0;
-    if (ca == CL_BOOL) { bool x = a.as_bool(), y = b.as_bool(); return x == y ? 0 : (y ? -1 : 1); }
-    if (ca == CL_NUM) return num_cmp(num_of(a), num_of(b));
-    if (ca == CL_STR) return bytes_cmp(str_of(a), str_of(b));
-    if (ca == CL_USER) {
-        const UserDatatype *da = user_of(a), *db = user_of(b);
-        if (da != db) return da->code < db->code ? -1 : 1;
-        return user_cmp(da, a.resolve(), b.resolve());
-    }
-    const auto* xa = reinterpret_cast<const ObjectArray*>(a.resolve());
-    const auto* xb = reinterpret_cast<const ObjectArray*>(b.resolve());
-    const uint64_t la = xa->size(), lb = xb->size(), n = la < lb ? la : lb;
-    for (uint64_t i = 0; i < n; ++i) {
-        auto r = order_d(xa->get(i), xb->get(i), depth + 1);
-        if (!r || *r != 0) return r;
-    }
-    if (la != lb) return la < lb ? -1 : 1;
-    return 0;
+// ── the walks' stack ───────────────────────────────────────────────────────────
+// Each walk below goes down a level of the value with a call: the first kPlainLevels
+// levels as plain recursion on the thread's stack, deeper a Deep function, its frame
+// in a HeapStack of its own (logos/core/heap_stack.hpp), so the thread's stack holds
+// at most kPlainLevels frames of a walk whatever the value. A walk's body is written
+// once, a macro of WALK_RETURN (return / co_return) and WALK_DESCEND (the call).
+// Their depth stays kMaxDepth, as Writ/Logos (a cycle ends there): the heap stack
+// holds at most kMaxDepth - kPlainLevels frames, a few MiB at most, never its 64 MiB;
+// were it reached, the walk answers as past kMaxDepth. Their frames are larger than
+// the copy's (equality's near 900 bytes): 32 plain levels keep the thread's share
+// under 32 KiB.
+constexpr int kPlainLevels = 32;
+
+// A walk's way down to the heap stack: a call of its own, its arguments by value,
+// so that nothing of the plain walk's frame is taken by address.
+#define WALK_ON_HEAP(T, PAST, W, ...)                                            \
+    alignas(logos::HeapStack::Align) std::byte first[4096];                      \
+    logos::HeapStack hs{std::span<std::byte>(first)};                            \
+    return W(hs, __VA_ARGS__).run().value_or(PAST);
+
+// ── order (mem.writ.order) ──────────────────────────────────────────────────────
+#define ORDER_BODY()                                                             \
+    if (depth > kMaxDepth) WALK_RETURN std::nullopt; /* a cycle, an over-deep chain: unordered */ \
+    const int ca = class_of(a), cb = class_of(b);                                \
+    /* Classes decide first: a map orders after every array. Two values both of the */ \
+    /* unordered class are refused, where Writ/Logos panics. */                  \
+    if (ca != cb) WALK_RETURN (ca < cb ? -1 : 1);                                \
+    if (ca == CL_OTHER) WALK_RETURN std::nullopt;                                \
+    if (ca == CL_NULL) WALK_RETURN 0;                                            \
+    if (ca == CL_BOOL) { bool x = a.as_bool(), y = b.as_bool(); WALK_RETURN (x == y ? 0 : (y ? -1 : 1)); } \
+    if (ca == CL_NUM) WALK_RETURN num_cmp(num_of(a), num_of(b));                 \
+    if (ca == CL_STR) WALK_RETURN bytes_cmp(str_of(a), str_of(b));               \
+    if (ca == CL_USER) {                                                         \
+        const UserDatatype *da = user_of(a), *db = user_of(b);                   \
+        if (da != db) WALK_RETURN (da->code < db->code ? -1 : 1);                \
+        WALK_RETURN user_cmp(da, a.resolve(), b.resolve());                      \
+    }                                                                            \
+    const auto* xa = reinterpret_cast<const ObjectArray*>(a.resolve());          \
+    const auto* xb = reinterpret_cast<const ObjectArray*>(b.resolve());          \
+    const uint64_t la = xa->size(), lb = xb->size(), n = la < lb ? la : lb;      \
+    for (uint64_t i = 0; i < n; ++i) {                                           \
+        const std::optional<int> r = WALK_DESCEND(xa->get(i), xb->get(i));       \
+        if (!r || *r != 0) WALK_RETURN r;                                        \
+    }                                                                            \
+    if (la != lb) WALK_RETURN (la < lb ? -1 : 1);                                \
+    WALK_RETURN 0;
+
+std::optional<int> order_d(AnyVal a, AnyVal b, int depth = 0) noexcept;
+logos::Deep<std::optional<int>> order_w(logos::HeapStack& hs, AnyVal a, AnyVal b, int depth);
+[[gnu::noinline]] std::optional<int> order_deep(AnyVal a, AnyVal b, int depth) noexcept {
+    WALK_ON_HEAP(std::optional<int>, std::nullopt, order_w, a, b, depth)
 }
+
+#define WALK_RETURN return
+#define WALK_DESCEND(X, Y) (depth + 1 < kPlainLevels ? order_d(X, Y, depth + 1) : order_deep(X, Y, depth + 1))
+std::optional<int> order_d(AnyVal a, AnyVal b, int depth) noexcept { ORDER_BODY() }
+#undef WALK_RETURN
+#undef WALK_DESCEND
+#define WALK_RETURN co_return
+#define WALK_DESCEND(X, Y) co_await order_w(hs, X, Y, depth + 1)
+logos::Deep<std::optional<int>> order_w(logos::HeapStack& hs, AnyVal a, AnyVal b, int depth) { ORDER_BODY() }
+#undef WALK_RETURN
+#undef WALK_DESCEND
+#undef ORDER_BODY
 
 // ── equality (mem.writ.equal) ───────────────────────────────────────────────────
 // A pair of objects already on the comparison path is assumed equal (coinductive,
-// as Writ/Logos writ_equal): cyclic documents compare and the walk ends.
+// as Writ/Logos writ_equal): cyclic documents compare and the walk ends. The path is
+// a list of the walk's frames, on the thread's stack or in the heap stack's, which
+// never move.
 struct EqPath { const uint8_t* a; const uint8_t* b; const EqPath* up; };
-bool equal_v(AnyVal a, AnyVal b, int depth, const EqPath* path) noexcept;
 
-bool equal_d(AnyVal a, AnyVal b, int depth, const EqPath* path = nullptr) noexcept {
-    if (depth > kMaxDepth) return false;
-    if (a.is_ref() && b.is_ref()) {
-        const uint8_t* pa = a.resolve(); const uint8_t* pb = b.resolve();
-        for (const EqPath* q = path; q; q = q->up) if (q->a == pa && q->b == pb) return true;
-        const EqPath here{pa, pb, path};
-        return equal_v(a, b, depth, &here);
-    }
-    return equal_v(a, b, depth, path);
+#define EQUAL_BODY()                                                             \
+    if (depth > kMaxDepth) WALK_RETURN false;                                    \
+    EqPath here{nullptr, nullptr, path};                                         \
+    if (a.is_ref() && b.is_ref()) {                                              \
+        const uint8_t* pa = a.resolve(); const uint8_t* pb = b.resolve();        \
+        for (const EqPath* q = path; q; q = q->up) if (q->a == pa && q->b == pb) WALK_RETURN true; \
+        here.a = pa; here.b = pb;                                                \
+        path = &here;                                                            \
+    }                                                                            \
+    if (a.is_null()) WALK_RETURN b.is_null();                                    \
+    if (b.is_null()) WALK_RETURN false;                                          \
+    if (is_bool(a) || is_bool(b)) WALK_RETURN is_bool(a) && is_bool(b) && a.as_bool() == b.as_bool(); \
+    if (is_int(a) || is_int(b)) WALK_RETURN is_int(a) && is_int(b) && num_cmp(num_of(a), num_of(b)) == 0; \
+    if (is_float(a) || is_float(b)) WALK_RETURN is_float(a) && is_float(b) && as_f64(a) == as_f64(b); \
+    if (is_string(a) || is_string(b)) WALK_RETURN is_string(a) && is_string(b) && str_of(a) == str_of(b); \
+    if (is_array(a) || is_array(b)) {                                            \
+        if (!(is_array(a) && is_array(b))) WALK_RETURN false;                    \
+        const auto* xa = reinterpret_cast<const ObjectArray*>(a.resolve());      \
+        const auto* xb = reinterpret_cast<const ObjectArray*>(b.resolve());      \
+        if (xa->size() != xb->size()) WALK_RETURN false;                         \
+        for (uint64_t i = 0; i < xa->size(); ++i) {                              \
+            const bool eq = WALK_DESCEND(xa->get(i), xb->get(i));                \
+            if (!eq) WALK_RETURN false;                                          \
+        }                                                                        \
+        WALK_RETURN true;                                                        \
+    }                                                                            \
+    if (is_tinymap(a) || is_tinymap(b)) {                                        \
+        if (!(is_tinymap(a) && is_tinymap(b))) WALK_RETURN false;                \
+        const auto* ta = reinterpret_cast<const TinyObjectMap*>(a.resolve());    \
+        const auto* tb = reinterpret_cast<const TinyObjectMap*>(b.resolve());    \
+        if (ta->schema_type_code() != tb->schema_type_code() || ta->size() != tb->size()) WALK_RETURN false; \
+        for (uint8_t k = 0; k < TinyObjectMap::MAX_KEYS; ++k) {                  \
+            if (ta->has_key(k) != tb->has_key(k)) WALK_RETURN false;             \
+            if (!ta->has_key(k)) continue;                                       \
+            const bool eq = WALK_DESCEND(ta->get(k), tb->get(k));                \
+            if (!eq) WALK_RETURN false;                                          \
+        }                                                                        \
+        WALK_RETURN true;                                                        \
+    }                                                                            \
+    /* Entrywise in stored order (a SORTED_PG map's order is its keys', so set equality). */ \
+    if (is_ordmap(a) || is_ordmap(b)) {                                          \
+        if (!(is_ordmap(a) && is_ordmap(b))) WALK_RETURN false;                  \
+        const auto* oa = reinterpret_cast<const OrderedMap*>(a.resolve());       \
+        const auto* ob = reinterpret_cast<const OrderedMap*>(b.resolve());       \
+        if (oa->size() != ob->size()) WALK_RETURN false;                         \
+        for (uint64_t i = 0; i < oa->size(); ++i) {                              \
+            if (oa->key_at(i) != ob->key_at(i)) WALK_RETURN false;               \
+            const bool eq = WALK_DESCEND(oa->val_at(i), ob->val_at(i));          \
+            if (!eq) WALK_RETURN false;                                          \
+        }                                                                        \
+        WALK_RETURN true;                                                        \
+    }                                                                            \
+    if (is_map(a) || is_map(b)) {                                                \
+        if (!(is_map(a) && is_map(b))) WALK_RETURN false;                        \
+        const auto* ma = reinterpret_cast<const ObjectMap*>(a.resolve());        \
+        const auto* mb = reinterpret_cast<const ObjectMap*>(b.resolve());        \
+        if (ma->size() != mb->size()) WALK_RETURN false;                         \
+        for (uint64_t i = 0; i < ma->slot_count(); ++i) {                        \
+            if (!ma->slot_live(i)) continue;                                     \
+            const bool eq = WALK_DESCEND(ma->slot_val(i), mb->get(ma->slot_key(i))); \
+            if (!eq) WALK_RETURN false;                                          \
+        }                                                                        \
+        WALK_RETURN true;                                                        \
+    }                                                                            \
+    if (!a.is_ref() || !b.is_ref()) WALK_RETURN a.raw() == b.raw();              \
+    const uint8_t* pa = a.resolve();                                             \
+    const uint8_t* pb = b.resolve();                                             \
+    const uint64_t ta = tag_of(pa);                                              \
+    if (ta != tag_of(pb)) WALK_RETURN false;                                     \
+    if (ta >= tc::ARRAY_U8 && ta <= tc::ARRAY_F64) {                             \
+        uint64_t na, nb; std::memcpy(&na, pa, 8); std::memcpy(&nb, pb, 8);       \
+        if (na != nb) WALK_RETURN false;                                         \
+        const size_t bytes = size_t(na) * size_t(elem_width(ta));                \
+        WALK_RETURN bytes == 0 || std::memcmp(typed_elems(pa), typed_elems(pb), bytes) == 0; \
+    }                                                                            \
+    if (ta >= tc::MAP_I32 && ta <= tc::MAP_U64) {                                \
+        const TMap ma(pa, ta), mb(pb, ta);                                       \
+        if (ma.n != mb.n) WALK_RETURN false;                                     \
+        for (int64_t i = 0; i < ma.n; ++i) {                                     \
+            int64_t j = 0;                                                       \
+            while (j < ma.n && mb.key(j) != ma.key(i)) ++j;                      \
+            if (j == ma.n) WALK_RETURN false;                                    \
+            const bool eq = WALK_DESCEND(ma.val(i), mb.val(j));                  \
+            if (!eq) WALK_RETURN false;                                          \
+        }                                                                        \
+        WALK_RETURN true;                                                        \
+    }                                                                            \
+    if (ta == tc::TYPEDVALUE) {                                                  \
+        for (int f = 0; f < 3; ++f) {                                            \
+            const bool eq = WALK_DESCEND(at_rest(pa + f * 8), at_rest(pb + f * 8)); \
+            if (!eq) WALK_RETURN false;                                          \
+        }                                                                        \
+        WALK_RETURN true;                                                        \
+    }                                                                            \
+    if (ta == tc::DECIMAL) WALK_RETURN num_cmp(num_of(a), num_of(b)) == 0;       \
+    if (ta == tc::PARAMETER) {                                                   \
+        const bool eq = WALK_DESCEND(at_rest(pa), at_rest(pb));                  \
+        if (!eq) WALK_RETURN false;                                              \
+        const bool eq2 = WALK_DESCEND(at_rest(pa + 8), at_rest(pb + 8));         \
+        WALK_RETURN eq2;                                                         \
+    }                                                                            \
+    if (ta == tc::ROW) {                                                         \
+        const auto* ra = reinterpret_cast<const Row*>(pa);                       \
+        const auto* rb = reinterpret_cast<const Row*>(pb);                       \
+        if (ra->span() != rb->span()) WALK_RETURN false;                         \
+        for (int64_t c = 0; c < ra->span(); ++c) {                               \
+            if (ra->contains(c) != rb->contains(c)) WALK_RETURN false;           \
+            if (!ra->contains(c)) continue;                                      \
+            const bool eq = WALK_DESCEND(ra->get(c), rb->get(c));                \
+            if (!eq) WALK_RETURN false;                                          \
+        }                                                                        \
+        WALK_RETURN true;                                                        \
+    }                                                                            \
+    /* A registered user datatype: compare == 0 when it has one (a value equality), else */ \
+    /* its bytes (ADR 0062 R11g). */                                             \
+    if (const UserDatatype* dt = find_user_datatype(ta)) {                       \
+        if (dt->compare) WALK_RETURN user_cmp(dt, pa, pb) == 0;                  \
+        const UserValue x = user_value_of(*dt, pa), y = user_value_of(*dt, pb);  \
+        WALK_RETURN x.len == y.len && (x.len == 0 || std::memcmp(x.data, y.data, x.len) == 0); \
+    }                                                                            \
+    /* An unknown tagged object: identity. */                                    \
+    WALK_RETURN pa == pb;
+
+bool equal_d(AnyVal a, AnyVal b, int depth = 0, const EqPath* path = nullptr) noexcept;
+logos::Deep<bool> equal_w(logos::HeapStack& hs, AnyVal a, AnyVal b, int depth, const EqPath* path);
+[[gnu::noinline]] bool equal_deep(AnyVal a, AnyVal b, int depth, const EqPath* path) noexcept {
+    WALK_ON_HEAP(bool, false, equal_w, a, b, depth, path)
 }
 
-bool equal_v(AnyVal a, AnyVal b, int depth, const EqPath* path) noexcept {
-    if (a.is_null()) return b.is_null();
-    if (b.is_null()) return false;
-    if (is_bool(a) || is_bool(b)) return is_bool(a) && is_bool(b) && a.as_bool() == b.as_bool();
-    if (is_int(a) || is_int(b)) return is_int(a) && is_int(b) && num_cmp(num_of(a), num_of(b)) == 0;
-    if (is_float(a) || is_float(b)) return is_float(a) && is_float(b) && as_f64(a) == as_f64(b);
-    if (is_string(a) || is_string(b)) return is_string(a) && is_string(b) && str_of(a) == str_of(b);
-    if (is_array(a) || is_array(b)) {
-        if (!(is_array(a) && is_array(b))) return false;
-        const auto* xa = reinterpret_cast<const ObjectArray*>(a.resolve());
-        const auto* xb = reinterpret_cast<const ObjectArray*>(b.resolve());
-        if (xa->size() != xb->size()) return false;
-        for (uint64_t i = 0; i < xa->size(); ++i)
-            if (!equal_d(xa->get(i), xb->get(i), depth + 1, path)) return false;
-        return true;
-    }
-    if (is_tinymap(a) || is_tinymap(b)) {
-        if (!(is_tinymap(a) && is_tinymap(b))) return false;
-        const auto* ta = reinterpret_cast<const TinyObjectMap*>(a.resolve());
-        const auto* tb = reinterpret_cast<const TinyObjectMap*>(b.resolve());
-        if (ta->schema_type_code() != tb->schema_type_code() || ta->size() != tb->size()) return false;
-        for (uint8_t k = 0; k < TinyObjectMap::MAX_KEYS; ++k) {
-            if (ta->has_key(k) != tb->has_key(k)) return false;
-            if (ta->has_key(k) && !equal_d(ta->get(k), tb->get(k), depth + 1, path)) return false;
-        }
-        return true;
-    }
-    // Entrywise in stored order (a SORTED_PG map's order is its keys', so set equality).
-    if (is_ordmap(a) || is_ordmap(b)) {
-        if (!(is_ordmap(a) && is_ordmap(b))) return false;
-        const auto* oa = reinterpret_cast<const OrderedMap*>(a.resolve());
-        const auto* ob = reinterpret_cast<const OrderedMap*>(b.resolve());
-        if (oa->size() != ob->size()) return false;
-        for (uint64_t i = 0; i < oa->size(); ++i)
-            if (oa->key_at(i) != ob->key_at(i) || !equal_d(oa->val_at(i), ob->val_at(i), depth + 1, path)) return false;
-        return true;
-    }
-    if (is_map(a) || is_map(b)) {
-        if (!(is_map(a) && is_map(b))) return false;
-        const auto* ma = reinterpret_cast<const ObjectMap*>(a.resolve());
-        const auto* mb = reinterpret_cast<const ObjectMap*>(b.resolve());
-        if (ma->size() != mb->size()) return false;
-        bool eq = true;
-        ma->for_each([&](std::string_view k, AnyVal v) { if (eq && !equal_d(v, mb->get(k), depth + 1, path)) eq = false; });
-        return eq;
-    }
-    if (!a.is_ref() || !b.is_ref()) return a.raw() == b.raw();
-    const uint8_t* pa = a.resolve();
-    const uint8_t* pb = b.resolve();
-    const uint64_t ta = tag_of(pa);
-    if (ta != tag_of(pb)) return false;
-    if (ta >= tc::ARRAY_U8 && ta <= tc::ARRAY_F64) {
-        uint64_t na, nb; std::memcpy(&na, pa, 8); std::memcpy(&nb, pb, 8);
-        if (na != nb) return false;
-        const size_t bytes = size_t(na) * size_t(elem_width(ta));
-        return bytes == 0 || std::memcmp(typed_elems(pa), typed_elems(pb), bytes) == 0;
-    }
-    if (ta >= tc::MAP_I32 && ta <= tc::MAP_U64) {
-        const TMap ma(pa, ta), mb(pb, ta);
-        if (ma.n != mb.n) return false;
-        for (int64_t i = 0; i < ma.n; ++i) {
-            bool found = false;
-            for (int64_t j = 0; j < ma.n; ++j) {
-                if (mb.key(j) == ma.key(i)) {
-                    if (!equal_d(ma.val(i), mb.val(j), depth + 1, path)) return false;
-                    found = true; break;
-                }
-            }
-            if (!found) return false;
-        }
-        return true;
-    }
-    if (ta == tc::TYPEDVALUE) {
-        for (int f = 0; f < 3; ++f)
-            if (!equal_d(at_rest(pa + f * 8), at_rest(pb + f * 8), depth + 1, path)) return false;
-        return true;
-    }
-    if (ta == tc::DECIMAL) return num_cmp(num_of(a), num_of(b)) == 0;
-    if (ta == tc::PARAMETER)
-        return equal_d(at_rest(pa), at_rest(pb), depth + 1, path) && equal_d(at_rest(pa + 8), at_rest(pb + 8), depth + 1, path);
-    if (ta == tc::ROW) {
-        const auto* ra = reinterpret_cast<const Row*>(pa);
-        const auto* rb = reinterpret_cast<const Row*>(pb);
-        if (ra->span() != rb->span()) return false;
-        for (int64_t c = 0; c < ra->span(); ++c) {
-            if (ra->contains(c) != rb->contains(c)) return false;
-            if (ra->contains(c) && !equal_d(ra->get(c), rb->get(c), depth + 1, path)) return false;
-        }
-        return true;
-    }
-    // A registered user datatype: compare == 0 when it has one (a value equality), else
-    // its bytes (ADR 0062 R11g).
-    if (const UserDatatype* dt = find_user_datatype(ta)) {
-        if (dt->compare) return user_cmp(dt, pa, pb) == 0;
-        const UserValue x = user_value_of(*dt, pa), y = user_value_of(*dt, pb);
-        return x.len == y.len && (x.len == 0 || std::memcmp(x.data, y.data, x.len) == 0);
-    }
-    // An unknown tagged object: identity.
-    return pa == pb;
-}
+#define WALK_RETURN return
+#define WALK_DESCEND(X, Y) (depth + 1 < kPlainLevels ? equal_d(X, Y, depth + 1, path) : equal_deep(X, Y, depth + 1, path))
+bool equal_d(AnyVal a, AnyVal b, int depth, const EqPath* path) noexcept { EQUAL_BODY() }
+#undef WALK_RETURN
+#undef WALK_DESCEND
+#define WALK_RETURN co_return
+#define WALK_DESCEND(X, Y) co_await equal_w(hs, X, Y, depth + 1, path)
+logos::Deep<bool> equal_w(logos::HeapStack& hs, AnyVal a, AnyVal b, int depth, const EqPath* path) { EQUAL_BODY() }
+#undef WALK_RETURN
+#undef WALK_DESCEND
+#undef EQUAL_BODY
 
 // ── hash (mem.writ.hashing) ─────────────────────────────────────────────────────
 constexpr uint64_t kFnvInit = 14695981039346656037ull;
 constexpr uint64_t kFnvPrime = 1099511628211ull;
 uint64_t mix_byte(uint64_t h, uint8_t b) noexcept { return (h ^ b) * kFnvPrime; }
-uint64_t mix(uint64_t h, uint64_t v) noexcept {
+[[gnu::always_inline]] inline uint64_t mix(uint64_t h, uint64_t v) noexcept {
     for (int i = 0; i < 8; ++i) h = (h ^ ((v >> (i * 8)) & 0xFF)) * kFnvPrime;
     return h;
 }
@@ -385,165 +457,249 @@ uint64_t hash_str(std::string_view s) noexcept {
     return h;
 }
 
-uint64_t hash_v(AnyVal v, int depth = 0) noexcept {
-    // Past kMaxDepth a subtree hashes as null, as Writ/Logos writ_hash (a cycle stays bounded).
-    if (v.is_null() || depth > kMaxDepth) return mix(kFnvInit, 0);
-    if (is_bool(v)) return mix(mix(kFnvInit, 2), v.as_bool() ? 1 : 0);
-    if (is_int(v)) return mix(mix(kFnvInit, 3), uint64_t(as_i64(v)));
-    if (is_float(v)) return mix(mix(kFnvInit, 4), float_hash_bits(as_f64(v)));
-    if (is_string(v)) return hash_str(str_of(v));
-    if (is_array(v)) {
-        const auto* a = reinterpret_cast<const ObjectArray*>(v.resolve());
-        uint64_t h = mix(mix(kFnvInit, 6), a->size());
-        for (uint64_t i = 0; i < a->size(); ++i) h = mix(h, hash_v(a->get(i), depth + 1));
-        return h;
-    }
-    if (is_ordmap(v)) {   // order-sensitive, as its equality
-        const auto* m = reinterpret_cast<const OrderedMap*>(v.resolve());
-        uint64_t h = mix(mix(kFnvInit, 8), m->size());
-        m->for_each([&](std::string_view k, AnyVal x) { h = mix(mix(h, hash_str(k)), hash_v(x, depth + 1)); });
-        return h;
-    }
-    if (is_map(v)) {
-        const auto* m = reinterpret_cast<const ObjectMap*>(v.resolve());
-        uint64_t h = mix(mix(kFnvInit, 7), m->size());
-        uint64_t acc = 0;
-        m->for_each([&](std::string_view k, AnyVal x) { acc ^= mix(hash_str(k), hash_v(x, depth + 1)); });
-        return mix(h, acc);
-    }
-    if (!v.is_ref()) return mix(kFnvInit, uint64_t(v.raw()));
-    const uint8_t* p = v.resolve();
-    const uint64_t t = tag_of(p);
-    if (t >= tc::ARRAY_U8 && t <= tc::ARRAY_F64) {
-        uint64_t n; std::memcpy(&n, p, 8);
-        uint64_t h = mix(mix(kFnvInit, t), n);
-        const uint8_t* e = typed_elems(p);
-        for (uint64_t i = 0; i < n * uint64_t(elem_width(t)); ++i) h = mix_byte(h, e[i]);
-        return h;
-    }
-    if (t >= tc::MAP_I32 && t <= tc::MAP_U64) {
-        const TMap m(p, t);
-        uint64_t acc = 0;
-        for (int64_t i = 0; i < m.n; ++i) acc ^= mix(mix(kFnvInit, uint64_t(m.key(i))), hash_v(m.val(i), depth + 1));
-        return mix(mix(kFnvInit, t), acc);
-    }
-    if (t == tc::TYPEDVALUE) {
-        uint64_t h = mix(kFnvInit, t);
-        for (int f = 0; f < 3; ++f) h = mix(h, hash_v(at_rest(p + f * 8), depth + 1));
-        return h;
-    }
-    if (t == tc::TINYMAP) {
-        const auto* m = reinterpret_cast<const TinyObjectMap*>(p);
-        uint64_t h = mix(mix(kFnvInit, t), m->schema_type_code());
-        for (uint8_t k = 0; k < TinyObjectMap::MAX_KEYS; ++k)
-            if (m->has_key(k)) h = mix(mix(h, k), hash_v(m->get(k), depth + 1));
-        return h;
-    }
-    if (t == tc::DECIMAL) {
-        const auto* d = reinterpret_cast<const Decimal*>(p);
-        uint64_t c = d->coeff, s = d->spec & 0xFFF;
-        const uint64_t neg = (c != 0 && (d->spec >> 31) != 0) ? 1 : 0;
-        if (c == 0) s = 0;
-        while (c != 0 && s > 0 && c % 10 == 0) { c /= 10; --s; }
-        return mix(mix(mix(mix(kFnvInit, t), neg), c), s);
-    }
-    if (t == tc::PARAMETER) return mix(mix(mix(kFnvInit, t), hash_v(at_rest(p), depth + 1)), hash_v(at_rest(p + 8), depth + 1));
-    if (t == tc::ROW) {                                   // span, then each present column and value
-        const auto* rw = reinterpret_cast<const Row*>(p);
-        uint64_t h = mix(mix(kFnvInit, t), static_cast<uint64_t>(rw->span()));
-        for (int64_t c = 0; c < rw->span(); ++c)
-            if (rw->contains(c)) h = mix(mix(h, static_cast<uint64_t>(c)), hash_v(rw->get(c), depth + 1));
-        return h;
-    }
-    if (const UserDatatype* dt = find_user_datatype(t)) {   // its hash, or its bytes (ADR 0062 R11g)
-        const UserValue uv = user_value_of(*dt, p);
-        if (dt->hash) return mix(mix(kFnvInit, t), dt->hash(uv.data, uv.len));
-        uint64_t h = mix(kFnvInit, t);
-        if (dt->size == 0) h = mix(h, uv.len);
-        for (uint32_t i = 0; i < uv.len; ++i) h = mix_byte(h, uv.data[i]);
-        return h;
-    }
-    return mix(kFnvInit, t);
+// Past kMaxDepth a subtree hashes as null, as Writ/Logos writ_hash (a cycle stays bounded).
+#define HASH_BODY()                                                              \
+    if (v.is_null() || depth > kMaxDepth) WALK_RETURN mix(kFnvInit, 0);          \
+    if (is_bool(v)) WALK_RETURN mix(mix(kFnvInit, 2), v.as_bool() ? 1 : 0);      \
+    if (is_int(v)) WALK_RETURN mix(mix(kFnvInit, 3), uint64_t(as_i64(v)));       \
+    if (is_float(v)) WALK_RETURN mix(mix(kFnvInit, 4), float_hash_bits(as_f64(v))); \
+    if (is_string(v)) WALK_RETURN hash_str(str_of(v));                           \
+    if (is_array(v)) {                                                           \
+        const auto* a = reinterpret_cast<const ObjectArray*>(v.resolve());       \
+        uint64_t h = mix(mix(kFnvInit, 6), a->size());                           \
+        for (uint64_t i = 0; i < a->size(); ++i) {                               \
+            const uint64_t x = WALK_DESCEND(a->get(i));                          \
+            h = mix(h, x);                                                       \
+        }                                                                        \
+        WALK_RETURN h;                                                           \
+    }                                                                            \
+    if (is_ordmap(v)) {   /* order-sensitive, as its equality */                 \
+        const auto* m = reinterpret_cast<const OrderedMap*>(v.resolve());        \
+        uint64_t h = mix(mix(kFnvInit, 8), m->size());                           \
+        for (uint64_t i = 0; i < m->size(); ++i) {                               \
+            const uint64_t x = WALK_DESCEND(m->val_at(i));                       \
+            h = mix(mix(h, hash_str(m->key_at(i))), x);                          \
+        }                                                                        \
+        WALK_RETURN h;                                                           \
+    }                                                                            \
+    if (is_map(v)) {                                                             \
+        const auto* m = reinterpret_cast<const ObjectMap*>(v.resolve());         \
+        uint64_t h = mix(mix(kFnvInit, 7), m->size());                           \
+        uint64_t acc = 0;                                                        \
+        for (uint64_t i = 0; i < m->slot_count(); ++i) {                         \
+            if (!m->slot_live(i)) continue;                                      \
+            const uint64_t x = WALK_DESCEND(m->slot_val(i));                     \
+            acc ^= mix(hash_str(m->slot_key(i)), x);                             \
+        }                                                                        \
+        WALK_RETURN mix(h, acc);                                                 \
+    }                                                                            \
+    if (!v.is_ref()) WALK_RETURN mix(kFnvInit, uint64_t(v.raw()));               \
+    const uint8_t* p = v.resolve();                                              \
+    const uint64_t t = tag_of(p);                                                \
+    if (t >= tc::ARRAY_U8 && t <= tc::ARRAY_F64) {                               \
+        uint64_t n; std::memcpy(&n, p, 8);                                       \
+        uint64_t h = mix(mix(kFnvInit, t), n);                                   \
+        const uint8_t* e = typed_elems(p);                                       \
+        for (uint64_t i = 0; i < n * uint64_t(elem_width(t)); ++i) h = mix_byte(h, e[i]); \
+        WALK_RETURN h;                                                           \
+    }                                                                            \
+    if (t >= tc::MAP_I32 && t <= tc::MAP_U64) {                                  \
+        const TMap m(p, t);                                                      \
+        uint64_t acc = 0;                                                        \
+        for (int64_t i = 0; i < m.n; ++i) {                                      \
+            const uint64_t x = WALK_DESCEND(m.val(i));                           \
+            acc ^= mix(mix(kFnvInit, uint64_t(m.key(i))), x);                    \
+        }                                                                        \
+        WALK_RETURN mix(mix(kFnvInit, t), acc);                                  \
+    }                                                                            \
+    if (t == tc::TYPEDVALUE) {                                                   \
+        uint64_t h = mix(kFnvInit, t);                                           \
+        for (int f = 0; f < 3; ++f) {                                            \
+            const uint64_t x = WALK_DESCEND(at_rest(p + f * 8));                 \
+            h = mix(h, x);                                                       \
+        }                                                                        \
+        WALK_RETURN h;                                                           \
+    }                                                                            \
+    if (t == tc::TINYMAP) {                                                      \
+        const auto* m = reinterpret_cast<const TinyObjectMap*>(p);               \
+        uint64_t h = mix(mix(kFnvInit, t), m->schema_type_code());               \
+        for (uint8_t k = 0; k < TinyObjectMap::MAX_KEYS; ++k) {                  \
+            if (!m->has_key(k)) continue;                                        \
+            const uint64_t x = WALK_DESCEND(m->get(k));                          \
+            h = mix(mix(h, k), x);                                               \
+        }                                                                        \
+        WALK_RETURN h;                                                           \
+    }                                                                            \
+    if (t == tc::DECIMAL) {                                                      \
+        const auto* d = reinterpret_cast<const Decimal*>(p);                     \
+        uint64_t c = d->coeff, s = d->spec & 0xFFF;                              \
+        const uint64_t neg = (c != 0 && (d->spec >> 31) != 0) ? 1 : 0;           \
+        if (c == 0) s = 0;                                                       \
+        while (c != 0 && s > 0 && c % 10 == 0) { c /= 10; --s; }                 \
+        WALK_RETURN mix(mix(mix(mix(kFnvInit, t), neg), c), s);                  \
+    }                                                                            \
+    if (t == tc::PARAMETER) {                                                    \
+        const uint64_t x = WALK_DESCEND(at_rest(p));                             \
+        const uint64_t y = WALK_DESCEND(at_rest(p + 8));                         \
+        WALK_RETURN mix(mix(mix(kFnvInit, t), x), y);                            \
+    }                                                                            \
+    if (t == tc::ROW) {                   /* span, then each present column and value */ \
+        const auto* rw = reinterpret_cast<const Row*>(p);                        \
+        uint64_t h = mix(mix(kFnvInit, t), static_cast<uint64_t>(rw->span()));   \
+        for (int64_t c = 0; c < rw->span(); ++c) {                               \
+            if (!rw->contains(c)) continue;                                      \
+            const uint64_t x = WALK_DESCEND(rw->get(c));                         \
+            h = mix(mix(h, static_cast<uint64_t>(c)), x);                        \
+        }                                                                        \
+        WALK_RETURN h;                                                           \
+    }                                                                            \
+    if (const UserDatatype* dt = find_user_datatype(t)) {   /* its hash, or its bytes (ADR 0062 R11g) */ \
+        const UserValue uv = user_value_of(*dt, p);                              \
+        if (dt->hash) WALK_RETURN mix(mix(kFnvInit, t), dt->hash(uv.data, uv.len)); \
+        uint64_t h = mix(kFnvInit, t);                                           \
+        if (dt->size == 0) h = mix(h, uv.len);                                   \
+        for (uint32_t i = 0; i < uv.len; ++i) h = mix_byte(h, uv.data[i]);       \
+        WALK_RETURN h;                                                           \
+    }                                                                            \
+    WALK_RETURN mix(kFnvInit, t);
+
+uint64_t hash_v(AnyVal v, int depth = 0) noexcept;
+logos::Deep<uint64_t> hash_w(logos::HeapStack& hs, AnyVal v, int depth);
+[[gnu::noinline]] uint64_t hash_deep(AnyVal v, int depth) noexcept {
+    WALK_ON_HEAP(uint64_t, mix(kFnvInit, 0), hash_w, v, depth)
 }
+
+#define WALK_RETURN return
+#define WALK_DESCEND(X) (depth + 1 < kPlainLevels ? hash_v(X, depth + 1) : hash_deep(X, depth + 1))
+uint64_t hash_v(AnyVal v, int depth) noexcept { HASH_BODY() }
+#undef WALK_RETURN
+#undef WALK_DESCEND
+#define WALK_RETURN co_return
+#define WALK_DESCEND(X) co_await hash_w(hs, X, depth + 1)
+logos::Deep<uint64_t> hash_w(logos::HeapStack& hs, AnyVal v, int depth) { HASH_BODY() }
+#undef WALK_RETURN
+#undef WALK_DESCEND
+#undef HASH_BODY
 
 // ── validation (mem.writ.check) ─────────────────────────────────────────────────
-bool check_v(AnyVal v, std::unordered_set<const uint8_t*>& seen, int depth) noexcept {
-    if (v.is_null()) return true;
-    if (v.is_pod()) {
-        const uint8_t c = v.pod_code();
-        if (c == 1 || c == 2 || c == 23 || c == 110 || c == 127) return true;
-        if (c >= 16 && c <= 22) return true;
-        return is_int(v) || is_bool(v);
-    }
-    const uint8_t* p = v.resolve();
-    if (!p) return false;
-    const uint64_t t = tag_of(p);
-    if (t == 0) return false;
-    // Each object once: shared subtrees and cycles (legal) are not re-walked; as Writ/Logos.
-    if (depth > kMaxDepth) return false;
-    if (!seen.insert(p).second) return true;
-    if (t == tc::STRING) return true;
-    if (t == tc::ARRAY) {
-        const auto* a = reinterpret_cast<const ObjectArray*>(p);
-        for (uint64_t i = 0; i < a->size(); ++i) if (!check_v(a->get(i), seen, depth + 1)) return false;
-        return true;
-    }
-    if (t == tc::ORDMAP) {
-        const auto* m = reinterpret_cast<const OrderedMap*>(p);
-        if (m->size() > m->capacity() || (m->flags() & ~OrderedMap::SORTED_PG)) return false;
-        for (uint64_t i = 0; i < m->size(); ++i) {
-            if (m->sorted_pg() && i && !OrderedMap::pg_less(m->key_at(i - 1), m->key_at(i))) return false;
-            if (!check_v(m->val_at(i), seen, depth + 1)) return false;
-        }
-        return true;
-    }
-    if (t == tc::MAP) {
-        const auto* m = reinterpret_cast<const ObjectMap*>(p);
-        if (m->size() > m->capacity()) return false;
-        bool ok = true;
-        m->for_each([&](std::string_view, AnyVal x) { if (ok && !check_v(x, seen, depth + 1)) ok = false; });
-        return ok;
-    }
-    if (t == tc::I64 || t == tc::U64 || t == tc::F32 || t == tc::F64) return true;
-    if (t >= tc::ARRAY_U8 && t <= tc::ARRAY_F64) {
-        uint64_t sz, cap; std::memcpy(&sz, p, 8); std::memcpy(&cap, p + 8, 8);
-        return sz <= cap;
-    }
-    if (t >= tc::MAP_I32 && t <= tc::MAP_U64) {
-        int64_t sz, cap; std::memcpy(&sz, p, 8); std::memcpy(&cap, p + 8, 8);
-        if (sz < 0 || sz > cap) return false;
-        const TMap m(p, t);
-        for (int64_t i = 0; i < sz; ++i) if (!check_v(m.val(i), seen, depth + 1)) return false;
-        return true;
-    }
-    if (t == tc::TYPEDVALUE) {
-        for (int f = 0; f < 3; ++f) if (!check_v(at_rest(p + f * 8), seen, depth + 1)) return false;
-        return true;
-    }
-    if (t == tc::TINYMAP) {
-        const auto* m = reinterpret_cast<const TinyObjectMap*>(p);
-        if (m->size() > m->capacity()) return false;
-        for (uint8_t k = 0; k < TinyObjectMap::MAX_KEYS; ++k)
-            if (m->has_key(k) && !check_v(m->get(k), seen, depth + 1)) return false;
-        return true;
-    }
-    if (t == tc::DECIMAL) return true;
-    if (t == tc::PARAMETER) return is_string(at_rest(p)) && check_v(at_rest(p + 8), seen, depth + 1);
-    if (t == tc::ROW) {
-        const auto* rw = reinterpret_cast<const Row*>(p);
-        for (int64_t c = 0; c < rw->span(); ++c)
-            if (rw->contains(c) && !check_v(rw->get(c), seen, depth + 1)) return false;
-        return true;
-    }
-    // A registered user datatype: its check (ADR 0062 R11g); other user datatype
-    // tags (>= 129) are opaque but legal.
-    if (const UserDatatype* dt = find_user_datatype(t)) {
-        const UserValue uv = user_value_of(*dt, p);
-        return (dt->size || uv.len <= USER_VALUE_MAX) && (!dt->check || !dt->check(uv.data, uv.len));
-    }
-    return t >= 129;
+using Seen = std::unordered_set<const uint8_t*>;
+#define CHECK_BODY()                                                             \
+    if (v.is_null()) WALK_RETURN true;                                           \
+    if (v.is_pod()) {                                                            \
+        const uint8_t c = v.pod_code();                                          \
+        if (c == 1 || c == 2 || c == 23 || c == 110 || c == 127) WALK_RETURN true; \
+        if (c >= 16 && c <= 22) WALK_RETURN true;                                \
+        WALK_RETURN is_int(v) || is_bool(v);                                     \
+    }                                                                            \
+    const uint8_t* p = v.resolve();                                              \
+    if (!p) WALK_RETURN false;                                                   \
+    const uint64_t t = tag_of(p);                                                \
+    if (t == 0) WALK_RETURN false;                                               \
+    /* Each object once: shared subtrees and cycles (legal) are not re-walked; as Writ/Logos. */ \
+    if (depth > kMaxDepth) WALK_RETURN false;                                    \
+    if (!seen.insert(p).second) WALK_RETURN true;                                \
+    if (t == tc::STRING) WALK_RETURN true;                                       \
+    if (t == tc::ARRAY) {                                                        \
+        const auto* a = reinterpret_cast<const ObjectArray*>(p);                 \
+        for (uint64_t i = 0; i < a->size(); ++i) {                               \
+            const bool ok = WALK_DESCEND(a->get(i));                             \
+            if (!ok) WALK_RETURN false;                                          \
+        }                                                                        \
+        WALK_RETURN true;                                                        \
+    }                                                                            \
+    if (t == tc::ORDMAP) {                                                       \
+        const auto* m = reinterpret_cast<const OrderedMap*>(p);                  \
+        if (m->size() > m->capacity() || (m->flags() & ~OrderedMap::SORTED_PG)) WALK_RETURN false; \
+        for (uint64_t i = 0; i < m->size(); ++i) {                               \
+            if (m->sorted_pg() && i && !OrderedMap::pg_less(m->key_at(i - 1), m->key_at(i))) WALK_RETURN false; \
+            const bool ok = WALK_DESCEND(m->val_at(i));                          \
+            if (!ok) WALK_RETURN false;                                          \
+        }                                                                        \
+        WALK_RETURN true;                                                        \
+    }                                                                            \
+    if (t == tc::MAP) {                                                          \
+        const auto* m = reinterpret_cast<const ObjectMap*>(p);                   \
+        if (m->size() > m->capacity()) WALK_RETURN false;                        \
+        for (uint64_t i = 0; i < m->slot_count(); ++i) {                         \
+            if (!m->slot_live(i)) continue;                                      \
+            const bool ok = WALK_DESCEND(m->slot_val(i));                        \
+            if (!ok) WALK_RETURN false;                                          \
+        }                                                                        \
+        WALK_RETURN true;                                                        \
+    }                                                                            \
+    if (t == tc::I64 || t == tc::U64 || t == tc::F32 || t == tc::F64) WALK_RETURN true; \
+    if (t >= tc::ARRAY_U8 && t <= tc::ARRAY_F64) {                               \
+        uint64_t sz, cap; std::memcpy(&sz, p, 8); std::memcpy(&cap, p + 8, 8);   \
+        WALK_RETURN sz <= cap;                                                   \
+    }                                                                            \
+    if (t >= tc::MAP_I32 && t <= tc::MAP_U64) {                                  \
+        int64_t sz, cap; std::memcpy(&sz, p, 8); std::memcpy(&cap, p + 8, 8);    \
+        if (sz < 0 || sz > cap) WALK_RETURN false;                               \
+        const TMap m(p, t);                                                      \
+        for (int64_t i = 0; i < sz; ++i) {                                       \
+            const bool ok = WALK_DESCEND(m.val(i));                              \
+            if (!ok) WALK_RETURN false;                                          \
+        }                                                                        \
+        WALK_RETURN true;                                                        \
+    }                                                                            \
+    if (t == tc::TYPEDVALUE) {                                                   \
+        for (int f = 0; f < 3; ++f) {                                            \
+            const bool ok = WALK_DESCEND(at_rest(p + f * 8));                    \
+            if (!ok) WALK_RETURN false;                                          \
+        }                                                                        \
+        WALK_RETURN true;                                                        \
+    }                                                                            \
+    if (t == tc::TINYMAP) {                                                      \
+        const auto* m = reinterpret_cast<const TinyObjectMap*>(p);               \
+        if (m->size() > m->capacity()) WALK_RETURN false;                        \
+        for (uint8_t k = 0; k < TinyObjectMap::MAX_KEYS; ++k) {                  \
+            if (!m->has_key(k)) continue;                                        \
+            const bool ok = WALK_DESCEND(m->get(k));                             \
+            if (!ok) WALK_RETURN false;                                          \
+        }                                                                        \
+        WALK_RETURN true;                                                        \
+    }                                                                            \
+    if (t == tc::DECIMAL) WALK_RETURN true;                                      \
+    if (t == tc::PARAMETER) {                                                    \
+        if (!is_string(at_rest(p))) WALK_RETURN false;                           \
+        const bool ok = WALK_DESCEND(at_rest(p + 8));                            \
+        WALK_RETURN ok;                                                          \
+    }                                                                            \
+    if (t == tc::ROW) {                                                          \
+        const auto* rw = reinterpret_cast<const Row*>(p);                        \
+        for (int64_t c = 0; c < rw->span(); ++c) {                               \
+            if (!rw->contains(c)) continue;                                      \
+            const bool ok = WALK_DESCEND(rw->get(c));                            \
+            if (!ok) WALK_RETURN false;                                          \
+        }                                                                        \
+        WALK_RETURN true;                                                        \
+    }                                                                            \
+    /* A registered user datatype: its check (ADR 0062 R11g); other user datatype */ \
+    /* tags (>= 129) are opaque but legal. */                                    \
+    if (const UserDatatype* dt = find_user_datatype(t)) {                        \
+        const UserValue uv = user_value_of(*dt, p);                              \
+        WALK_RETURN (dt->size || uv.len <= USER_VALUE_MAX) && (!dt->check || !dt->check(uv.data, uv.len)); \
+    }                                                                            \
+    WALK_RETURN t >= 129;
+
+bool check_v(AnyVal v, Seen& seen, int depth) noexcept;
+logos::Deep<bool> check_w(logos::HeapStack& hs, AnyVal v, Seen& seen, int depth);
+[[gnu::noinline]] bool check_deep(AnyVal v, Seen& seen, int depth) noexcept {
+    WALK_ON_HEAP(bool, false, check_w, v, seen, depth)
 }
 
+#define WALK_RETURN return
+#define WALK_DESCEND(X) (depth + 1 < kPlainLevels ? check_v(X, seen, depth + 1) : check_deep(X, seen, depth + 1))
+bool check_v(AnyVal v, Seen& seen, int depth) noexcept { CHECK_BODY() }
+#undef WALK_RETURN
+#undef WALK_DESCEND
+#define WALK_RETURN co_return
+#define WALK_DESCEND(X) co_await check_w(hs, X, seen, depth + 1)
+logos::Deep<bool> check_w(logos::HeapStack& hs, AnyVal v, Seen& seen, int depth) { CHECK_BODY() }
+#undef WALK_RETURN
+#undef WALK_DESCEND
+#undef CHECK_BODY
+#undef WALK_ON_HEAP
 } // namespace
 
 bool writ_equal(AnyVal a, AnyVal b) noexcept { return equal_d(a, b, 0); }
