@@ -44,10 +44,10 @@ Every message is a `MessageHeader` (16 bytes, little-endian), the optional field
 | 3 | `Return` | the context (handler) side |
 | 4 | `CallChannelMessage` | the call side (the handler's input channels) |
 | 5 | `ContextChannelMessage` | the context side (the handler's output channels) |
-| 6 | `CallCloseInput` | the call side: it reads no more of an output channel |
-| 7 | `ContextCloseInput` | the context side: it reads no more of an input channel |
-| 8 | `CallCloseOutput` | the call side: an input channel ends |
-| 9 | `ContextCloseOutput` | the context side: an output channel ends |
+| 6 | `CallCloseOutput` | the call side: a channel it writes (the handler's input) ends. Memoria's CALL_CLOSE_INPUT_CHANNEL: Memoria names the receiver's channel |
+| 7 | `ContextCloseOutput` | the context side: a channel it writes (the handler's output) ends. Memoria's CONTEXT_CLOSE_INPUT_CHANNEL |
+| 8 | `CallCloseInput` | the call side: it reads no more of the handler's output channel. Memoria's CALL_CLOSE_OUTPUT_CHANNEL |
+| 9 | `ContextCloseInput` | the context side: it reads no more of the handler's input channel. Memoria's CONTEXT_CLOSE_OUTPUT_CHANNEL |
 | 10 | `CallChannelCredit` | the call side credits an output channel |
 | 11 | `ContextChannelCredit` | the context side credits an input channel |
 | 12 | `CancelCall` | the call side |

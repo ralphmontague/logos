@@ -3,7 +3,7 @@ find_package(PkgConfig REQUIRED)
 # ---------------------------------------------------------------------------
 # logos_hrpc — HRPC session library
 # ---------------------------------------------------------------------------
-add_library(logos_hrpc STATIC session.cpp)
+add_library(logos_hrpc STATIC session.cpp interface.cpp)
 
 target_include_directories(logos_hrpc PUBLIC ${CMAKE_SOURCE_DIR}/include)
 

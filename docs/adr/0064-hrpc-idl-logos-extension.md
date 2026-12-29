@@ -123,6 +123,7 @@ schema Scan<C: CtrSpec> : code(..) { from: C::Key = 1, limit: u32 = 2, reverse: 
 | I8 | Differential gate: the same command stream against Canon and Memoria/C++ | identical result documents |
 | I9 | Java (or another erased-generics) backend | per-instantiation classes behind an interface |
 | I10 | `logos.idl.Describe`: a peer asks a server for the descriptions of its interfaces by a call, and checks a kept one by its digest | DONE: stdlib/mem/core/idl/describe.logos; pass/idl_describe_logos + logos_09_idl_describe; logos_09_idl_digest (same image every way, Describe's digest pinned, include/logos/idl/describe.hpp fresh, writ_exerciser_idl_describe) |
+| I11 | Interfaces over HRPC as Memoria binds them (its reeve-services-design §4): the root at the endpoint of its name, a Ref its endpoint, the command in PARAMETERS and the reply in RESULT, `In`/`Out` the call's channels; a Logos method's channels at run time | DONE: include/logos/hrpc/interface.hpp, src/hrpc/interface.cpp; `Out::push`/`In::next` in logos.lang.idl; examples/idl_interop + logos_09_idl_interop_demo; hrpc_exerciser_streaming T01d/T02c (the channel counts as Memoria's), hrpc_exerciser_v2 (the close codes as Memoria's) |
 
 ## I1 as built
 
@@ -537,6 +538,86 @@ must outlive the borrowed view.
     - a Descriptions that appends a name added twice fails the exerciser.
 - **Not here:** a Logos implementation of Describe (a Logos server would need its own images at
   run time); Writ/Logos keeps none.
+
+## I11 as built
+
+*Agreed with Memoria 2026-12-29: we serve and call, they run msqld against both programs.*
+
+- **The binding** (`include/logos/hrpc/interface.hpp`) is Memoria's §4, line for line its
+  `runtimes/include/memoria/hrpc/interface.hpp`:
+  - an interface's root object is the endpoint `endpoint_id_from_name(name)`; a `Ref` is its
+    endpoint, the four words little-endian (`endpoint_of`, `object_of`, `root_of`);
+  - `interface_request` puts the command's document itself in `PARAMETERS`, in the same document
+    (no image inside an image), with the caller's `METADATA` when it says anything;
+    `interface_response` does the same for the reply in `RESULT`. `interface_command` and
+    `interface_reply` give the images back;
+  - a channel's message has a `T` document as its data (`interface_message`, `interface_image`);
+    `put_out` and `take_in` move them in a handler;
+  - a refusal is an HRPC error: `InvalidEndpoint` for no such object, `Other` with "no such
+    command" for a command the object lacks;
+  - `InterfaceChannel` is an `idl::Channel` over a session for logos-idl's clients. It sends the
+    caller's metadata with every call and keeps the last refusal's code and text.
+- **A Logos method's channels.** `Out<T>::push(v)` writes `v` into a document of its own and sends
+  its image; `In<T>::next()` answers the next message's document, and `message::<T>(&m)` reads its
+  root. Both call the host (`logos_idl_out`, `logos_idl_in`), which src/hrpc/interface.cpp defines
+  over the HRPC call that the fiber's `ServedChannels` names. A host makes one around each call into
+  Logos code. The hooks set it back after a wait, since other calls' Logos code runs meanwhile.
+  A message that arrives has passed the session's image check, so the Logos side reads it as it is.
+  A program that never pushes or takes does not need the hooks.
+- **The registry's fallback** (`EndpointRegistry::set_fallback`) serves every endpoint that has no
+  handler of its own. A server whose objects come and go names them by their ids and says itself
+  which are there. A handler is never removed while it runs.
+- **Found and fixed: the channel counts were the other way round.** In a request, `INPUT_CHANNELS`
+  (2) counts the channels the CALLER reads and `OUTPUT_CHANNELS` (3) the ones it writes (Memoria's
+  `HRPCContextImpl::post_create`: "output stream at the Call side becomes input stream here"). Ours
+  counted them for the handler. Logos against Logos agreed with itself, so only a peer of
+  Memoria's would have opened a call's streams the wrong way. The keys are now Memoria's, and the
+  accessors (`Request::input_channels()`, `Session::call`'s arguments) keep their names for the
+  handler. hrpc_exerciser_streaming checks the keys on the wire: T01d and T02c fail without the fix.
+- **Found by Memoria's first run, and fixed: the four codes of a channel's close were the other
+  way round.** Memoria names the channel of the message's RECEIVER. The writer of a channel ends it
+  with 6 (call side) or 7 (context side), "your input ends". Its reader leaves it with 8 or 9,
+  "stop sending". Ours had 6/7 as "reads no more" and 8/9 as "ends". So an `Out` of ours ended
+  with a 9 that Memoria took for a channel the call does not have, and our handler of an `In`
+  never saw Memoria's end. `MessageType` keeps its names with Memoria's numbers.
+  hrpc_exerciser_v2's raw peer, built from Memoria's description, now ends with 6 and 7. With the
+  old numbers it fails ("window: CALL_CHANNEL_MESSAGE on 0"). The credits, 10 and 11, already
+  agreed. With the swap, msqld against the server and the client against a service of Memoria's
+  agreed on everything (Memoria, 2026-12-29: 115 checks, among them 200 000-item streams, 3 MB
+  chunks, 160 streams at once and a server stopped and killed mid-stream).
+- **Found and fixed: a session freed under its own fibers.** A caller that closed its session
+  and returned destroyed it while the reader fiber was still in `run()`'s end. A server whose
+  peer left while a handler waited for the call's input channel destroyed the session when `run()`
+  returned, and the handler then wrote its RETURN into freed memory. Every client of the examples
+  and exercisers closes and returns that way. ASan finds both, a stack-use-after-return, and the
+  server dies of the second. `~Session` now closes the socket and waits until the reader and every
+  handler fiber have left (`reading_`, `handler_fibers_`). The client's `--cut` is the second case;
+  without the fix, the server under ASan stops there.
+- **examples/idl_interop.** `probe.logos` is the IDL and the server, `server.cpp` its host,
+  `client.cpp` a caller over the generated `interop.hpp`; `build.sh` builds both. The interface
+  `interop.Probe` has:
+  - plain values and a string (`add`, `greet`);
+  - a sum (`shape`, `area`), and a schema with a sum, an array and an option in it (`figure`,
+    `measure`, also one the client builds);
+  - a refusal in the reply (`divide`'s `Err`);
+  - `Out<i64>`, `In<i64>`, `Out<&[u8]>`, and `In<&[u8]>` with `Out<&[u8]>` in one call. One echoed
+    chunk of 70 000 bytes is larger than the window;
+  - an object (`counter` gives a `Ref<dyn Counter>`; `Release` drops it, and a later call answers
+    no such object).
+
+  The server runs sessions at once, each with its own table, and does not check the caller's
+  metadata. The client asks Describe for the names, the digest and the description. It calls the
+  probe only when the server's description is its own, sends its digest with each call, and checks
+  every answer. `run.sh` runs five sessions:
+  - two clients at once;
+  - one that leaves holding a counter (its session's end releases it);
+  - one that leaves in the middle of an `In<i64>` call (`--cut`);
+  - one asking for an interface the server does not have.
+  logos_09_idl_interop_demo pins that output. Both programs run clean under ASan and UBSan.
+- **Not here:**
+  - The generated clients still take no channel: client.cpp sends and reads them by hand.
+  - Memoria's runs, msqld as the client of the server and `msqld --hrpc-listen` as the server of
+    the client, are on their side.
 
 ## Open
 

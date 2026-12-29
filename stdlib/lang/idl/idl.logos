@@ -13,6 +13,13 @@
 // Their wire forms (the 256-bit object id, the session's export and import
 // tables, the channel numbers) are ADR 0064 rows I6 and I4; here they are the
 // types sema checks an interface against.
+//
+// A channel's messages are documents, each one a `T` at its root (ADR 0064 I11).
+// The host of the call moves them: a method's `out.push(v)` and `inp.next()`
+// call `logos_idl_out` / `logos_idl_in`, which the program that serves the
+// interface links (src/hrpc/interface.cpp, over the HRPC call that
+// include/logos/hrpc/interface.hpp's ServedChannels names). A program that never
+// pushes or takes needs neither.
 package logos.lang.idl;
 
 use logos.lang.marker;
@@ -23,6 +30,19 @@ use logos.lang.writ.allocator;  // WritZone
 use logos.lang.writ.container;  // Writ
 use logos.lang.slice;           // slice_from_raw
 use logos.lang.panic;
+use logos.lang.option;
+use logos.lang.result;
+use logos.lang.writ.objdata;    // wimage_write, writ_from_bytes
+
+// The host's side of the channels (ADR 0064 I11). `logos_idl_out` sends the
+// image `len` bytes at `image` (8-aligned, a whole document) on the current
+// call's output channel `channel`: 0 when it went. `logos_idl_in` takes the next
+// message of input channel `channel`: 1 and its image at `*image`, `*len` bytes,
+// the host's until its next call; 0 after the last one; another value when the
+// call has none such or its caller has gone. The image has passed the host's
+// check (check_image), so it may be read as it is.
+extern fn logos_idl_out(channel: u32, image: *const u8, len: u64) -> i32;
+extern fn logos_idl_in(channel: u32, image: *mut *const u8, len: *mut u64) -> i32;
 
 /// `#[interface]` on a trait: its methods are commands sent to an object (ADR
 /// 0064 D3). An attribute this package declares, so a program that writes it
@@ -105,6 +125,38 @@ impl<T> In<T> {
 impl<T> Out<T> {
     /// The call's output channel `channel` (a dispatcher binds the parameter).
     pub fn at(channel: u32) -> Out<T> { return Out::<T> { channel: channel, _t: PhantomData::<T> {} }; }
+}
+
+impl<'w, T: WritField<'w>> Out<T> {
+    /// Sends `v` to the caller, as a message of its own document. False when it
+    /// did not go: the caller has gone or opened no such channel, or `v` cannot
+    /// be written (too deep). A full window waits in the host.
+    pub fn push(&self, v: T) -> bool {
+        let h: Writ = writ_new(256i64);
+        let img: WritImage = match wimage_write(v.copy_to(&h)) {
+            Result::Ok(i) => i,
+            Result::Err(_) => { return false; }
+        };
+        return unsafe { logos_idl_out(self.channel, img.as_ptr(), img.len() as u64) } == 0i32;
+    }
+}
+
+impl<T> In<T> {
+    /// The next message from the caller, its own document with a `T` at the root
+    /// (read it with `message::<T>`). None after the last one, and when the
+    /// caller has gone or opened no such channel.
+    pub fn next(&self) -> Option<Writ> {
+        let mut p: *const u8 = 0 as *const u8;
+        let mut n: u64 = 0u64;
+        let r: i32 = unsafe { logos_idl_in(self.channel, &mut p as *mut *const u8, &mut n as *mut u64) };
+        if r != 1i32 { return Option::None; }
+        return unsafe { writ_from_bytes(slice_from_raw::<u8>(p, n as usize)) };
+    }
+}
+
+/// The value at the root of a channel's message `m` (`In::next`).
+pub fn message<'w, T: WritField<'w>>(m: &'w Writ) -> T {
+    return T::from_slot(unsafe { WSlot::assume_in(m.root(), m.allocator.get() as *mut u8) });
 }
 
 /// The value a command's result `r` crosses as, written into the reply document
