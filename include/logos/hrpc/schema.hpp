@@ -16,8 +16,14 @@
 #include <logos/writ/binary_codec.hpp>
 #include <logos/writ/arena_string.hpp>
 
-#include <string_view>
+#include <logos/writ/typed_array.hpp>
+
+#include <array>
 #include <cstdint>
+#include <cstring>
+#include <optional>
+#include <string>
+#include <string_view>
 
 namespace logos::hrpc {
 
@@ -38,6 +44,13 @@ namespace keys {
 inline constexpr NamedCode<uint8_t> PARAMETERS    {"PARAMETERS",    1};
 inline constexpr NamedCode<uint8_t> INPUT_CHANNELS {"INPUT_CHANNELS", 2};
 inline constexpr NamedCode<uint8_t> OUTPUT_CHANNELS{"OUTPUT_CHANNELS",3};
+inline constexpr NamedCode<uint8_t> METADATA      {"METADATA",      4};   // a record: CallerInfo
+
+// Request METADATA fields (Memoria CallerInfo), all optional
+inline constexpr NamedCode<uint8_t> CALLER_ACTION    {"CALLER_ACTION",     1};   // string: the same for all tries of one thing
+inline constexpr NamedCode<uint8_t> CALLER_TIMEOUT_MS{"CALLER_TIMEOUT_MS", 2};   // integer >= 0: till the caller gives up
+inline constexpr NamedCode<uint8_t> CALLER_USER      {"CALLER_USER",       3};   // string: who it says it is
+inline constexpr NamedCode<uint8_t> CALLER_DIGEST    {"CALLER_DIGEST",     4};   // u8 array of 32: SHA-256 of the description
 
 // Response fields
 inline constexpr NamedCode<uint8_t> RESULT       {"RESULT",       1};
@@ -67,8 +80,15 @@ inline constexpr NamedCode<uint8_t> REFUSED{"REFUSED", 5};   // the server's ref
 
 // Memoria ErrorType: what an error record's ERROR_TYPE says.
 enum class ErrorType : uint32_t { Memoria = 0, Hrpc = 1, Boost = 2, CxxStd = 3, CxxSystem = 4, Unknown = 5 };
-// Memoria HrpcErrors: an ErrorType::Hrpc record's ERROR_CODE.
-enum class HrpcErrors : int32_t { InvalidEndpoint = 0, Other = 1, Refused = 2, Limit = 3 };
+// Memoria HrpcErrors: an ErrorType::Hrpc record's ERROR_CODE. InvalidEndpoint, Refused,
+// Limit, Denied and Changed say the call was NOT run (a caller may try it again); Other
+// is any other failure, the handler's run included.
+//   Denied  — this caller may not make the call (who it is: its certificate, or METADATA's
+//             CALLER_USER);
+//   Changed — the interface is another one than the caller knows (METADATA's
+//             CALLER_DIGEST); sent only to a caller that sent a digest.
+// A code this side does not know is a failure all the same.
+enum class HrpcErrors : int32_t { InvalidEndpoint = 0, Other = 1, Refused = 2, Limit = 3, Denied = 4, Changed = 5 };
 
 // An integer field's value: an inline i56 (every reader takes it through as_i64).
 inline AnyVal int_val(int64_t v) noexcept { return AnyVal::pod(v, uint8_t(logos::writ::tc::WA_I56)); }
@@ -142,6 +162,53 @@ struct Request {
 
     [[nodiscard]] logos::expected<void> set_output_channels(uint16_t n) noexcept {
         return map.put(keys::OUTPUT_CHANNELS, int_val(n));
+    }
+};
+
+// ---------------------------------------------------------------------------
+// CallerInfo — what a caller tells of itself: the Request's METADATA (4), a record
+// whose fields are all optional (Memoria CallerInfo, docs/hrpc-transport.md). A field
+// of another kind than its own reads as absent.
+// ---------------------------------------------------------------------------
+struct CallerInfo {
+    std::string                            action;      // empty: none
+    std::optional<int64_t>                 timeout_ms;  // till the caller gives up
+    std::string                            user;        // empty: it does not say
+    std::optional<std::array<uint8_t, 32>> digest;      // SHA-256 of the description its command was made by
+
+    bool empty() const noexcept { return action.empty() && !timeout_ms && user.empty() && !digest; }
+
+    // The request's METADATA; nothing when the caller tells nothing.
+    [[nodiscard]] logos::expected<void> put_into(Request& rq) const noexcept {
+        if (empty()) return {};
+        LOGOS_TRY(auto raw, rq.doc.make_tiny_map(4));
+        TinyMapView m(raw, rq.doc.holder());
+        if (!action.empty()) { LOGOS_TRY(auto sv, rq.doc.make_string(action)); LOGOS_TRY_VOID(m.put(keys::CALLER_ACTION, sv.to_anyval())); }
+        if (timeout_ms) { LOGOS_TRY_VOID(m.put(keys::CALLER_TIMEOUT_MS, int_val(*timeout_ms < 0 ? 0 : *timeout_ms))); }
+        if (!user.empty()) { LOGOS_TRY(auto sv, rq.doc.make_string(user)); LOGOS_TRY_VOID(m.put(keys::CALLER_USER, sv.to_anyval())); }
+        if (digest) {
+            LOGOS_TRY(auto* arr, logos::writ::TypedArray<uint8_t>::create_from(rq.doc.arena(), digest->data(), digest->size()));
+            AnyVal a; a.set_ref(arr);
+            LOGOS_TRY_VOID(m.put(keys::CALLER_DIGEST, a));
+        }
+        return rq.map.put(keys::METADATA, m.to_anyval());
+    }
+
+    static CallerInfo of(const Request& rq) noexcept {
+        CallerInfo r;
+        if (!rq.map.has_key(keys::METADATA)) return r;
+        logos::writ::Object md(rq.map.get(keys::METADATA), rq.doc.holder());
+        if (!md.is_tiny_map()) return r;
+        TinyMapView m = md.as_tiny_map();
+        auto field = [&](NamedCode<uint8_t> k) { return logos::writ::Object(m.has_key(k) ? m.get(k) : AnyVal{}, rq.doc.holder()); };
+        if (auto o = field(keys::CALLER_ACTION); o.is_string()) r.action = o.as_string().to_string();
+        if (auto o = field(keys::CALLER_TIMEOUT_MS); o.is_int()) { if (auto v = o.as_i64(); v && *v >= 0) r.timeout_ms = *v; }
+        if (auto o = field(keys::CALLER_USER); o.is_string()) r.user = o.as_string().to_string();
+        if (auto o = field(keys::CALLER_DIGEST); !o.is_null() && o.kind_code() == logos::writ::tc::ARRAY_U8) {
+            const auto* a = reinterpret_cast<const logos::writ::TypedArray<uint8_t>*>(o.tagged().resolve());
+            if (a->size() == 32) { r.digest.emplace(); std::memcpy(r.digest->data(), a->data(), 32); }
+        }
+        return r;
     }
 };
 

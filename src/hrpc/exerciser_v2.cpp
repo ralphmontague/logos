@@ -30,6 +30,12 @@
 //              Nagle's algorithm on, the client's pipelined CALLs waited for the ACK the
 //              server sent only with a RETURN: never more than 3 ran); a raw peer that
 //              sends 40 calls at once is held back to 4 and all 40 are answered.
+//   too_deep   a document past Writ's 4096 levels: a call or push returns the error to
+//              its sender, a handler's response is answered HRPC / OTHER, the session
+//              goes on; a peer's document 4000 deep is checked and handled (the fiber
+//              stack holds Writ's recursion to its limit).
+//   caller     the Request's METADATA (CallerInfo), on the wire and read back; HRPC
+//              DENIED and CHANGED reach the caller.
 //   malformed  an unknown type, a credit field on a CALL, a message before the
 //              start: each ends the session (parse_error).
 
@@ -548,6 +554,202 @@ static void test_malformed() {
     std::printf("  [ok] test_malformed\n");
 }
 
+// ---------------------------------------------------------------------------
+// too_deep: a document nested past Writ's 4096 levels does not go, and nothing
+// waits for ever: a call or a push returns the error to its sender; a handler's
+// response that cannot go is answered HRPC / OTHER; the session goes on.
+// ---------------------------------------------------------------------------
+static AnyVal nested(WritCtr& doc, int depth) {
+    AnyVal v = int_val(7);
+    for (int i = 0; i < depth; ++i) {
+        auto a = doc.make_array(1).value();
+        a.push_back(v).value();
+        v = a.to_anyval();
+    }
+    return v;
+}
+
+static void test_too_deep() {
+    const uint16_t port = kBasePort + 13;
+    static const EndpointID kDeep = [] { EndpointID id{}; id[0] = 0xDE; return id; }();
+    Reactor reactor;
+    bool done = false, deep_call_refused = false, deep_push_refused = false;
+    Response deep_rs, after_rs;
+    reactor.spawn([&] {
+        auto l = TcpSocket::listen_on("127.0.0.1", port).value();
+        Session session(l.accept().value(), SessionSide::Server);
+        session.endpoints().add(kDeep, [](Context&) noexcept -> Response {
+            auto rs = Response::ok().value();
+            rs.map.put(keys::RESULT, nested(rs.doc, 5000)).value();
+            return rs;
+        }).value();
+        session.endpoints().add(kEcho, [](Context& ctx) noexcept -> Response {
+            StreamMessage m;
+            int n = 0;
+            while (ctx.pop(m, 0)) ++n;
+            auto rs = Response::ok().value();
+            rs.map.put(keys::RESULT, int_val(n)).value();
+            return rs;
+        }).value();
+        session.run();
+    }, "server");
+    reactor.spawn([&] {
+        Session session(TcpSocket::connect_to("127.0.0.1", port).value(), SessionSide::Client);
+        Scheduler::current()->spawn([&session] { session.run(); }, "reader");
+        session.start().value();
+        deep_rs = session.call(kDeep, Request::make().value()).value();   // a handler's response too deep
+        auto rq = Request::make().value();
+        rq.map.put(keys::PARAMETERS, nested(rq.doc, 5000)).value();
+        deep_call_refused = !session.call_async(kEcho, std::move(rq), 1, 0);
+        auto c = session.call_async(kEcho, Request::make().value(), 1, 0).value();
+        StreamMessage deep;
+        deep.doc = logos::writ::make_doc().value();
+        auto raw = deep.doc.make_tiny_map(2).value();
+        deep.map = logos::writ::TinyMapView(raw, deep.doc.holder());
+        deep.doc.set_root(deep.map.to_anyval());
+        deep.map.put(keys::MSG_DATA, nested(deep.doc, 5000)).value();
+        deep_push_refused = !c->push(std::move(deep), 0);
+        c->push(chunk(10, 'k'), 0).value();
+        c->push(StreamMessage{}, 0).value();
+        after_rs = c->wait();
+        session.close();
+        done = true;
+    }, "client");
+    reactor.spawn([&] {   // nothing may wait for ever
+        for (int i = 0; i < 200 && !done; ++i) sleep_ms(25);
+        CHECK(done, "too_deep: the client finished (nothing waits for a RETURN that never comes)");
+    }, "watchdog");
+    reactor.run();
+    CHECK(!deep_rs.is_ok(), "too_deep: a response too deep is an error");
+    CHECK(deep_rs.error_type() == ErrorType::Hrpc && deep_rs.hrpc_error() == HrpcErrors::Other,
+          "too_deep: HRPC / OTHER (the handler ran)");
+    CHECK(deep_rs.error_description().find("nested too deep") != std::string_view::npos, "too_deep: it says why");
+    CHECK(deep_call_refused, "too_deep: a call too deep returns the error to the caller");
+    CHECK(deep_push_refused, "too_deep: a push too deep returns the error to the pusher");
+    CHECK(after_rs.is_ok() && int_field(after_rs.map, keys::RESULT, -1) == 1,
+          "too_deep: the session goes on (the call after them is answered, one message popped)");
+
+    // A peer's CALL 4000 deep (within the limit): the server's reader checks the image
+    // and the handler gets it. With fiber stacks of 256 KiB, check_image overflowed the
+    // reader's stack at about 900 levels: a peer ended the process.
+    Reactor r2;
+    bool answered = false;
+    int64_t depth_seen = -1;
+    r2.spawn([&] {
+        auto l = TcpSocket::listen_on("127.0.0.1", uint16_t(port + 100)).value();
+        Session session(l.accept().value(), SessionSide::Server);
+        session.endpoints().add(kEcho, [&](Context& ctx) noexcept -> Response {
+            logos::writ::Object o(ctx.request().get_param(keys::PARAMETERS), ctx.request().doc.holder());
+            int64_t d = 0;
+            while (o.is_array()) { o = logos::writ::Object(o.as_array().get(0), o.holder()); ++d; }
+            depth_seen = d;
+            return Response::ok().value();
+        }).value();
+        session.run();
+    }, "server");
+    r2.spawn([&] {
+        auto s = TcpSocket::connect_to("127.0.0.1", uint16_t(port + 100)).value();
+        raw_send(s, raw_start(2, 65536));
+        std::vector<uint8_t> m;
+        CHECK(raw_read(s, m) && m_type(m) == 0, "too_deep: the server's start");
+        auto rq = Request::make().value();
+        rq.map.put(keys::PARAMETERS, nested(rq.doc, 4000)).value();
+        raw_send(s, raw_frame(2, 2, 0, &kEcho, nullptr, &rq.doc));
+        CHECK(raw_read(s, m) && m_type(m) == 3, "too_deep: the deep CALL is answered");
+        answered = Response::from_doc(m_doc(m)).is_ok();
+        raw_send(s, raw_frame(1, 0, 0, nullptr, nullptr, nullptr));
+        while (raw_read(s, m)) {}
+    }, "raw-client");
+    r2.run();
+    CHECK(answered && depth_seen == 4000, "too_deep: a peer's document 4000 deep reaches the handler whole");
+    std::printf("  [ok] test_too_deep\n");
+}
+
+// ---------------------------------------------------------------------------
+// caller: the Request's METADATA (4), a record of action 1, timeout_ms 2, user 3,
+// digest 4 (u8 array of 32), read on the wire by a raw server and through
+// CallerInfo::of by a Session server; HRPC DENIED (4) and CHANGED (5) reach the caller.
+// ---------------------------------------------------------------------------
+static void test_caller() {
+    const uint16_t port = kBasePort + 14;
+    CallerInfo who;
+    who.action = "act-17";
+    who.timeout_ms = 2500;
+    who.user = "alice";
+    who.digest.emplace();
+    for (int i = 0; i < 32; ++i) (*who.digest)[i] = uint8_t(0xA0 + i);
+    {   // the wire, by hand
+        Reactor reactor;
+        bool seen = false;
+        reactor.spawn([&] {
+            auto l = TcpSocket::listen_on("127.0.0.1", port).value();
+            auto s = l.accept().value();
+            std::vector<uint8_t> m;
+            CHECK(raw_read(s, m) && m_type(m) == 0, "caller: the client's start");
+            raw_send(s, raw_start(2, 65536));
+            CHECK(raw_read(s, m) && m_type(m) == 2, "caller: the CALL");
+            auto rq = m_doc(m);
+            auto map = rq.root_object().as_tiny_map();
+            CHECK(map.has_key(4), "caller: METADATA is field 4");
+            logos::writ::TinyMapView md(map.get(4), rq.holder());
+            CHECK(logos::writ::Object(md.get(1), rq.holder()).as_string().view() == "act-17", "caller: action, field 1");
+            CHECK(int_of(rq, md, 2) == 2500, "caller: timeout_ms, field 2");
+            CHECK(logos::writ::Object(md.get(3), rq.holder()).as_string().view() == "alice", "caller: user, field 3");
+            logos::writ::Object d(md.get(4), rq.holder());
+            CHECK(d.kind_code() == logos::writ::tc::ARRAY_U8, "caller: digest, field 4, a u8 array");
+            const auto* a = reinterpret_cast<const logos::writ::TypedArray<uint8_t>*>(d.tagged().resolve());
+            CHECK(a->size() == 32 && a->data()[0] == 0xA0 && a->data()[31] == 0xA0 + 31, "caller: 32 bytes");
+            seen = true;
+            auto rs = Response::error("this caller may not", ErrorType::Hrpc, HrpcErrors::Denied).value();
+            raw_send(s, raw_frame(3, m_call(m), 0, nullptr, nullptr, &rs.doc));
+            while (raw_read(s, m)) {}
+        }, "raw-server");
+        reactor.spawn([&] {
+            Session session(TcpSocket::connect_to("127.0.0.1", port).value(), SessionSide::Client);
+            Scheduler::current()->spawn([&session] { session.run(); }, "reader");
+            session.start().value();
+            auto rq = Request::make().value();
+            who.put_into(rq).value();
+            auto rs = session.call(kEcho, std::move(rq)).value();
+            CHECK(!rs.is_ok() && rs.error_type() == ErrorType::Hrpc && rs.hrpc_error() == HrpcErrors::Denied,
+                  "caller: DENIED reaches the caller");
+            session.close();
+        }, "client");
+        reactor.run();
+        CHECK(seen, "caller: the raw server read the metadata");
+    }
+    {   // CallerInfo::of on a Session server; CHANGED back
+        Reactor reactor;
+        CallerInfo got, none;
+        reactor.spawn([&] {
+            auto l = TcpSocket::listen_on("127.0.0.1", uint16_t(port + 1)).value();
+            Session session(l.accept().value(), SessionSide::Server);
+            session.endpoints().add(kEcho, [&](Context& ctx) noexcept -> Response {
+                auto ci = CallerInfo::of(ctx.request());
+                if (ci.empty()) { none = ci; return Response::ok().value(); }
+                got = ci;
+                return Response::error("the interface is another one", ErrorType::Hrpc, HrpcErrors::Changed).value();
+            }).value();
+            session.run();
+        }, "server");
+        reactor.spawn([&] {
+            Session session(TcpSocket::connect_to("127.0.0.1", uint16_t(port + 1)).value(), SessionSide::Client);
+            Scheduler::current()->spawn([&session] { session.run(); }, "reader");
+            session.start().value();
+            auto rq = Request::make().value();
+            who.put_into(rq).value();
+            auto rs = session.call(kEcho, std::move(rq)).value();
+            CHECK(!rs.is_ok() && rs.hrpc_error() == HrpcErrors::Changed, "caller: CHANGED reaches the caller");
+            CHECK(session.call(kEcho, Request::make().value()).value().is_ok(), "caller: no metadata reads empty");
+            session.close();
+        }, "client");
+        reactor.run();
+        CHECK(got.action == "act-17" && got.timeout_ms == 2500 && got.user == "alice" && got.digest == who.digest,
+              "caller: CallerInfo::of reads what put_into wrote");
+    }
+    std::printf("  [ok] test_caller\n");
+}
+
 int main() {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     std::printf("=== HRPC protocol version 2 ===\n");
@@ -559,6 +761,8 @@ int main() {
     test_overrun_badcredit();
     test_limit();
     test_malformed();
+    test_too_deep();
+    test_caller();
     std::printf("=== all tests passed ===\n");
     return 0;
 }

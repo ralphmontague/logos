@@ -25,7 +25,12 @@ namespace logos::reactor {
 
 class StackPool {
 public:
-    static constexpr size_t kDefaultStackSize = 256 * 1024;  // 256 KB
+    // 16 MiB, as Memoria's reactor (FIBER_STACK_SIZE): Writ's checks and copies recurse
+    // once a level, to 4096 levels (the depth HRPC carries), about 300 bytes a level;
+    // with 256 KiB a peer's document 1000 deep overflowed the session's reader in
+    // check_image. The stack is mmap'd and touched lazily: what a fiber does not use
+    // costs address space, not memory.
+    static constexpr size_t kDefaultStackSize = 16 * 1024 * 1024;
 
     explicit StackPool(size_t stack_size = kDefaultStackSize) noexcept;
     ~StackPool() noexcept;
