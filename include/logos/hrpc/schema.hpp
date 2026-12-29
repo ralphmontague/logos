@@ -307,8 +307,13 @@ struct StreamMessage {
 //                              (it then closes)
 // ---------------------------------------------------------------------------
 
-// The channel window this side offers by default (Memoria ProtocolConfigDefaults).
-inline constexpr uint64_t DEFAULT_CHANNEL_BUFFER_SIZE = 64 * 1024;
+// The channel window this side offers by default (field 1, required both here and
+// in Memoria). Larger than Memoria's default of 64 KiB: with
+// 64 KiB a sender of 64 KiB chunks waited for credit half the time (loopback, ARRAY_U8
+// documents: 1950 MiB/s at 64 KiB, 3350 at 4 MiB, raw TCP 4140). The session's window
+// is the smaller side's, so a peer that offers 64 KiB still gets 64 KiB; the cost is
+// receive-side memory, a window per open channel.
+inline constexpr uint64_t DEFAULT_CHANNEL_BUFFER_SIZE = 1024 * 1024;
 // The peer's calls this side runs at once by default; 0 turns the limit off.
 inline constexpr uint64_t DEFAULT_MAX_CONCURRENT_CALLS = 100;
 

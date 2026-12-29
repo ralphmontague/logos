@@ -14,6 +14,7 @@
 //              (window, features 0, call limit); the window is the smaller side's;
 //              an unknown endpoint answers an HRPC error record (type 1, code 0, no
 //              field 4).
+//   defaults   this side offers a 1 MiB window; the smaller side's wins.
 //   version    a version-1 client gets the server's start, then the close, and the
 //              server fails with unsupported; a Session client refuses a version-1
 //              server the same way.
@@ -197,6 +198,39 @@ static void test_start() {
     reactor.run();
     CHECK(done, "start");
     std::printf("  [ok] test_start\n");
+}
+
+// ---------------------------------------------------------------------------
+// defaults: this side offers 1 MiB, and the window is the smaller side's: Memoria's
+// default 64 KiB against it is 64 KiB, 4 MiB is 1 MiB.
+// ---------------------------------------------------------------------------
+static void test_defaults() {
+    const uint16_t port = kBasePort + 11;   // malformed takes +8..+10
+    for (int variant = 0; variant < 2; ++variant) {
+        Reactor reactor;
+        uint64_t window = 0;
+        reactor.spawn([&] {
+            auto l = TcpSocket::listen_on("127.0.0.1", uint16_t(port + variant)).value();
+            Session session(l.accept().value(), SessionSide::Server);
+            session.run();
+            window = session.channel_window();
+        }, "server");
+        reactor.spawn([&] {
+            auto s = TcpSocket::connect_to("127.0.0.1", uint16_t(port + variant)).value();
+            auto meta = int_record({{1, variant ? 4 << 20 : 64 << 10}, {2, 0}});
+            raw_send(s, raw_frame(0, 2, 0, nullptr, nullptr, &meta));
+            std::vector<uint8_t> m;
+            CHECK(raw_read(s, m) && m_type(m) == 0, "defaults: the server's start");
+            auto sm = m_doc(m);
+            CHECK(int_of(sm, sm.root_object().as_tiny_map(), 1) == 1 << 20, "defaults: this side offers 1 MiB");
+            raw_send(s, raw_frame(1, 0, 0, nullptr, nullptr, nullptr));
+            while (raw_read(s, m)) {}
+        }, "raw-client");
+        reactor.run();
+        CHECK(window == (variant ? 1u << 20 : 64u << 10),
+              variant ? "defaults: 4 MiB against 1 MiB is 1 MiB" : "defaults: 64 KiB against 1 MiB is 64 KiB");
+    }
+    std::printf("  [ok] test_defaults\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -518,6 +552,7 @@ int main() {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     std::printf("=== HRPC protocol version 2 ===\n");
     test_start();
+    test_defaults();
     test_version();
     test_window();
     test_credit();
