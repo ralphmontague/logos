@@ -67,6 +67,12 @@ std::span<const uint8_t> bytes(const std::vector<uint64_t>& w) {
     return {reinterpret_cast<const uint8_t*>(w.data()), w.size() * 8};
 }
 
+// An error's code as its type reads it: an HRPC code, or another type's own.
+std::string code_text(ErrorType type, int64_t code) {
+    if (type == ErrorType::Hrpc) return std::format("HRPC code {}", code);
+    return std::format("error type {}, code {}", int(type), code);
+}
+
 std::string_view err_name(const logos::Err& e) {
     using logos::idl::ErrCode;
     for (auto [c, n] : {std::pair{ErrCode::transport, "transport"}, {ErrCode::no_command, "no_command"},
@@ -79,7 +85,7 @@ std::string_view err_name(const logos::Err& e) {
 // What went wrong with a call, for its line.
 std::string why(InterfaceChannel& ch, const logos::Err& e) {
     std::string s(err_name(e));
-    if (ch.last_refusal()) s += std::format(" (HRPC code {}: {})", int(ch.last_refusal()->code), ch.last_refusal()->why);
+    if (const auto& r = ch.last_refusal()) s += std::format(" ({}: {})", code_text(r->type, r->code), r->why);
     return s;
 }
 
@@ -148,7 +154,7 @@ std::optional<T> reply_value(const Response& rs) {
 }
 
 std::string refusal_of(const Response& rs) {
-    return std::format("refused (HRPC code {}: {})", int(rs.hrpc_error()), rs.error_description());
+    return std::format("refused ({}: {})", code_text(rs.error_type(), int64_t(rs.hrpc_error())), rs.error_description());
 }
 
 int usage(const char* me) {

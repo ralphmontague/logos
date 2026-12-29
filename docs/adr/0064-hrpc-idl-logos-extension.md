@@ -123,7 +123,7 @@ schema Scan<C: CtrSpec> : code(..) { from: C::Key = 1, limit: u32 = 2, reverse: 
 | I8 | Differential gate: the same command stream against Canon and Memoria/C++ | identical result documents |
 | I9 | Java (or another erased-generics) backend | per-instantiation classes behind an interface |
 | I10 | `logos.idl.Describe`: a peer asks a server for the descriptions of its interfaces by a call, and checks a kept one by its digest | DONE: stdlib/mem/core/idl/describe.logos; pass/idl_describe_logos + logos_09_idl_describe; logos_09_idl_digest (same image every way, Describe's digest pinned, include/logos/idl/describe.hpp fresh, writ_exerciser_idl_describe) |
-| I11 | Interfaces over HRPC as Memoria binds them (its reeve-services-design §4): the root at the endpoint of its name, a Ref its endpoint, the command in PARAMETERS and the reply in RESULT, `In`/`Out` the call's channels; a Logos method's channels at run time | DONE: include/logos/hrpc/interface.hpp, src/hrpc/interface.cpp; `Out::push`/`In::next` in logos.lang.idl; examples/idl_interop + logos_09_idl_interop_demo; hrpc_exerciser_streaming T01d/T02c (the channel counts as Memoria's) |
+| I11 | Interfaces over HRPC as Memoria binds them (its reeve-services-design §4): the root at the endpoint of its name, a Ref its endpoint, the command in PARAMETERS and the reply in RESULT, `In`/`Out` the call's channels; a Logos method's channels at run time | DONE: include/logos/hrpc/interface.hpp, src/hrpc/interface.cpp; `Out::push`/`In::next` in logos.lang.idl; examples/idl_interop + logos_09_idl_interop_demo; hrpc_exerciser_streaming T01d/T02c (the channel counts as Memoria's), hrpc_exerciser_v2 (the close codes as Memoria's) |
 
 ## I1 as built
 
@@ -574,6 +574,17 @@ must outlive the borrowed view.
   Memoria's would have opened a call's streams the wrong way. The keys are now Memoria's, and the
   accessors (`Request::input_channels()`, `Session::call`'s arguments) keep their names for the
   handler. hrpc_exerciser_streaming checks the keys on the wire: T01d and T02c fail without the fix.
+- **Found by Memoria's first run, and fixed: the four codes of a channel's close were the other
+  way round.** Memoria names the channel of the message's RECEIVER. The writer of a channel ends it
+  with 6 (call side) or 7 (context side), "your input ends". Its reader leaves it with 8 or 9,
+  "stop sending". Ours had 6/7 as "reads no more" and 8/9 as "ends". So an `Out` of ours ended
+  with a 9 that Memoria took for a channel the call does not have, and our handler of an `In`
+  never saw Memoria's end. `MessageType` keeps its names with Memoria's numbers.
+  hrpc_exerciser_v2's raw peer, built from Memoria's description, now ends with 6 and 7. With the
+  old numbers it fails ("window: CALL_CHANNEL_MESSAGE on 0"). The credits, 10 and 11, already
+  agreed. With the swap, msqld against the server and the client against a service of Memoria's
+  agreed on everything (Memoria, 2026-12-29: 115 checks, among them 200 000-item streams, 3 MB
+  chunks, 160 streams at once and a server stopped and killed mid-stream).
 - **Found and fixed: a session freed under its own fibers.** A caller that closed its session
   and returned destroyed it while the reader fiber was still in `run()`'s end. A server whose
   peer left while a handler waited for the call's input channel destroyed the session when `run()`

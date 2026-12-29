@@ -79,10 +79,14 @@ enum class MessageType : uint8_t {
     Return                =  3,
     CallChannelMessage    =  4,
     ContextChannelMessage =  5,
-    CallCloseInput        =  6,
-    ContextCloseInput     =  7,
-    CallCloseOutput       =  8,
-    ContextCloseOutput    =  9,
+    // A channel's close, named as Memoria names it, for the channel of the message's
+    // RECEIVER (runtimes/hrpc_impl_output_channel.cpp, reactor/hrpc/input_channel.cpp):
+    // the writer of a channel ends it with *CloseOutput, "your input ends" to the
+    // peer (6, 7); its reader leaves it with *CloseInput, "stop sending" (8, 9).
+    CallCloseOutput       =  6,   // Memoria CALL_CLOSE_INPUT_CHANNEL: the call side ends a channel it writes
+    ContextCloseOutput    =  7,   // Memoria CONTEXT_CLOSE_INPUT_CHANNEL: the context side ends one
+    CallCloseInput        =  8,   // Memoria CALL_CLOSE_OUTPUT_CHANNEL: the call side reads no more
+    ContextCloseInput     =  9,   // Memoria CONTEXT_CLOSE_OUTPUT_CHANNEL: the context side reads no more
     // Channel credit (version 2; BUFFER_RESET in version 1): a message of only a
     // header whose CREDIT field is the total of framed bytes the sender of the
     // credit has consumed from the channel. CallChannelCredit is sent by the call's

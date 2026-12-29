@@ -312,7 +312,7 @@ static void test_window() {
         uint64_t got = 0, credited = 0;
         while (true) {
             CHECK(raw_read(s, m), "window: a channel message");
-            if (m_type(m) == 8) break;   // CALL_CLOSE_OUTPUT_CHANNEL
+            if (m_type(m) == 6) break;   // Memoria CALL_CLOSE_INPUT_CHANNEL: the client's channel ends
             CHECK(m_type(m) == 4 && m_call(m) == call && m_ch(m) == 0, "window: CALL_CHANNEL_MESSAGE on 0");
             ++received;
             got += m.size();
@@ -389,7 +389,7 @@ static void test_credit() {
             sent += f.size();
             raw_send(s, f);
         }
-        raw_send(s, raw_frame(9, call, 0, nullptr, nullptr, nullptr));   // CONTEXT_CLOSE_OUTPUT
+        raw_send(s, raw_frame(7, call, 0, nullptr, nullptr, nullptr));   // Memoria CONTEXT_CLOSE_INPUT_CHANNEL: ours ends
         auto ok = Response::ok().value();
         raw_send(s, raw_frame(3, call, 0, nullptr, nullptr, &ok.doc));
         // Credits still in flight, then the close.

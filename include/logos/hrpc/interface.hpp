@@ -180,10 +180,15 @@ private:
 
 // ---- an IDL channel over a session (logos-idl's clients)
 
-// What the server said when it did not run a call: its HRPC code and why.
+// What the server said when it did not run a call: the error's type, its code, and
+// why. The code is one of HrpcErrors only when the type is ErrorType::Hrpc; another
+// type's code is that type's own (a Memoria error's, say).
 struct Refusal {
-    HrpcErrors  code = HrpcErrors::Other;
+    ErrorType   type = ErrorType::Unknown;
+    int64_t     code = int64_t(HrpcErrors::Other);
     std::string why;
+
+    bool is_hrpc(HrpcErrors c) const noexcept { return type == ErrorType::Hrpc && code == int64_t(c); }
 };
 
 // The IDL errors of a refusal: no such object for InvalidEndpoint, no such command
@@ -210,9 +215,8 @@ public:
 
     // A refused response's IDL error, noted.
     logos::Err refused_error(const Response& rs) {
-        refusal_ = Refusal{rs.hrpc_error(), std::string(rs.error_description())};
-        if (rs.error_type() == ErrorType::Hrpc && rs.hrpc_error() == HrpcErrors::InvalidEndpoint)
-            return logos::err(logos::idl::ErrCode::no_object);
+        refusal_ = Refusal{rs.error_type(), int64_t(rs.hrpc_error()), std::string(rs.error_description())};
+        if (refusal_->is_hrpc(HrpcErrors::InvalidEndpoint)) return logos::err(logos::idl::ErrCode::no_object);
         if (refusal_->why == "no such command") return logos::err(logos::idl::ErrCode::no_command);
         return logos::err(logos::idl::ErrCode::transport);
     }
