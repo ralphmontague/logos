@@ -3,11 +3,13 @@
 // Writ's walks as deep as their data (series writ-heap-stack): below their first
 // levels they go on a stack in the heap (logos/core/heap_stack.hpp), so a document
 // 100,000 deep is copied on a thread of 64 KiB of stack; a limit in bytes
-// (stack_limit) or of depth (max_depth) refuses it as too_deep. check_image's are in
-// writ_exerciser_image_check.
+// (stack_limit) or of depth (max_depth) refuses it as too_deep. Equality, order, hash
+// and check keep the depth of Writ/Logos (4096, where a cycle ends), their walks in
+// the heap below their first levels too. check_image's are in writ_exerciser_image_check.
 #include <logos/writ/clone.hpp>
 #include <logos/writ/document.hpp>
 #include <logos/writ/image_check.hpp>
+#include <logos/writ/semantics.hpp>
 #include <logos/writ/view.hpp>
 
 #include <pthread.h>
@@ -76,6 +78,25 @@ int main() {
         auto r = compactify(chain(4097), m);
         expect(!r && r.error().code() == uint64_t(ErrCode::too_deep), "and refuses 4097, too_deep");
         expect(compactify(chain(4097)).has_value(), "without max_depth 4097 are copied");
+    }
+    {   // equality, order, hash and check of 4000 levels, on 64 KiB of stack
+        const auto a = chain(4000);
+        auto b = compactify(a).value();
+        bool eq = false, ne = true, chk = false, ord = false, past = true; uint64_t ha = 0, hb = 1;
+        on_small_stack([&] {
+            eq = writ_equal(a.root(), b.root());
+            const auto c = chain(3999);
+            ne = writ_equal(a.root(), c.root());
+            chk = writ_check(a.root());
+            const auto o = writ_order(a.root(), b.root());
+            ord = o && *o == 0;
+            ha = writ_hash(a.root()); hb = writ_hash(b.root());
+            past = writ_check(chain(5000).root());
+        });
+        expect(eq && !ne, "writ_equal of 4000 levels on 64 KiB of stack: equal to its copy, not to 3999");
+        expect(ord, "writ_order of 4000 levels: 0 with its copy");
+        expect(ha == hb, "writ_hash of 4000 levels: its copy's");
+        expect(chk && !past, "writ_check of 4000 levels: sound; 5000 past its depth, as Writ/Logos");
     }
     {   // an array that holds itself: the copy holds itself
         auto d = WritCtr::make(4096).value();
