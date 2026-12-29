@@ -89,11 +89,15 @@ A side with `max_concurrent_calls` *N* runs at most *N* handlers at once. When a
 
 ### Errors
 
-An error `Response` is a record: `STATUS_CODE` 1 (error), and `ERROR` 3, a record of `TYPE` 1 (`ErrorType`: Memoria 0, HRPC 1, Boost 2, C++ std 3, C++ system 4, unknown 5), `DESCRIPTION` 2 and, for an HRPC error, `CODE` 3 (`HrpcErrors`: invalid endpoint 0, other 1, refused 2, limit 3). A CALL to an endpoint nobody registered answers HRPC / invalid endpoint. The endpoint ID field 4 of Memoria's record is left out: a name-derived ID is not a valid Memoria UID256.
+An error `Response` is a record: `STATUS_CODE` 1 (error), and `ERROR` 3, a record of `TYPE` 1 (`ErrorType`: Memoria 0, HRPC 1, Boost 2, C++ std 3, C++ system 4, unknown 5), `DESCRIPTION` 2 and, for an HRPC error, `CODE` 3 (`HrpcErrors`: invalid endpoint 0, other 1, refused 2, limit 3, denied 4, changed 5). Invalid endpoint, refused, limit, denied and changed say the call was **not run**, so a caller may try it again; other is any other failure, after the handler ran included. A CALL to an endpoint nobody registered answers HRPC / invalid endpoint. A handler's response that cannot be sent (no document, nested too deep, too large) is answered HRPC / other with a description in its place: the caller never waits for a RETURN that does not come.
+
+### Request metadata
+
+A `Request`'s field 4, `METADATA`, is a record of what the caller tells of itself (`CallerInfo`, Memoria's), every field optional: 1 `action` (a string, the same for all tries of one thing), 2 `timeout_ms` (till the caller gives up), 3 `user` (a string: who it says it is), 4 `digest` (a `u8` array of 32: the SHA-256 of the interface description its command was made by). `CallerInfo::put_into(rq)` writes it, `CallerInfo::of(rq)` reads it; a field of another kind reads as absent. Denied answers a caller that may not make the call; changed, only a caller that sent a digest, when the interface is another one. The endpoint ID field 4 of Memoria's record is left out: a name-derived ID is not a valid Memoria UID256.
 
 ### Limits
 
-A message larger than `max_message_bytes` (default 64 MiB, at most 256 MiB) ends the session. Session sockets set `TCP_NODELAY`: HRPC writes small messages back to back, and with Nagle's algorithm a CALL waited for the ACK of the one before it, which the peer sent only with a `Return`.
+A message larger than `max_message_bytes` (default 64 MiB, at most 256 MiB) ends the session. A document's values may be nested 4096 deep, as deep as Writ copies: a deeper one does not go (`call_async` and `push` return `too_deep` to the sender, the session goes on), and a peer's deeper image fails `check_image` (parse error). Writ's check and copy recurse once a level; fiber stacks are 16 MiB, as Memoria's, so that 4096 levels fit (with 256 KiB a peer's document 1000 deep overflowed the reader). Session sockets set `TCP_NODELAY`: HRPC writes small messages back to back, and with Nagle's algorithm a CALL waited for the ACK of the one before it, which the peer sent only with a `Return`.
 
 ## Endpoint Identification
 

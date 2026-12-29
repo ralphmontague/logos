@@ -418,7 +418,24 @@ logos::expected<void> Session::send_credit(MessageType type, CallID call_id, Cha
 // ---------------------------------------------------------------------------
 
 logos::expected<void> Session::send_return(CallID call_id, Response response) noexcept {
-    return send_message(MessageType::Return, call_id, nullptr, 0, &response.doc);
+    auto f = frame(MessageType::Return, call_id, nullptr, 0, &response.doc);
+    if (!f || response.doc.is_null()) {
+        // The handler ran; only its response cannot go: no document, values nested
+        // deeper than Writ copies (too_deep), or larger than a message may be. The
+        // caller gets an error in its place, never silence (it would wait for ever):
+        // HRPC / OTHER, as Memoria agreed, since the codes that say the call was not
+        // run (INVALID_ENDPOINT, REFUSED, LIMIT, DENIED, CHANGED) would let it retry.
+        const char* why = response.doc.is_null()
+            ? "HRPC: the handler gave no response"
+            : f.error().code() == uint64_t(logos::writ::ErrCode::too_deep)
+                ? "HRPC: the values of the response are nested too deep"
+                : "HRPC: the response cannot be sent (larger than a message may be)";
+        LOGOS_TRY(auto er, Response::error(why, ErrorType::Hrpc, HrpcErrors::Other));
+        f = frame(MessageType::Return, call_id, nullptr, 0, &er.doc);
+        if (!f) return std::unexpected(std::move(f.error()));
+    }
+    auto b = f->bytes();
+    return send_raw(b.data(), b.size());
 }
 
 // ---------------------------------------------------------------------------

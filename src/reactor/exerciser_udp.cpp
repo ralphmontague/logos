@@ -6,14 +6,17 @@
 #include <logos/reactor/udp_socket.hpp>
 #include <logos/verification/assert.hpp>
 #include <logos/verification/trace.hpp>
+#include "exerciser_ports.hpp"
 
 #include <print>
 #include <string>
 #include <vector>
 
 using namespace logos::reactor;
+using namespace logos::reactor::exerciser_ports;
 
-static constexpr uint16_t kUdpBase = 55400;
+// Socket ids (exerciser_ports.hpp), not ports: the kernel picks the ports.
+static constexpr uint16_t kUdpBase = 0;
 
 // ---------------------------------------------------------------------------
 // Test 1: echo server — single round-trip (unconnected)
@@ -25,7 +28,7 @@ static void test_udp_echo_single() {
     Reactor reactor;
 
     reactor.spawn([&]() {
-        auto server = UdpSocket::bind_to("127.0.0.1", kUdpBase).get();
+        auto server = bind_at("127.0.0.1", kUdpBase).get();
         char buf[256];
         UdpEndpoint from;
         int n = server.recv_from(buf, sizeof(buf), from).get();
@@ -35,8 +38,8 @@ static void test_udp_echo_single() {
 
     reactor.spawn([&]() {
         Scheduler::current()->yield();
-        auto sock = UdpSocket::bind_to("127.0.0.1", kUdpBase + 1).get();
-        auto server_ep = UdpEndpoint::make("127.0.0.1", kUdpBase).get();
+        auto sock = bind_at("127.0.0.1", kUdpBase + 1).get();
+        auto server_ep = UdpEndpoint::make("127.0.0.1", port_of(kUdpBase)).get();
         sock.send_to(payload.data(), payload.size(), server_ep).get();
         char buf[256];
         UdpEndpoint from;
@@ -63,7 +66,7 @@ static void test_udp_connected() {
     Reactor reactor;
 
     reactor.spawn([&]() {
-        auto server = UdpSocket::bind_to("127.0.0.1", kUdpBase + 2).get();
+        auto server = bind_at("127.0.0.1", kUdpBase + 2).get();
         char buf[256];
         UdpEndpoint from;
         int n = server.recv_from(buf, sizeof(buf), from).get();
@@ -73,7 +76,7 @@ static void test_udp_connected() {
 
     reactor.spawn([&]() {
         Scheduler::current()->yield();
-        auto sock = UdpSocket::connect_to("127.0.0.1", kUdpBase + 2).get();
+        auto sock = udp_connect_at(kUdpBase + 2).get();
         sock.send(payload.data(), payload.size()).get();
         char buf[256];
         int n = sock.recv(buf, sizeof(buf)).get();
@@ -99,7 +102,7 @@ static void test_udp_multi_datagram() {
     Reactor reactor;
 
     reactor.spawn([&]() {
-        auto server = UdpSocket::bind_to("127.0.0.1", kUdpBase + 3).get();
+        auto server = bind_at("127.0.0.1", kUdpBase + 3).get();
         for (int i = 0; i < N; ++i) {
             char buf[8];
             UdpEndpoint from;
@@ -111,8 +114,8 @@ static void test_udp_multi_datagram() {
 
     reactor.spawn([&]() {
         Scheduler::current()->yield();
-        auto sock = UdpSocket::bind_to("0.0.0.0", kUdpBase + 4).get();
-        auto server_ep = UdpEndpoint::make("127.0.0.1", kUdpBase + 3).get();
+        auto sock = bind_at("0.0.0.0", kUdpBase + 4).get();
+        auto server_ep = UdpEndpoint::make("127.0.0.1", port_of(kUdpBase + 3)).get();
         for (int i = 0; i < N; ++i) {
             uint32_t val = static_cast<uint32_t>(i);
             sock.send_to(&val, sizeof(val), server_ep).get();

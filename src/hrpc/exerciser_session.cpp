@@ -8,6 +8,7 @@
 #include <logos/verification/assert.hpp>
 
 #include <logos/writ/type_doc.hpp>
+#include "../reactor/exerciser_ports.hpp"
 
 #include <fstream>
 #include <map>
@@ -17,8 +18,10 @@
 
 using namespace logos::hrpc;
 using namespace logos::reactor;
+using namespace logos::reactor::exerciser_ports;
 
-static constexpr uint16_t kBasePort = 57000;
+// Listener ids (exerciser_ports.hpp), not ports: the kernel picks the ports.
+static constexpr uint16_t kBasePort = 0;
 
 static const EndpointID kEchoEndpoint = [] {
     EndpointID id{};
@@ -41,7 +44,7 @@ static void test_echo_rq() {
     Reactor reactor;
 
     reactor.spawn([&]() {
-        auto listener = TcpSocket::listen_on("127.0.0.1", port).get();
+        auto listener = listen_at(port).get();
         auto conn     = listener.accept().get();
 
         Session session(std::move(conn), SessionSide::Server);
@@ -55,7 +58,7 @@ static void test_echo_rq() {
     }, "server");
 
     reactor.spawn([&]() {
-        Session session(TcpSocket::connect_to("127.0.0.1", port).get(), SessionSide::Client);
+        Session session(connect_at(port).get(), SessionSide::Client);
         Scheduler::current()->spawn([&session]() { session.run(); }, "reader");
         session.start().get();
 
@@ -86,7 +89,7 @@ static void test_multi_rq() {
     Reactor reactor;
 
     reactor.spawn([&]() {
-        auto listener = TcpSocket::listen_on("127.0.0.1", port).get();
+        auto listener = listen_at(port).get();
         auto conn     = listener.accept().get();
 
         Session session(std::move(conn), SessionSide::Server);
@@ -99,7 +102,7 @@ static void test_multi_rq() {
     }, "server");
 
     reactor.spawn([&]() {
-        Session session(TcpSocket::connect_to("127.0.0.1", port).get(), SessionSide::Client);
+        Session session(connect_at(port).get(), SessionSide::Client);
         Scheduler::current()->spawn([&session]() { session.run(); }, "reader");
         session.start().get();
 
@@ -134,7 +137,7 @@ static void test_bidirectional() {
     Reactor reactor;
 
     reactor.spawn([&]() {
-        auto listener = TcpSocket::listen_on("127.0.0.1", port).get();
+        auto listener = listen_at(port).get();
         auto conn     = listener.accept().get();
 
         Session session(std::move(conn), SessionSide::Server);
@@ -161,7 +164,7 @@ static void test_bidirectional() {
     }, "server");
 
     reactor.spawn([&]() {
-        Session session(TcpSocket::connect_to("127.0.0.1", port).get(), SessionSide::Client);
+        Session session(connect_at(port).get(), SessionSide::Client);
 
         session.endpoints().add(kPingEndpoint,
             [](Context& ctx) noexcept -> Response {
@@ -199,7 +202,7 @@ static void test_unknown_endpoint() {
     Reactor reactor;
 
     reactor.spawn([&]() {
-        auto listener = TcpSocket::listen_on("127.0.0.1", port).get();
+        auto listener = listen_at(port).get();
         auto conn     = listener.accept().get();
 
         Session session(std::move(conn), SessionSide::Server);
@@ -208,7 +211,7 @@ static void test_unknown_endpoint() {
     }, "server");
 
     reactor.spawn([&]() {
-        Session session(TcpSocket::connect_to("127.0.0.1", port).get(), SessionSide::Client);
+        Session session(connect_at(port).get(), SessionSide::Client);
         Scheduler::current()->spawn([&session]() { session.run(); }, "reader");
         session.start().get();
 
@@ -271,7 +274,7 @@ static std::string schema_session(uint16_t port, const std::string& client_schem
     auto client_doc = image_doc(client_schema);
 
     reactor.spawn([&]() {
-        auto listener = TcpSocket::listen_on("127.0.0.1", port).get();
+        auto listener = listen_at(port).get();
         auto conn     = listener.accept().get();
         Session session(std::move(conn), SessionSide::Server);
         session.add_schema(logos::writ::TypeDoc::of(server_doc.root()), server_doc.root()).get();
@@ -285,7 +288,7 @@ static std::string schema_session(uint16_t port, const std::string& client_schem
     }, "server");
 
     reactor.spawn([&]() {
-        Session session(TcpSocket::connect_to("127.0.0.1", port).get(), SessionSide::Client);
+        Session session(connect_at(port).get(), SessionSide::Client);
         session.add_schema(logos::writ::TypeDoc::of(client_doc.root()), client_doc.root()).get();
         Scheduler::current()->spawn([&session]() { session.run(); }, "reader");
         auto st = session.start();

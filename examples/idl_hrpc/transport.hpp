@@ -22,7 +22,9 @@ using Bytes = logos::idl::Wire<std::span<const uint8_t>>;
 
 inline const EndpointID kCall = [] { EndpointID id{}; id[0] = 0x1d; id[1] = 0x1c; return id; }();
 inline const EndpointID kBootstrap = [] { EndpointID id{}; id[0] = 0x1d; id[1] = 0xb0; return id; }();
-inline constexpr logos::NamedCode<uint8_t> OBJECT{"OBJECT", 4};
+// Not 4: Memoria's Request has fields 1-4, and 4 is `metadata` (CallerInfo); the demo's
+// own field stays clear of the protocol's.
+inline constexpr logos::NamedCode<uint8_t> OBJECT{"OBJECT", 16};
 
 inline std::array<uint8_t, 32> id_bytes(const logos::idl::ObjectId& id) noexcept {
     std::array<uint8_t, 32> b{};

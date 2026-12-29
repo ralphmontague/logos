@@ -6,14 +6,17 @@
 #include <logos/reactor/tcp_socket.hpp>
 #include <logos/verification/assert.hpp>
 #include <logos/verification/trace.hpp>
+#include "exerciser_ports.hpp"
 
 #include <print>
 #include <string>
 #include <vector>
 
 using namespace logos::reactor;
+using namespace logos::reactor::exerciser_ports;
 
-static constexpr uint16_t kBasePort = 54321;
+// Listener ids (exerciser_ports.hpp), not ports: the kernel picks the ports.
+static constexpr uint16_t kBasePort = 0;
 
 static void test_echo_single() {
     LOGOS_TRACE("reactor.net.echo.single", "start", "");
@@ -24,7 +27,7 @@ static void test_echo_single() {
     Reactor reactor;
 
     reactor.spawn([&]() {
-        auto server = TcpSocket::listen_on("127.0.0.1", port).get();
+        auto server = listen_at(port).get();
         auto client = server.accept().get();
         char buf[256];
         int n = client.read(buf, sizeof(buf)).get();
@@ -34,7 +37,7 @@ static void test_echo_single() {
 
     reactor.spawn([&]() {
         Scheduler::current()->yield();
-        auto sock = TcpSocket::connect_to("127.0.0.1", port).get();
+        auto sock = connect_at(port).get();
         sock.write_all(payload.data(), payload.size()).get();
         char buf[256];
         int n = sock.read(buf, sizeof(buf)).get();
@@ -59,7 +62,7 @@ static void test_echo_multiple_clients() {
     Reactor reactor;
 
     reactor.spawn([&]() {
-        auto server = TcpSocket::listen_on("127.0.0.1", port).get();
+        auto server = listen_at(port).get();
         for (int i = 0; i < N; ++i) {
             auto client = server.accept().get();
             Scheduler::current()->spawn([c = std::move(client)]() mutable {
@@ -73,7 +76,7 @@ static void test_echo_multiple_clients() {
     for (int i = 0; i < N; ++i) {
         reactor.spawn([&, i]() {
             Scheduler::current()->yield();
-            auto sock = TcpSocket::connect_to("127.0.0.1", port).get();
+            auto sock = connect_at(port).get();
             std::string greeting = "client-" + std::to_string(i);
             sock.write_all(greeting.data(), greeting.size()).get();
             char buf[64];
@@ -102,7 +105,7 @@ static void test_streaming() {
     Reactor reactor;
 
     reactor.spawn([&]() {
-        auto server = TcpSocket::listen_on("127.0.0.1", port).get();
+        auto server = listen_at(port).get();
         auto client = server.accept().get();
         char buf[4];
         while (true) {
@@ -114,7 +117,7 @@ static void test_streaming() {
 
     reactor.spawn([&]() {
         Scheduler::current()->yield();
-        auto sock = TcpSocket::connect_to("127.0.0.1", port).get();
+        auto sock = connect_at(port).get();
         for (int i = 0; i < N; ++i) {
             uint32_t v = static_cast<uint32_t>(i);
             sock.write_all(&v, sizeof(v)).get();
