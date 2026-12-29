@@ -63,7 +63,7 @@ The client sends its `SessionStart` first; the server answers with its own. A ve
 
 | Key | Field | |
 |-----|-------|---|
-| 1 | `channel_buffer_size` | this side's receive window per channel, bytes; default 64 KiB |
+| 1 | `channel_buffer_size` | this side's receive window per channel, bytes; required; default here 1 MiB (Memoria's: 64 KiB) |
 | 2 | `features` | feature bits; 0 here |
 | 3 | `max_concurrent_calls` | calls this side runs at once; default 100, 0 or absent = no limit |
 | 4 | schemas | Logos: the IDL schema digests (reserved for Logos by Memoria) |
@@ -76,6 +76,12 @@ Each channel has a window: the smaller `channel_buffer_size` of the two sides. B
 - The sender may start a message while what it has sent less what it was credited is below the window; then it waits. A message that starts below the window goes whole, so up to window − 1 + one message may be in flight.
 - The receiver credits what its reader has *consumed* (popped), as an absolute total: a 24-byte message (`CallChannelCredit` or `ContextChannelCredit`, optional field `8`, no document), once the unreported consumption reaches half the window.
 - A message that starts at or past the window, or a credit that goes back or past the bytes sent, is a parse error.
+
+### Byte streams
+
+A stream of bytes is a channel of `&[u8]` (`In<&[u8]>`, `Out<&[u8]>` in an interface): each message a document whose data is a `u8` typed array (Writ `ARRAY_U8`, 2101). There is no raw mode and no layer above it; the application joins the chunks. The convention: chunk boundaries carry no meaning, a chunk is never empty, the channel's close ends the stream.
+
+Measured (loopback, one reactor, 64 KiB chunks): 1950 MiB/s in a 64 KiB window, 3350 MiB/s in 4 MiB, against 4140 MiB/s of raw TCP. The window, not the document, is what costs: 104 bytes of header and image a message (0.16 % at 64 KiB), and in a profile 78 % of the time is the kernel's copy, 13 % `memmove`. Hence the default window of 1 MiB.
 
 ### Calls in flight
 
