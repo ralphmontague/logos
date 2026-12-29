@@ -3,12 +3,18 @@
 // ADR 0062 R7f: Writ/C++ check_image over the cases of the Writ/Logos fixture
 // writ_r7_image_check (a user datatype with and without a hook, images not whole
 // words, chains of 4096..4098 arrays), built from the same bytes; its lines are
-// compared with that fixture's .expected. Plus the WritCtr overload: a sound
-// compactified document passes, a multi-chunk one is "not a single image".
+// compared with that fixture's .expected, the chains with max_depth 4096 (Writ/Logos
+// has that limit fixed). Plus, C++ alone: the WritCtr overload (a sound compactified
+// document passes, a multi-chunk one is "not a single image"); the walk in a heap
+// stack (series writ-heap-stack): without max_depth a chain of 100,000 arrays is
+// sound, checked on a thread of 64 KiB of stack; a small stack_limit refuses it,
+// with the path to where it stopped; max_depth refuses past its depth.
 #include <logos/writ/clone.hpp>
 #include <logos/writ/document.hpp>
 #include <logos/writ/image_check.hpp>
 #include <logos/writ/text_parser.hpp>
+
+#include <pthread.h>
 
 #include <cstdio>
 #include <cstring>
@@ -32,6 +38,25 @@ void show(const std::string& name, const std::optional<CheckFault>& f) {
 const char* refuse_200(void*, uint64_t code, const uint8_t*, size_t avail) { return code == 200 && avail >= 8 ? "user datum refused" : nullptr; }
 const char* accept_all(void*, uint64_t, const uint8_t*, size_t) { return nullptr; }
 std::string slurp(const char* p) { std::ifstream f(p); std::stringstream ss; ss << f.rdbuf(); return ss.str(); }
+// The root, then n arrays of one element in one another, the last holding null.
+std::vector<uint8_t> chain(size_t n) {
+    std::vector<uint8_t> c(8 + 40 * n, 0);
+    put(c, 0, 16);
+    for (size_t k = 0; k < n; ++k) {
+        const size_t obj = 16 + 40 * k;
+        c[obj - 1] = 100;
+        put(c, obj, 1); put(c, obj + 8, 1); put(c, obj + 16, 8); put(c, obj + 24, k + 1 < n ? 16 : 259);
+    }
+    return c;
+}
+template <typename F> void on_small_stack(F f) {
+    pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstacksize(&a, 64 * 1024);
+    pthread_t t;
+    pthread_create(&t, &a, [](void* p) -> void* { (*static_cast<F*>(p))(); return nullptr; }, &f);
+    pthread_join(t, nullptr); pthread_attr_destroy(&a);
+}
+int fails = 0;
+void expect(bool ok, const char* what) { if (!ok) { std::printf("FAIL: %s\n", what); ++fails; } }
 }
 
 int main(int argc, char** argv) {
@@ -44,15 +69,28 @@ int main(int argc, char** argv) {
     show("12 bytes", check_image(std::vector<uint8_t>(12, 0)));
     show("0 bytes", check_image(std::span<const uint8_t>()));
     for (size_t n = 4096; n <= 4098; ++n) {
-        std::vector<uint8_t> c(8 + 40 * n, 0);
-        put(c, 0, 16);
-        for (size_t k = 0; k < n; ++k) {
-            const size_t obj = 16 + 40 * k;
-            c[obj - 1] = 100;
-            put(c, obj, 1); put(c, obj + 8, 1); put(c, obj + 16, 8); put(c, obj + 24, k + 1 < n ? 16 : 259);
-        }
-        show("chain of " + std::to_string(n), check_image(c));
+        ImageCheckOpts o; o.max_depth = 4096;
+        show("chain of " + std::to_string(n), check_image(chain(n), o));
     }
+
+    // C++-only: the heap stack and its limits.
+    expect(!check_image(chain(4098)), "without max_depth a chain of 4098 is sound");
+    {
+        const auto deep = chain(100000);
+        std::optional<CheckFault> f = CheckFault{"", "not run"};
+        on_small_stack([&] { f = check_image(deep); });
+        expect(!f, "a chain of 100,000 is sound, on 64 KiB of the thread's stack");
+        ImageCheckOpts o; o.stack_limit = 1 << 20;
+        on_small_stack([&] { f = check_image(deep, o); });
+        expect(f && f->what == "nesting past the stack limit", "a stack_limit of 1 MiB refuses a chain of 100,000");
+        expect(f && f->path.size() > 3000 && f->path.size() < 3 * 100000 && f->path.rfind("$[0][0][0]", 0) == 0
+               && f->path.find_first_not_of("[0]", 1) == std::string::npos, "the limit's path goes down the chain to where it stopped");
+        ImageCheckOpts d; d.max_depth = 10;
+        f = check_image(chain(12), d);
+        expect(f && f->what == "nesting deeper than 10", "max_depth 10 refuses a chain of 12");
+        expect(!check_image(chain(11), d), "max_depth 10 lets a chain of 11 pass");
+    }
+    if (fails) return 6;
 
     // C++-only: the WritCtr overload.
     auto src = text_parse(R"({"a": [1, "two", {"b": null}], "c": 2.5})");

@@ -374,6 +374,12 @@ struct StreamMessage {
 //                              (it then closes)
 // ---------------------------------------------------------------------------
 
+// How deep the values in a message may be nested (Memoria's hrpc-transport.md): a
+// deeper document is not sent (too_deep to the sender) and a peer's deeper image is a
+// parse error. Writ itself checks and copies deeper, within a limit in bytes; this is
+// the protocol's rule.
+inline constexpr int MAX_DOCUMENT_DEPTH = 4096;
+
 // The channel window this side offers by default (field 1, required both here and
 // in Memoria). Larger than Memoria's default of 64 KiB: with
 // 64 KiB a sender of 64 KiB chunks waited for credit half the time (loopback, ARRAY_U8

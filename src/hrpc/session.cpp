@@ -181,7 +181,9 @@ void Session::run() noexcept {
         size_t hdr_size = hdr.header_size();
         if (msg_size >= hdr_size + logos::writ::WritCtr::minimum_ctr_size()) {
             std::span<const uint8_t> image(buf.get() + hdr_size, msg_size - hdr_size);
-            if (logos::writ::check_image(image)) { (void)fail(ErrCode::parse_error); break; }
+            logos::writ::ImageCheckOpts check;
+            check.max_depth = MAX_DOCUMENT_DEPTH;
+            if (logos::writ::check_image(image, check)) { (void)fail(ErrCode::parse_error); break; }
             auto doc = logos::writ::WritCtr::from_buffer(std::move(buf), msg_size, hdr_size);
             if (!doc) { (void)fail(ErrCode::parse_error); break; }
             payload = std::move(*doc);

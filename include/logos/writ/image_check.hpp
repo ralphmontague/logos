@@ -6,10 +6,14 @@
 // before it is made. Checked: the image is whole words; every Ref lands inside the
 // image past its type tag, 8-aligned unless it is a string; each object's body and out-of-line buffer
 // lie inside; size <= capacity; map keys are strings; parameter names are strings;
-// Pod codes are known; nesting stays within 4096 (shared objects and cycles are
-// legal and checked once). A type code no layout here knows (a user datatype) goes
+// Pod codes are known (shared objects and cycles are legal and checked once). The
+// walk's frames are in a HeapStack (logos/core/heap_stack.hpp), not on the thread's
+// stack: an image as deep as its bytes allow is checked, within `stack_limit` bytes,
+// or refused at it; `max_depth`, when set, refuses nesting deeper (HRPC sets 4096,
+// the depth its messages carry). Writ/Logos keeps a fixed 4096. A type code no layout here knows (a user datatype) goes
 // to the hook; with no hook it is opaque and legal, as writ_check has it.
-// Writ/Logos mem.writ.image_check gives the same fault for the same bytes.
+// Writ/Logos mem.writ.image_check gives the same fault for the same bytes, within
+// 4096 levels.
 #pragma once
 
 #include <cstddef>
@@ -38,6 +42,11 @@ using TypeCheckHook = const char* (*)(void* ctx, uint64_t type_code, const uint8
 struct ImageCheckOpts {
     TypeCheckHook hook = nullptr;
     void*         hook_ctx = nullptr;
+    // Bytes of the heap the walk's frames may take; past them the image is refused,
+    // "nesting past the stack limit". About 200 bytes a level.
+    size_t        stack_limit = size_t(64) << 20;
+    // Nesting deeper than this is refused, "nesting deeper than N"; 0: no such limit.
+    int           max_depth = 0;
 };
 
 [[nodiscard]] std::optional<CheckFault> check_image(std::span<const uint8_t> image,
