@@ -97,13 +97,15 @@ struct Ctx {
     bool walk_plain(size_t obj, uint64_t code, int depth);
     [[gnu::noinline]] bool walk_deep(size_t obj, uint64_t code, int depth);
     logos::Deep<bool> walk(logos::HeapStack& hs, size_t obj, uint64_t code, int depth);
-    // An out-of-line buffer: the relative pointer at `field`, `n` bytes; its offset in *out.
-    bool buffer(size_t field, uint64_t n, size_t* out) {
+    // An out-of-line buffer: the relative pointer at `field`, `n` bytes whose elements
+    // are `align` wide (a reader binds a reference to each); its offset in *out.
+    bool buffer(size_t field, uint64_t n, size_t* out, size_t align = 8) {
         if (n == 0) { *out = 0; return true; }
         const int64_t rel = i64(field);
         if (rel == 0) return fail("buffer out of bounds");
         const size_t t = target(field, rel);
         if (t == SIZE_MAX || !in(t, n)) return fail("buffer out of bounds");
+        if (t % align != 0) return fail("misaligned buffer");
         *out = t;
         return true;
     }
@@ -163,7 +165,7 @@ int Ctx::head(size_t obj, int depth, uint64_t* out_code) {
                          : (code == c::ARRAY_U16 || code == c::ARRAY_I16) ? 2
                          : (code == c::ARRAY_U32 || code == c::ARRAY_I32 || code == c::ARRAY_F32) ? 4 : 8;
         if (cap > size / w) return fail("buffer out of bounds");
-        size_t d; return buffer(obj + 16, cap * w, &d);
+        size_t d; return buffer(obj + 16, cap * w, &d, w);
     }
     if (code == c::ARRAY || code == c::MAP || code == c::ORDMAP || code == c::TINYMAP
         || (code >= c::MAP_I32 && code <= c::MAP_U64) || code == c::TYPEDVALUE
@@ -209,8 +211,17 @@ bool Ctx::open(Children& ch, size_t obj, uint64_t code) {
         const int64_t n = i64(obj), cap = i64(obj + 8);
         if (n < 0 || cap < 0 || n > cap) return fail("size past capacity");
         if (uint64_t(cap) > size / 16) return fail("buffer out of bounds");
+        // A lookup probes from the key's hash, masked by cap - 1, to an empty slot: so
+        // cap is a power of two, and a slot is free (put grows past a load of 0.75).
+        // count is the number of keys, which put trusts to decide when to grow.
+        if (cap & (cap - 1)) return fail("map capacity not a power of two");
         ch.n = uint64_t(cap);                                   // every slot, live or not
-        return buffer(obj + 16, uint64_t(cap) * 16, &ch.d);
+        if (!buffer(obj + 16, uint64_t(cap) * 16, &ch.d)) return false;
+        int64_t live = 0;
+        for (int64_t i = 0; i < cap; ++i) live += u64(ch.d + size_t(i) * 16) != 0;
+        if (live != n) return fail("map size not its keys");
+        if (cap > 0 && n == cap) return fail("map with no free slot");
+        return true;
     }
     if (code == c::ORDMAP) {   // {count, cap, data, flags}: entries [0, count) all live, keys strings
         ch.kind = Children::OrdMap;
@@ -240,7 +251,7 @@ bool Ctx::open(Children& ch, size_t obj, uint64_t code) {
         const uint64_t kw = (code == c::MAP_I32 || code == c::MAP_U32) ? 4 : 8;
         if (uint64_t(cap) > size / 8) return fail("buffer out of bounds");
         size_t dk;
-        if (!buffer(obj + 16, uint64_t(cap) * kw, &dk) || !buffer(obj + 24, uint64_t(cap) * 8, &ch.d)) return false;
+        if (!buffer(obj + 16, uint64_t(cap) * kw, &dk, kw) || !buffer(obj + 24, uint64_t(cap) * 8, &ch.d)) return false;
         ch.n = uint64_t(n);
         return true;
     }

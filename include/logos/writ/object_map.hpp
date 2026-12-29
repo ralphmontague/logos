@@ -75,17 +75,35 @@ public:
         uint64_t mask = static_cast<uint64_t>(cap_) - 1;
         uint64_t h    = fnv1a_hash(key);
         MapEntry* buf = entries();
-        for (uint64_t slot = h & mask; ; slot = (slot + 1) & mask) {
-            MapEntry* e = &buf[slot];
-            if (e->key.is_null()) {                         // empty → insert
-                LOGOS_TRY(auto* ks, ArenaString::create(arena, key));
-                e->key.set_ref(ks);                         // lowers to self-relative
-                e->val = value;
-                ++count_;
-                return {};
-            }
-            if (key_view(e->key) == key) { e->val = value; return {}; }   // update
+        uint64_t slot = h & mask;
+        MapEntry* e = &buf[slot];
+        if (e->key.is_null()) return insert_at(e, key, value, arena);
+        if (key_view(e->key) == key) { e->val = value; return {}; }   // update
+        // The probes after the first: at most cap_ - 1 more. A map read from outside
+        // may have no free slot under a count that says otherwise (check_image refuses
+        // it); then it grows, which rehashes the keys into twice the slots, and the
+        // insert is tried again.
+        for (int64_t left = cap_ - 1; left > 0; --left) {
+            slot = (slot + 1) & mask;
+            e = &buf[slot];
+            if (e->key.is_null()) return insert_at(e, key, value, arena);
+            if (key_view(e->key) == key) { e->val = value; return {}; }
         }
+        return put_grown(key, value, arena);
+    }
+
+    logos::expected<void> insert_at(MapEntry* e, std::string_view key, AnyVal value, Arena& arena) noexcept {
+        LOGOS_TRY(auto* ks, ArenaString::create(arena, key));
+        e->key.set_ref(ks);                                 // lowers to self-relative
+        e->val = value;
+        ++count_;
+        return {};
+    }
+
+    // put() on a map it went round without a free slot: grown, then put again.
+    [[gnu::noinline]] logos::expected<void> put_grown(std::string_view key, AnyVal value, Arena& arena) noexcept {
+        LOGOS_TRY_VOID(grow(arena, round_pow2(uint64_t(cap_) * 2)));
+        return put(key, value, arena);
     }
 
     [[nodiscard]] static logos::expected<ObjectMap*>
@@ -114,11 +132,23 @@ private:
         uint64_t mask = static_cast<uint64_t>(cap_) - 1;
         uint64_t h    = fnv1a_hash(key);
         const MapEntry* buf = entries();
-        for (uint64_t slot = h & mask; ; slot = (slot + 1) & mask) {
+        uint64_t slot = h & mask;
+        const MapEntry* e = &buf[slot];
+        if (e->key.is_null()) return nullptr;
+        if (key_view(e->key) == key) return e;
+        return find_probed(key, slot, mask);
+    }
+    // The probes after the first: at most cap_ - 1 more, so a map with no free slot
+    // (read from outside without the check, which refuses it) ends too.
+    const MapEntry* find_probed(std::string_view key, uint64_t slot, uint64_t mask) const noexcept {
+        const MapEntry* buf = entries();
+        for (int64_t left = cap_ - 1; left > 0; --left) {
+            slot = (slot + 1) & mask;
             const MapEntry* e = &buf[slot];
             if (e->key.is_null()) return nullptr;
             if (key_view(e->key) == key) return e;
         }
+        return nullptr;
     }
 
     static uint64_t round_pow2(uint64_t n) noexcept {
