@@ -65,6 +65,17 @@ SINGLETONS = {
         T('lint_mismatch_monopoly',
           ['{bash}', '{src}/scripts/lint-mismatch-monopoly.sh'],
           'lint;tier_full'),
+        # No co_await after ?, && or || (include/logos/core/heap_stack.hpp): GCC 16.2, which
+        # compiles our headers in Memoria, makes the call of the branch not taken.
+        T('check_deep_sources',
+          ['{python3}', '{src}/scripts/check_deep.py'],
+          'lint;tier_full'),
+    ],
+    'src/core': [  # src/core/CMakeLists.txt
+        # HeapStack and Deep: the laws, Memoria's tests (include/logos/core/heap_stack.hpp).
+        T('core_exerciser_heap_stack',
+          ['{build}/src/core/core_exerciser_heap_stack'],
+          'core;cpp;tier_full'),
     ],
     'src/writ': [  # src/writ/CMakeLists.txt
         # ADR 0062 R1 (D5): Writ/Logos corpus read by Writ/C++, every known difference listed.

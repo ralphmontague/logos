@@ -7879,8 +7879,9 @@ GONE-FILE  stdlib/lcm/deem/facthistory.logos  deleted at P5: FactHistory, the ep
 #                ALL 14776 -> 14778 (+2), NOIMPORTED 10216 -> 10218 (+2), TIERCOMMIT 175 -> 176 (+1) — series writ-speed: pass writ_tinymap_set_paths, ir/writ_schema_field_inline.
 #                ALL 14778 -> 14779 (+1), NOIMPORTED 10218 -> 10219 (+1) — series writ-nonnull: writ_exerciser_nonnull.
 #                ALL 14779 -> 14780 (+1), NOIMPORTED 10219 -> 10220 (+1) — series hrpc-v2: hrpc_exerciser_v2.
-REGISTRY-ALL         14780
-REGISTRY-NOIMPORTED  10220
+#                ALL 14780 -> 14782 (+2), NOIMPORTED 10220 -> 10222 (+2) — series writ-heap-stack: core_exerciser_heap_stack, check_deep_sources.
+REGISTRY-ALL         14782
+REGISTRY-NOIMPORTED  10222
 REGISTRY-TIERCOMMIT  176
 RENAMED-FIXTURE  tests/imported/fail/regions/regions-creating-enums.logos  tests/imported/pass/regions/regions-creating-enums.logos  `&Ast::Num(3i64)` (no Box in the imported shape) is a promoted constant once const promotion takes enum values; rustc 1.98.1 compiles it, exit 0
 RENAMED-FIXTURE  tests/imported/admit/regions/outlives-with-missing.logos  tests/imported/fail/regions/outlives-with-missing.logos  2026-09-13f: the bc_admits row it carried (lifereg.R17) was CLOSED, so the program leaves the admit shelf and becomes an ordinary fail fixture pinning the undeclared where SUBJECT refused as an unknown type
