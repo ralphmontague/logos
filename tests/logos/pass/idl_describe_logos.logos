@@ -1,0 +1,24 @@
+// ADR 0064 I10: `logos.idl.Describe`, the object that tells of a server's
+// interfaces, lives in the stdlib (stdlib/mem/core/idl/describe.logos). A file
+// that describes it only imports and exports it. Its description (checked by
+// tests/logos/idl_describe_gate.sh against tests/logos/idl/idl_describe_logos.desc)
+// is what a peer builds its commands from; include/logos/idl/describe.hpp is
+// `logos-idl --cxx` of this file (tests/logos/idl_digest_gate.sh keeps it so).
+// Compiled as a program, `main` prints the code `make` writes for each command.
+package idl_describe_logos;
+use logos.idl;
+use logos.lang.writ.container;
+use logos.mem.string;
+use logos.std.io;
+
+export Describe;
+
+fn code(c: u64) { let mut o: String = String::new(); o.push_u64(c); println(o.as_str()); }
+
+fn main() -> i32 {
+    let h: Writ = writ_new(256i64);
+    code(h.make::<Describe__describe>().m.schema_type_code());
+    code(h.make::<Describe__interfaces>().m.schema_type_code());
+    code(h.make::<Describe__digest>().m.schema_type_code());
+    return 0i32;
+}
