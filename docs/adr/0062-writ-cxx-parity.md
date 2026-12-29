@@ -196,6 +196,7 @@ U17. **The image check (R7f, second step).** Hermes `HermesCtr::check` (`CheckSt
   - The image is whole words.
   - A Ref lands inside the image past its type tag, and is 8-aligned unless it points to a string: a Writ/C++ string sits at any byte, a Writ/Logos one at 8.
   - Each object's body and out-of-line buffer lie inside the image, and size <= capacity.
+  - Since U23: an out-of-line buffer is aligned to its elements (8 for AnyVals, map entries and tiny-map slots; a typed array's or typed map's key width), and a hash map's capacity is a power of two, its count is the number of its keys, and one slot is free.
   - Map keys and parameter names are strings, Pod codes are known, and nesting stays within 4096. (Since U22 Writ/C++ checks deeper, within a limit in bytes, or within `max_depth` when set.)
   - Shared objects and cycles are legal and are checked once.
   - A type code no layout knows, that is a user datatype, goes to the hook. With no hook it is opaque and legal, as `writ_check` has it.
@@ -272,3 +273,29 @@ U22. **Walks on a stack in the heap (series writ-heap-stack, User 2026-12-28; Me
 - **Shared semantics unchanged.** Equality, order, hash, `writ_check`, the binary codec and stringify keep Writ/Logos's 4096 (where a cycle ends, U15); only their stack moved. The Writ/Logos twin keeps its fixed 4096 for the copy and the image check, a later series (User: C++ only for now), so `deep_5000` `edge_image` and `edge_eq_clone` are listed in `expected_red.txt`. The text parser keeps its recursion: its depth is 512, at most about 500 bytes a level (252 KiB).
 - **Measured** (clang 22 -O2, instructions). The image check also builds its path only at a fault and marks checked objects in a bitmap: an empty array 594 → 392, 4000 levels 4.07M → 1.59M, 1000 rows of 4 arrays 4.61M → 1.17M, an IDL image 106K → 27K. compactify: an empty array 2264 → 2306, 4000 levels 1.48M → 2.28M (3936 levels in the heap, about 230 instructions a Deep call), 1000 rows of 4 1.54M → 1.72M, an IDL image 44.2K → 46.8K. Equality, hash, check, the codec and stringify within ±2% on records and an IDL image. Past about 600 levels the HeapStack frees its chunks between walks and glibc returns them, so a deep walk repeated pays page faults; Memoria would take an optional "keep N bytes" if needed.
 - **Checks.** Each walk's results are byte-identical to the walk before the series under clang 22 and GCC 16.2: images (except a chain of 4097, now copied), hashes, equality and order of every pair, codec streams with 3691 spoilt ones, texts compact and pretty. `writ_exerciser_deep` runs each walk deep on a thread of 64 KiB of stack (100,000 levels for the copy; 4000–4096 for the rest); with plain recursion only it segfaults. `writ_exerciser_image_check` checks 100,000 levels on 64 KiB, a 1 MiB limit and `max_depth`. `hrpc_exerciser_v2`: a peer's CALL 4097 deep ends the session unrun; without `max_depth` in the session's check the handler runs, without it where the session packs `test_too_deep` fails.
+
+U23. **Images a lookup would never leave (series image-check-maps, Memoria's report 2026-12-29).** `check_image` called two kinds of image sound that a reader should not be given.
+- **A hash map with no free slot.** `ObjectMap::find_slot` probes from the key's hash to an empty slot, so for a name that is absent it never ended when every slot held a key. A map of 4 slots with 4 keys passed with a count of 1 or of 4. So a peer could hang whoever looked a name up in a `WDict` it had sent, an HRPC handler included. A put hung likewise, trusting the count to say when to grow. A capacity that is not a power of two leaves slots the mask never reaches, so even a map with a free slot could loop.
+- **A buffer out of its alignment.** The check bounded a buffer but did not align it. UBSan found "reference binding to misaligned address" in `TinyObjectMap::get`. On x86 it is harmless, but it is undefined behaviour.
+- **The rules, both sides, the same faults** ("map capacity not a power of two", "map size not its keys", "map with no free slot", "misaligned buffer"):
+  - a hash map's capacity is 0 or a power of two, its count is the number of slots with a key, and the count is less than the capacity. A put never makes a load above 0.75, and a copy makes twice the count;
+  - an out-of-line buffer is aligned to its element: 8 for an array of AnyVals, a map's entries, a tiny map's slots and a typed map's values; the element's width for a typed array and a typed map's keys.
+- **And the readers themselves**, for a document read without the check (`from_bytes` trusts its bytes):
+  - Writ/C++ `ObjectMap::find_slot` stops after `cap` probes;
+  - `put` grows the map when it has gone round without a free slot (to a power of two), then puts again;
+  - Writ/Logos `om_get` and `om_get_slot` were bounded already; `om_set` now grows likewise, and `om_grow` rounds to a power of two.
+- **Cost.** Measured with `perf stat`, instructions:
+  - lookups, 2 M on a map of 1000 keys: clang 22 298.6 M → 298.1 M, GCC 16.2 248.5 M → 242.3 M. The first probe stays inline, and only the probes after it are counted;
+  - puts, 600 K: 186.4 M → 192.5 M (+3%). Most of it is the inlining of the AnyVal stores, not the bound;
+  - compactify of 200 records of maps: 989 K both ways, within noise.
+- **Tests.**
+  - The fixture `writ_r7_image_check` and `writ_exerciser_image_check` build the same bytes, Memoria's reproducers among them:
+    - an array, a u32 array and a tiny map with a misaligned buffer (a u32 buffer at 44 is sound, at 42 not);
+    - maps of 4 slots with 3 keys and count 3 (sound), count 1, 4 keys with count 1 and with count 4, and 3 slots;
+    - the full map read without the check, where a lookup of an absent key gives none and a set of a new key keeps every key.
+  - Writ/C++ alone checks that the put grows the map to 8 slots.
+- **Controls, each red:**
+  - Writ/C++ without the new rules differs from the fixture;
+  - Writ/C++ with the old `find_slot` hangs;
+  - Writ/Logos without the new rules differs from its `.expected`;
+  - Writ/Logos with the old `om_set` hangs.

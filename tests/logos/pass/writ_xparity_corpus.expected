@@ -236,7 +236,7 @@ MUT	arr_mixed	3	1	$	buffer out of bounds
 MUT	arr_mixed	3	2	$	buffer out of bounds
 MUT	arr_mixed	4	0	$	buffer out of bounds
 MUT	arr_mixed	4	1	$	buffer out of bounds
-MUT	arr_mixed	4	2	$[0]	ref out of bounds
+MUT	arr_mixed	4	2	$	misaligned buffer
 MUT	arr_mixed	5	0	$[0]	unknown pod code
 MUT	arr_mixed	5	2	$[0]	unknown pod code
 MUT	arr_mixed	6	0	$[1]	ref out of bounds
@@ -257,7 +257,7 @@ MUT	arr_nested	3	0	$	buffer out of bounds
 MUT	arr_nested	3	1	$	buffer out of bounds
 MUT	arr_nested	4	0	$[0]	ref out of bounds
 MUT	arr_nested	4	1	$	buffer out of bounds
-MUT	arr_nested	4	2	$[0]	ref out of bounds
+MUT	arr_nested	4	2	$	misaligned buffer
 MUT	arr_nested	5	0	$[0]	unknown type code
 MUT	arr_nested	5	1	$[0]	ref out of bounds
 MUT	arr_nested	5	2	$[0]	unknown type code
@@ -270,6 +270,7 @@ MUT	arr_nested	15	0	$[0]	buffer out of bounds
 MUT	arr_nested	15	1	$[0]	buffer out of bounds
 MUT	arr_nested	16	0	$[0][0]	ref out of bounds
 MUT	arr_nested	16	1	$[0]	buffer out of bounds
+MUT	arr_nested	16	2	$[0]	misaligned buffer
 MUT	arr_nested	17	0	$[0][0]	unknown pod code
 MUT	arr_nested	17	2	$[0][0]	unknown pod code
 MUT	arr_nested	26	0	$[1]	size past capacity
@@ -278,6 +279,7 @@ MUT	arr_nested	27	0	$[1]	buffer out of bounds
 MUT	arr_nested	27	1	$[1]	buffer out of bounds
 MUT	arr_nested	28	0	$[1][0]	ref out of bounds
 MUT	arr_nested	28	1	$[1]	buffer out of bounds
+MUT	arr_nested	28	2	$[1]	misaligned buffer
 MUT	arr_nested	29	0	$[1][0]	unknown type code
 MUT	arr_nested	29	1	$[1][0]	ref out of bounds
 MUT	arr_nested	29	2	$[1][0]	unknown type code
@@ -294,99 +296,102 @@ MUT	map_empty	0	1	$	ref out of bounds
 MUT	map_empty	0	2	$	unknown type code
 MUT	map_empty	2	0	$	size past capacity
 MUT	map_empty	2	1	$	size past capacity
+MUT	map_empty	2	2	$	map size not its keys
 MUT	map_empty	3	0	$	buffer out of bounds
 MUT	map_empty	3	1	$	buffer out of bounds
 MUT	map_empty	3	2	$	buffer out of bounds
 MUT	map_empty	4	0	$	buffer out of bounds
 MUT	map_empty	4	1	$	buffer out of bounds
 MUT	map_empty	4	2	$	buffer out of bounds
-MUT	map_empty	5	0	$	map key not a string
-MUT	map_empty	5	1	$	map key not a string
-MUT	map_empty	5	2	$	map key not a string
-MUT	map_empty	7	0	$	map key not a string
-MUT	map_empty	7	1	$	map key not a string
-MUT	map_empty	7	2	$	map key not a string
-MUT	map_empty	9	0	$	map key not a string
-MUT	map_empty	9	1	$	map key not a string
-MUT	map_empty	9	2	$	map key not a string
-MUT	map_empty	11	0	$	map key not a string
-MUT	map_empty	11	1	$	map key not a string
-MUT	map_empty	11	2	$	map key not a string
-MUT	map_empty	13	0	$	map key not a string
-MUT	map_empty	13	1	$	map key not a string
-MUT	map_empty	13	2	$	map key not a string
-MUT	map_empty	15	0	$	map key not a string
-MUT	map_empty	15	1	$	map key not a string
-MUT	map_empty	15	2	$	map key not a string
-MUT	map_empty	17	0	$	map key not a string
-MUT	map_empty	17	1	$	map key not a string
-MUT	map_empty	17	2	$	map key not a string
-MUT	map_empty	19	0	$	map key not a string
-MUT	map_empty	19	1	$	map key not a string
-MUT	map_empty	19	2	$	map key not a string
+MUT	map_empty	5	0	$	map size not its keys
+MUT	map_empty	5	1	$	map size not its keys
+MUT	map_empty	5	2	$	map size not its keys
+MUT	map_empty	7	0	$	map size not its keys
+MUT	map_empty	7	1	$	map size not its keys
+MUT	map_empty	7	2	$	map size not its keys
+MUT	map_empty	9	0	$	map size not its keys
+MUT	map_empty	9	1	$	map size not its keys
+MUT	map_empty	9	2	$	map size not its keys
+MUT	map_empty	11	0	$	map size not its keys
+MUT	map_empty	11	1	$	map size not its keys
+MUT	map_empty	11	2	$	map size not its keys
+MUT	map_empty	13	0	$	map size not its keys
+MUT	map_empty	13	1	$	map size not its keys
+MUT	map_empty	13	2	$	map size not its keys
+MUT	map_empty	15	0	$	map size not its keys
+MUT	map_empty	15	1	$	map size not its keys
+MUT	map_empty	15	2	$	map size not its keys
+MUT	map_empty	17	0	$	map size not its keys
+MUT	map_empty	17	1	$	map size not its keys
+MUT	map_empty	17	2	$	map size not its keys
+MUT	map_empty	19	0	$	map size not its keys
+MUT	map_empty	19	1	$	map size not its keys
+MUT	map_empty	19	2	$	map size not its keys
 MUT	map_one	0	0	$	unknown type code
 MUT	map_one	0	1	$	ref out of bounds
 MUT	map_one	0	2	$	unknown type code
 MUT	map_one	2	0	$	size past capacity
 MUT	map_one	2	1	$	size past capacity
+MUT	map_one	2	2	$	map size not its keys
 MUT	map_one	3	0	$	buffer out of bounds
 MUT	map_one	3	1	$	buffer out of bounds
 MUT	map_one	3	2	$	buffer out of bounds
 MUT	map_one	4	0	$	buffer out of bounds
 MUT	map_one	4	1	$	buffer out of bounds
-MUT	map_one	4	2	$	map key not a string
-MUT	map_one	5	0	$	map key not a string
-MUT	map_one	5	1	$	map key not a string
-MUT	map_one	5	2	$	map key not a string
-MUT	map_one	7	0	$	map key not a string
-MUT	map_one	7	1	$	map key not a string
-MUT	map_one	7	2	$	map key not a string
+MUT	map_one	4	2	$	misaligned buffer
+MUT	map_one	5	0	$	map size not its keys
+MUT	map_one	5	1	$	map size not its keys
+MUT	map_one	5	2	$	map size not its keys
+MUT	map_one	7	0	$	map size not its keys
+MUT	map_one	7	1	$	map size not its keys
+MUT	map_one	7	2	$	map size not its keys
 MUT	map_one	9	0	$	map key not a string
 MUT	map_one	9	1	$	map key not a string
 MUT	map_one	9	2	$	map key not a string
 MUT	map_one	10	0	$.k	unknown pod code
 MUT	map_one	10	2	$.k	unknown pod code
-MUT	map_one	11	0	$	map key not a string
-MUT	map_one	11	1	$	map key not a string
-MUT	map_one	11	2	$	map key not a string
-MUT	map_one	13	0	$	map key not a string
-MUT	map_one	13	1	$	map key not a string
-MUT	map_one	13	2	$	map key not a string
-MUT	map_one	15	0	$	map key not a string
-MUT	map_one	15	1	$	map key not a string
-MUT	map_one	15	2	$	map key not a string
-MUT	map_one	17	0	$	map key not a string
-MUT	map_one	17	1	$	map key not a string
-MUT	map_one	17	2	$	map key not a string
-MUT	map_one	19	0	$	map key not a string
-MUT	map_one	19	1	$	map key not a string
-MUT	map_one	19	2	$	map key not a string
+MUT	map_one	11	0	$	map size not its keys
+MUT	map_one	11	1	$	map size not its keys
+MUT	map_one	11	2	$	map size not its keys
+MUT	map_one	13	0	$	map size not its keys
+MUT	map_one	13	1	$	map size not its keys
+MUT	map_one	13	2	$	map size not its keys
+MUT	map_one	15	0	$	map size not its keys
+MUT	map_one	15	1	$	map size not its keys
+MUT	map_one	15	2	$	map size not its keys
+MUT	map_one	17	0	$	map size not its keys
+MUT	map_one	17	1	$	map size not its keys
+MUT	map_one	17	2	$	map size not its keys
+MUT	map_one	19	0	$	map size not its keys
+MUT	map_one	19	1	$	map size not its keys
+MUT	map_one	19	2	$	map size not its keys
 MUT	map_one	22	0	$	body out of bounds
 MUT	map_three_keys	0	0	$	unknown type code
 MUT	map_three_keys	0	1	$	ref out of bounds
 MUT	map_three_keys	0	2	$	unknown type code
 MUT	map_three_keys	2	0	$	size past capacity
 MUT	map_three_keys	2	1	$	size past capacity
+MUT	map_three_keys	2	2	$	map size not its keys
 MUT	map_three_keys	3	0	$	buffer out of bounds
 MUT	map_three_keys	3	1	$	buffer out of bounds
-MUT	map_three_keys	3	2	$	buffer out of bounds
+MUT	map_three_keys	3	2	$	map capacity not a power of two
 MUT	map_three_keys	4	0	$	buffer out of bounds
 MUT	map_three_keys	4	1	$	buffer out of bounds
-MUT	map_three_keys	4	2	$	map key not a string
-MUT	map_three_keys	5	0	$	map key not a string
-MUT	map_three_keys	5	1	$	map key not a string
-MUT	map_three_keys	5	2	$	map key not a string
-MUT	map_three_keys	7	0	$	map key not a string
-MUT	map_three_keys	7	1	$	map key not a string
-MUT	map_three_keys	7	2	$	map key not a string
+MUT	map_three_keys	4	2	$	misaligned buffer
+MUT	map_three_keys	5	0	$	map size not its keys
+MUT	map_three_keys	5	1	$	map size not its keys
+MUT	map_three_keys	5	2	$	map size not its keys
+MUT	map_three_keys	7	0	$	map size not its keys
+MUT	map_three_keys	7	1	$	map size not its keys
+MUT	map_three_keys	7	2	$	map size not its keys
 MUT	map_three_keys	9	0	$	map key not a string
 MUT	map_three_keys	9	1	$	map key not a string
 MUT	map_three_keys	9	2	$	map key not a string
 MUT	map_three_keys	10	0	$.c	unknown pod code
 MUT	map_three_keys	10	2	$.c	unknown pod code
-MUT	map_three_keys	11	0	$	map key not a string
-MUT	map_three_keys	11	1	$	map key not a string
-MUT	map_three_keys	11	2	$	map key not a string
+MUT	map_three_keys	11	0	$	map size not its keys
+MUT	map_three_keys	11	1	$	map size not its keys
+MUT	map_three_keys	11	2	$	map size not its keys
 MUT	map_three_keys	13	0	$	map key not a string
 MUT	map_three_keys	13	1	$	map key not a string
 MUT	map_three_keys	13	2	$	map key not a string
@@ -397,12 +402,12 @@ MUT	map_three_keys	15	1	$	map key not a string
 MUT	map_three_keys	15	2	$	map key not a string
 MUT	map_three_keys	16	0	$.b	unknown pod code
 MUT	map_three_keys	16	2	$.b	unknown pod code
-MUT	map_three_keys	17	0	$	map key not a string
-MUT	map_three_keys	17	1	$	map key not a string
-MUT	map_three_keys	17	2	$	map key not a string
-MUT	map_three_keys	19	0	$	map key not a string
-MUT	map_three_keys	19	1	$	map key not a string
-MUT	map_three_keys	19	2	$	map key not a string
+MUT	map_three_keys	17	0	$	map size not its keys
+MUT	map_three_keys	17	1	$	map size not its keys
+MUT	map_three_keys	17	2	$	map size not its keys
+MUT	map_three_keys	19	0	$	map size not its keys
+MUT	map_three_keys	19	1	$	map size not its keys
+MUT	map_three_keys	19	2	$	map size not its keys
 MUT	map_three_keys	22	0	$	body out of bounds
 MUT	map_three_keys	24	0	$	body out of bounds
 MUT	map_three_keys	26	0	$	body out of bounds
@@ -411,33 +416,34 @@ MUT	map_nested	0	1	$	ref out of bounds
 MUT	map_nested	0	2	$	unknown type code
 MUT	map_nested	2	0	$	size past capacity
 MUT	map_nested	2	1	$	size past capacity
+MUT	map_nested	2	2	$	map size not its keys
 MUT	map_nested	3	0	$	buffer out of bounds
 MUT	map_nested	3	1	$	buffer out of bounds
-MUT	map_nested	3	2	$	map key not a string
-MUT	map_nested	4	0	$	map key not a string
+MUT	map_nested	3	2	$	map capacity not a power of two
+MUT	map_nested	4	0	$	map size not its keys
 MUT	map_nested	4	1	$	buffer out of bounds
-MUT	map_nested	4	2	$	map key not a string
-MUT	map_nested	5	0	$	map key not a string
-MUT	map_nested	5	1	$	map key not a string
-MUT	map_nested	5	2	$	map key not a string
-MUT	map_nested	7	0	$	map key not a string
-MUT	map_nested	7	1	$	map key not a string
-MUT	map_nested	7	2	$	map key not a string
-MUT	map_nested	9	0	$	map key not a string
-MUT	map_nested	9	1	$	map key not a string
-MUT	map_nested	9	2	$	map key not a string
-MUT	map_nested	11	0	$	map key not a string
-MUT	map_nested	11	1	$	map key not a string
-MUT	map_nested	11	2	$	map key not a string
-MUT	map_nested	13	0	$	map key not a string
-MUT	map_nested	13	1	$	map key not a string
-MUT	map_nested	13	2	$	map key not a string
-MUT	map_nested	15	0	$	map key not a string
-MUT	map_nested	15	1	$	map key not a string
-MUT	map_nested	15	2	$	map key not a string
-MUT	map_nested	17	0	$	map key not a string
-MUT	map_nested	17	1	$	map key not a string
-MUT	map_nested	17	2	$	map key not a string
+MUT	map_nested	4	2	$	misaligned buffer
+MUT	map_nested	5	0	$	map size not its keys
+MUT	map_nested	5	1	$	map size not its keys
+MUT	map_nested	5	2	$	map size not its keys
+MUT	map_nested	7	0	$	map size not its keys
+MUT	map_nested	7	1	$	map size not its keys
+MUT	map_nested	7	2	$	map size not its keys
+MUT	map_nested	9	0	$	map size not its keys
+MUT	map_nested	9	1	$	map size not its keys
+MUT	map_nested	9	2	$	map size not its keys
+MUT	map_nested	11	0	$	map size not its keys
+MUT	map_nested	11	1	$	map size not its keys
+MUT	map_nested	11	2	$	map size not its keys
+MUT	map_nested	13	0	$	map size not its keys
+MUT	map_nested	13	1	$	map size not its keys
+MUT	map_nested	13	2	$	map size not its keys
+MUT	map_nested	15	0	$	map size not its keys
+MUT	map_nested	15	1	$	map size not its keys
+MUT	map_nested	15	2	$	map size not its keys
+MUT	map_nested	17	0	$	map size not its keys
+MUT	map_nested	17	1	$	map size not its keys
+MUT	map_nested	17	2	$	map size not its keys
 MUT	map_nested	19	0	$	map key not a string
 MUT	map_nested	19	1	$	map key not a string
 MUT	map_nested	19	2	$	map key not a string
@@ -446,46 +452,47 @@ MUT	map_nested	20	1	$.x	ref out of bounds
 MUT	map_nested	20	2	$.x	unknown type code
 MUT	map_nested	22	0	$.x	size past capacity
 MUT	map_nested	22	1	$.x	size past capacity
+MUT	map_nested	22	2	$.x	map size not its keys
 MUT	map_nested	23	0	$.x	buffer out of bounds
 MUT	map_nested	23	1	$.x	buffer out of bounds
-MUT	map_nested	23	2	$.x	map key not a string
-MUT	map_nested	24	0	$.x	map key not a string
+MUT	map_nested	23	2	$.x	map capacity not a power of two
+MUT	map_nested	24	0	$.x	map size not its keys
 MUT	map_nested	24	1	$.x	buffer out of bounds
-MUT	map_nested	24	2	$.x	map key not a string
-MUT	map_nested	25	0	$.x	map key not a string
-MUT	map_nested	25	1	$.x	map key not a string
-MUT	map_nested	25	2	$.x	map key not a string
-MUT	map_nested	27	0	$.x	map key not a string
-MUT	map_nested	27	1	$.x	map key not a string
-MUT	map_nested	27	2	$.x	map key not a string
-MUT	map_nested	29	0	$.x	map key not a string
-MUT	map_nested	29	1	$.x	map key not a string
-MUT	map_nested	29	2	$.x	map key not a string
-MUT	map_nested	31	0	$.x	map key not a string
-MUT	map_nested	31	1	$.x	map key not a string
-MUT	map_nested	31	2	$.x	map key not a string
+MUT	map_nested	24	2	$.x	misaligned buffer
+MUT	map_nested	25	0	$.x	map size not its keys
+MUT	map_nested	25	1	$.x	map size not its keys
+MUT	map_nested	25	2	$.x	map size not its keys
+MUT	map_nested	27	0	$.x	map size not its keys
+MUT	map_nested	27	1	$.x	map size not its keys
+MUT	map_nested	27	2	$.x	map size not its keys
+MUT	map_nested	29	0	$.x	map size not its keys
+MUT	map_nested	29	1	$.x	map size not its keys
+MUT	map_nested	29	2	$.x	map size not its keys
+MUT	map_nested	31	0	$.x	map size not its keys
+MUT	map_nested	31	1	$.x	map size not its keys
+MUT	map_nested	31	2	$.x	map size not its keys
 MUT	map_nested	33	0	$.x	map key not a string
 MUT	map_nested	33	1	$.x	map key not a string
 MUT	map_nested	33	2	$.x	map key not a string
 MUT	map_nested	34	0	$.x.y	unknown type code
 MUT	map_nested	34	1	$.x.y	ref out of bounds
 MUT	map_nested	34	2	$.x.y	unknown type code
-MUT	map_nested	35	0	$.x	map key not a string
-MUT	map_nested	35	1	$.x	map key not a string
-MUT	map_nested	35	2	$.x	map key not a string
-MUT	map_nested	37	0	$.x	map key not a string
-MUT	map_nested	37	1	$.x	map key not a string
-MUT	map_nested	37	2	$.x	map key not a string
-MUT	map_nested	39	0	$.x	map key not a string
-MUT	map_nested	39	1	$.x	map key not a string
-MUT	map_nested	39	2	$.x	map key not a string
+MUT	map_nested	35	0	$.x	map size not its keys
+MUT	map_nested	35	1	$.x	map size not its keys
+MUT	map_nested	35	2	$.x	map size not its keys
+MUT	map_nested	37	0	$.x	map size not its keys
+MUT	map_nested	37	1	$.x	map size not its keys
+MUT	map_nested	37	2	$.x	map size not its keys
+MUT	map_nested	39	0	$.x	map size not its keys
+MUT	map_nested	39	1	$.x	map size not its keys
+MUT	map_nested	39	2	$.x	map size not its keys
 MUT	map_nested	42	0	$.x.y	size past capacity
 MUT	map_nested	42	1	$.x.y	size past capacity
 MUT	map_nested	43	0	$.x.y	buffer out of bounds
 MUT	map_nested	43	1	$.x.y	buffer out of bounds
 MUT	map_nested	44	0	$.x.y	buffer out of bounds
 MUT	map_nested	44	1	$.x.y	buffer out of bounds
-MUT	map_nested	44	2	$.x.y[0]	ref out of bounds
+MUT	map_nested	44	2	$.x.y	misaligned buffer
 MUT	map_nested	45	0	$.x.y[0]	unknown pod code
 MUT	map_nested	45	2	$.x.y[0]	unknown pod code
 MUT	map_nested	46	0	$.x.y[1]	ref out of bounds
@@ -506,7 +513,7 @@ MUT	tinymap_schema7	2	1	$	size past capacity
 MUT	tinymap_schema7	2	2	$	size past capacity
 MUT	tinymap_schema7	4	0	$	buffer out of bounds
 MUT	tinymap_schema7	4	1	$	buffer out of bounds
-MUT	tinymap_schema7	4	2	$<0>	ref out of bounds
+MUT	tinymap_schema7	4	2	$	misaligned buffer
 MUT	tinymap_schema7	5	0	$<0>	unknown pod code
 MUT	tinymap_schema7	5	2	$<0>	unknown pod code
 MUT	tinymap_schema7	6	0	$<3>	ref out of bounds
@@ -547,9 +554,10 @@ MUT	typed_map_i64	3	1	$	buffer out of bounds
 MUT	typed_map_i64	3	2	$	buffer out of bounds
 MUT	typed_map_i64	4	0	$	buffer out of bounds
 MUT	typed_map_i64	4	1	$	buffer out of bounds
+MUT	typed_map_i64	4	2	$	misaligned buffer
 MUT	typed_map_i64	5	0	$	buffer out of bounds
 MUT	typed_map_i64	5	1	$	buffer out of bounds
-MUT	typed_map_i64	5	2	${0}	ref out of bounds
+MUT	typed_map_i64	5	2	$	misaligned buffer
 MUT	typed_map_i64	8	0	${0}	unknown pod code
 MUT	typed_map_i64	8	2	${0}	unknown pod code
 MUT	typed_map_i64	9	0	${1}	ref out of bounds
@@ -597,7 +605,7 @@ MUT	pretty_str_brackets	3	0	$	buffer out of bounds
 MUT	pretty_str_brackets	3	1	$	buffer out of bounds
 MUT	pretty_str_brackets	4	0	$[0]	ref out of bounds
 MUT	pretty_str_brackets	4	1	$	buffer out of bounds
-MUT	pretty_str_brackets	4	2	$[0]	ref out of bounds
+MUT	pretty_str_brackets	4	2	$	misaligned buffer
 MUT	pretty_str_brackets	5	0	$[0]	unknown type code
 MUT	pretty_str_brackets	5	1	$[0]	ref out of bounds
 MUT	pretty_str_brackets	5	2	$[0]	misaligned ref
@@ -606,39 +614,40 @@ MUT	pretty_str_brackets	6	1	$[1]	ref out of bounds
 MUT	pretty_str_brackets	6	2	$[1]	unknown type code
 MUT	pretty_str_brackets	16	0	$[1]	size past capacity
 MUT	pretty_str_brackets	16	1	$[1]	size past capacity
+MUT	pretty_str_brackets	16	2	$[1]	map size not its keys
 MUT	pretty_str_brackets	17	0	$[1]	buffer out of bounds
 MUT	pretty_str_brackets	17	1	$[1]	buffer out of bounds
-MUT	pretty_str_brackets	17	2	$[1]	buffer out of bounds
+MUT	pretty_str_brackets	17	2	$[1]	map capacity not a power of two
 MUT	pretty_str_brackets	18	0	$[1]	buffer out of bounds
 MUT	pretty_str_brackets	18	1	$[1]	buffer out of bounds
-MUT	pretty_str_brackets	18	2	$[1]	map key not a string
-MUT	pretty_str_brackets	19	0	$[1]	map key not a string
-MUT	pretty_str_brackets	19	1	$[1]	map key not a string
-MUT	pretty_str_brackets	19	2	$[1]	map key not a string
-MUT	pretty_str_brackets	21	0	$[1]	map key not a string
-MUT	pretty_str_brackets	21	1	$[1]	map key not a string
-MUT	pretty_str_brackets	21	2	$[1]	map key not a string
-MUT	pretty_str_brackets	23	0	$[1]	map key not a string
-MUT	pretty_str_brackets	23	1	$[1]	map key not a string
-MUT	pretty_str_brackets	23	2	$[1]	map key not a string
-MUT	pretty_str_brackets	25	0	$[1]	map key not a string
-MUT	pretty_str_brackets	25	1	$[1]	map key not a string
-MUT	pretty_str_brackets	25	2	$[1]	map key not a string
-MUT	pretty_str_brackets	27	0	$[1]	map key not a string
-MUT	pretty_str_brackets	27	1	$[1]	map key not a string
-MUT	pretty_str_brackets	27	2	$[1]	map key not a string
+MUT	pretty_str_brackets	18	2	$[1]	misaligned buffer
+MUT	pretty_str_brackets	19	0	$[1]	map size not its keys
+MUT	pretty_str_brackets	19	1	$[1]	map size not its keys
+MUT	pretty_str_brackets	19	2	$[1]	map size not its keys
+MUT	pretty_str_brackets	21	0	$[1]	map size not its keys
+MUT	pretty_str_brackets	21	1	$[1]	map size not its keys
+MUT	pretty_str_brackets	21	2	$[1]	map size not its keys
+MUT	pretty_str_brackets	23	0	$[1]	map size not its keys
+MUT	pretty_str_brackets	23	1	$[1]	map size not its keys
+MUT	pretty_str_brackets	23	2	$[1]	map size not its keys
+MUT	pretty_str_brackets	25	0	$[1]	map size not its keys
+MUT	pretty_str_brackets	25	1	$[1]	map size not its keys
+MUT	pretty_str_brackets	25	2	$[1]	map size not its keys
+MUT	pretty_str_brackets	27	0	$[1]	map size not its keys
+MUT	pretty_str_brackets	27	1	$[1]	map size not its keys
+MUT	pretty_str_brackets	27	2	$[1]	map size not its keys
 MUT	pretty_str_brackets	29	0	$[1]	map key not a string
 MUT	pretty_str_brackets	29	1	$[1]	map key not a string
 MUT	pretty_str_brackets	29	2	$[1]	map key not a string
 MUT	pretty_str_brackets	30	0	$[1].k}	ref out of bounds
 MUT	pretty_str_brackets	30	1	$[1].k}	ref out of bounds
 MUT	pretty_str_brackets	30	2	$[1].k}	misaligned ref
-MUT	pretty_str_brackets	31	0	$[1]	map key not a string
-MUT	pretty_str_brackets	31	1	$[1]	map key not a string
-MUT	pretty_str_brackets	31	2	$[1]	map key not a string
-MUT	pretty_str_brackets	33	0	$[1]	map key not a string
-MUT	pretty_str_brackets	33	1	$[1]	map key not a string
-MUT	pretty_str_brackets	33	2	$[1]	map key not a string
+MUT	pretty_str_brackets	31	0	$[1]	map size not its keys
+MUT	pretty_str_brackets	31	1	$[1]	map size not its keys
+MUT	pretty_str_brackets	31	2	$[1]	map size not its keys
+MUT	pretty_str_brackets	33	0	$[1]	map size not its keys
+MUT	pretty_str_brackets	33	1	$[1]	map size not its keys
+MUT	pretty_str_brackets	33	2	$[1]	map size not its keys
 MUT	pretty_str_brackets	36	0	$[1].k}	body out of bounds
 MUT	pretty_str_brackets	38	0	$[1]	body out of bounds
 MUT	pretty_tv_nested	0	0	$	unknown type code
@@ -658,7 +667,7 @@ MUT	pretty_tv_nested	8	1	$.params	size past capacity
 MUT	pretty_tv_nested	9	1	$.params	buffer out of bounds
 MUT	pretty_tv_nested	10	0	$.params[0]	ref out of bounds
 MUT	pretty_tv_nested	10	1	$.params	buffer out of bounds
-MUT	pretty_tv_nested	10	2	$.params[0]	ref out of bounds
+MUT	pretty_tv_nested	10	2	$.params	misaligned buffer
 MUT	pretty_tv_nested	11	0	$.params[0]	unknown type code
 MUT	pretty_tv_nested	11	1	$.params[0]	ref out of bounds
 MUT	pretty_tv_nested	11	2	$.params[0]	unknown type code
@@ -671,80 +680,82 @@ MUT	pretty_tv_nested	21	0	$.params[0]	buffer out of bounds
 MUT	pretty_tv_nested	21	1	$.params[0]	buffer out of bounds
 MUT	pretty_tv_nested	22	0	$.params[0][0]	ref out of bounds
 MUT	pretty_tv_nested	22	1	$.params[0]	buffer out of bounds
-MUT	pretty_tv_nested	22	2	$.params[0][0]	ref out of bounds
+MUT	pretty_tv_nested	22	2	$.params[0]	misaligned buffer
 MUT	pretty_tv_nested	23	0	$.params[0][0]	unknown pod code
 MUT	pretty_tv_nested	23	2	$.params[0][0]	unknown pod code
 MUT	pretty_tv_nested	24	0	$.params[0][1]	unknown pod code
 MUT	pretty_tv_nested	24	2	$.params[0][1]	unknown pod code
 MUT	pretty_tv_nested	32	0	$.params[1]	size past capacity
 MUT	pretty_tv_nested	32	1	$.params[1]	size past capacity
+MUT	pretty_tv_nested	32	2	$.params[1]	map size not its keys
 MUT	pretty_tv_nested	33	0	$.params[1]	buffer out of bounds
 MUT	pretty_tv_nested	33	1	$.params[1]	buffer out of bounds
-MUT	pretty_tv_nested	33	2	$.params[1]	map key not a string
-MUT	pretty_tv_nested	34	0	$.params[1]	map key not a string
+MUT	pretty_tv_nested	33	2	$.params[1]	map capacity not a power of two
+MUT	pretty_tv_nested	34	0	$.params[1]	map size not its keys
 MUT	pretty_tv_nested	34	1	$.params[1]	buffer out of bounds
-MUT	pretty_tv_nested	34	2	$.params[1]	map key not a string
-MUT	pretty_tv_nested	35	0	$.params[1]	map key not a string
-MUT	pretty_tv_nested	35	1	$.params[1]	map key not a string
-MUT	pretty_tv_nested	35	2	$.params[1]	map key not a string
-MUT	pretty_tv_nested	37	0	$.params[1]	map key not a string
-MUT	pretty_tv_nested	37	1	$.params[1]	map key not a string
-MUT	pretty_tv_nested	37	2	$.params[1]	map key not a string
-MUT	pretty_tv_nested	39	0	$.params[1]	map key not a string
-MUT	pretty_tv_nested	39	1	$.params[1]	map key not a string
-MUT	pretty_tv_nested	39	2	$.params[1]	map key not a string
-MUT	pretty_tv_nested	41	0	$.params[1]	map key not a string
-MUT	pretty_tv_nested	41	1	$.params[1]	map key not a string
-MUT	pretty_tv_nested	41	2	$.params[1]	map key not a string
+MUT	pretty_tv_nested	34	2	$.params[1]	misaligned buffer
+MUT	pretty_tv_nested	35	0	$.params[1]	map size not its keys
+MUT	pretty_tv_nested	35	1	$.params[1]	map size not its keys
+MUT	pretty_tv_nested	35	2	$.params[1]	map size not its keys
+MUT	pretty_tv_nested	37	0	$.params[1]	map size not its keys
+MUT	pretty_tv_nested	37	1	$.params[1]	map size not its keys
+MUT	pretty_tv_nested	37	2	$.params[1]	map size not its keys
+MUT	pretty_tv_nested	39	0	$.params[1]	map size not its keys
+MUT	pretty_tv_nested	39	1	$.params[1]	map size not its keys
+MUT	pretty_tv_nested	39	2	$.params[1]	map size not its keys
+MUT	pretty_tv_nested	41	0	$.params[1]	map size not its keys
+MUT	pretty_tv_nested	41	1	$.params[1]	map size not its keys
+MUT	pretty_tv_nested	41	2	$.params[1]	map size not its keys
 MUT	pretty_tv_nested	43	0	$.params[1]	map key not a string
 MUT	pretty_tv_nested	43	1	$.params[1]	map key not a string
 MUT	pretty_tv_nested	43	2	$.params[1]	map key not a string
 MUT	pretty_tv_nested	44	0	$.params[1].a	unknown pod code
 MUT	pretty_tv_nested	44	2	$.params[1].a	unknown pod code
-MUT	pretty_tv_nested	45	0	$.params[1]	map key not a string
-MUT	pretty_tv_nested	45	1	$.params[1]	map key not a string
-MUT	pretty_tv_nested	45	2	$.params[1]	map key not a string
-MUT	pretty_tv_nested	47	0	$.params[1]	map key not a string
-MUT	pretty_tv_nested	47	1	$.params[1]	map key not a string
-MUT	pretty_tv_nested	47	2	$.params[1]	map key not a string
-MUT	pretty_tv_nested	49	0	$.params[1]	map key not a string
-MUT	pretty_tv_nested	49	1	$.params[1]	map key not a string
-MUT	pretty_tv_nested	49	2	$.params[1]	map key not a string
+MUT	pretty_tv_nested	45	0	$.params[1]	map size not its keys
+MUT	pretty_tv_nested	45	1	$.params[1]	map size not its keys
+MUT	pretty_tv_nested	45	2	$.params[1]	map size not its keys
+MUT	pretty_tv_nested	47	0	$.params[1]	map size not its keys
+MUT	pretty_tv_nested	47	1	$.params[1]	map size not its keys
+MUT	pretty_tv_nested	47	2	$.params[1]	map size not its keys
+MUT	pretty_tv_nested	49	0	$.params[1]	map size not its keys
+MUT	pretty_tv_nested	49	1	$.params[1]	map size not its keys
+MUT	pretty_tv_nested	49	2	$.params[1]	map size not its keys
 MUT	pretty_tv_nested	54	0	$.init	size past capacity
 MUT	pretty_tv_nested	54	1	$.init	size past capacity
+MUT	pretty_tv_nested	54	2	$.init	map size not its keys
 MUT	pretty_tv_nested	55	0	$.init	buffer out of bounds
 MUT	pretty_tv_nested	55	1	$.init	buffer out of bounds
-MUT	pretty_tv_nested	55	2	$.init	map key not a string
-MUT	pretty_tv_nested	56	0	$.init	map key not a string
+MUT	pretty_tv_nested	55	2	$.init	map capacity not a power of two
+MUT	pretty_tv_nested	56	0	$.init	map size not its keys
 MUT	pretty_tv_nested	56	1	$.init	buffer out of bounds
-MUT	pretty_tv_nested	56	2	$.init	map key not a string
-MUT	pretty_tv_nested	57	0	$.init	map key not a string
-MUT	pretty_tv_nested	57	1	$.init	map key not a string
-MUT	pretty_tv_nested	57	2	$.init	map key not a string
+MUT	pretty_tv_nested	56	2	$.init	misaligned buffer
+MUT	pretty_tv_nested	57	0	$.init	map size not its keys
+MUT	pretty_tv_nested	57	1	$.init	map size not its keys
+MUT	pretty_tv_nested	57	2	$.init	map size not its keys
 MUT	pretty_tv_nested	59	0	$.init	map key not a string
 MUT	pretty_tv_nested	59	1	$.init	map key not a string
 MUT	pretty_tv_nested	59	2	$.init	map key not a string
 MUT	pretty_tv_nested	60	0	$.init.v	unknown type code
 MUT	pretty_tv_nested	60	1	$.init.v	ref out of bounds
 MUT	pretty_tv_nested	60	2	$.init.v	unknown type code
-MUT	pretty_tv_nested	61	0	$.init	map key not a string
-MUT	pretty_tv_nested	61	1	$.init	map key not a string
-MUT	pretty_tv_nested	61	2	$.init	map key not a string
-MUT	pretty_tv_nested	63	0	$.init	map key not a string
-MUT	pretty_tv_nested	63	1	$.init	map key not a string
-MUT	pretty_tv_nested	63	2	$.init	map key not a string
-MUT	pretty_tv_nested	65	0	$.init	map key not a string
-MUT	pretty_tv_nested	65	1	$.init	map key not a string
-MUT	pretty_tv_nested	65	2	$.init	map key not a string
-MUT	pretty_tv_nested	67	0	$.init	map key not a string
-MUT	pretty_tv_nested	67	1	$.init	map key not a string
-MUT	pretty_tv_nested	67	2	$.init	map key not a string
-MUT	pretty_tv_nested	69	0	$.init	map key not a string
-MUT	pretty_tv_nested	69	1	$.init	map key not a string
-MUT	pretty_tv_nested	69	2	$.init	map key not a string
-MUT	pretty_tv_nested	71	0	$.init	map key not a string
-MUT	pretty_tv_nested	71	1	$.init	map key not a string
-MUT	pretty_tv_nested	71	2	$.init	map key not a string
+MUT	pretty_tv_nested	61	0	$.init	map size not its keys
+MUT	pretty_tv_nested	61	1	$.init	map size not its keys
+MUT	pretty_tv_nested	61	2	$.init	map size not its keys
+MUT	pretty_tv_nested	63	0	$.init	map size not its keys
+MUT	pretty_tv_nested	63	1	$.init	map size not its keys
+MUT	pretty_tv_nested	63	2	$.init	map size not its keys
+MUT	pretty_tv_nested	65	0	$.init	map size not its keys
+MUT	pretty_tv_nested	65	1	$.init	map size not its keys
+MUT	pretty_tv_nested	65	2	$.init	map size not its keys
+MUT	pretty_tv_nested	67	0	$.init	map size not its keys
+MUT	pretty_tv_nested	67	1	$.init	map size not its keys
+MUT	pretty_tv_nested	67	2	$.init	map size not its keys
+MUT	pretty_tv_nested	69	0	$.init	map size not its keys
+MUT	pretty_tv_nested	69	1	$.init	map size not its keys
+MUT	pretty_tv_nested	69	2	$.init	map size not its keys
+MUT	pretty_tv_nested	71	0	$.init	map size not its keys
+MUT	pretty_tv_nested	71	1	$.init	map size not its keys
+MUT	pretty_tv_nested	71	2	$.init	map size not its keys
 MUT	pretty_tv_nested	74	0	$.init.v	size past capacity
 MUT	pretty_tv_nested	74	1	$.init.v	size past capacity
 MUT	pretty_tv_nested	75	0	$.init.v	buffer out of bounds
@@ -752,7 +763,7 @@ MUT	pretty_tv_nested	75	1	$.init.v	buffer out of bounds
 MUT	pretty_tv_nested	75	2	$.init.v	buffer out of bounds
 MUT	pretty_tv_nested	76	0	$.init.v	buffer out of bounds
 MUT	pretty_tv_nested	76	1	$.init.v	buffer out of bounds
-MUT	pretty_tv_nested	76	2	$.init.v[0]	ref out of bounds
+MUT	pretty_tv_nested	76	2	$.init.v	misaligned buffer
 MUT	pretty_tv_nested	77	0	$.init.v[0]	unknown pod code
 MUT	pretty_tv_nested	77	2	$.init.v[0]	unknown pod code
 MUT	pretty_tv_nested	78	0	$.init.v[1]	unknown pod code
@@ -782,7 +793,7 @@ MUT	type_doc	2	1	$	size past capacity
 MUT	type_doc	2	2	$	size past capacity
 MUT	type_doc	4	0	$<0>	unknown pod code
 MUT	type_doc	4	1	$	buffer out of bounds
-MUT	type_doc	4	2	$<0>	ref out of bounds
+MUT	type_doc	4	2	$	misaligned buffer
 MUT	type_doc	5	0	$<0>	unknown pod code
 MUT	type_doc	5	2	$<0>	unknown pod code
 MUT	type_doc	6	0	$<1>	unknown type code
@@ -809,7 +820,7 @@ MUT	type_doc	23	0	$<5>	buffer out of bounds
 MUT	type_doc	23	1	$<5>	buffer out of bounds
 MUT	type_doc	24	0	$<5>[0]	ref out of bounds
 MUT	type_doc	24	1	$<5>	buffer out of bounds
-MUT	type_doc	24	2	$<5>[0]	ref out of bounds
+MUT	type_doc	24	2	$<5>	misaligned buffer
 MUT	type_doc	25	0	$<5>[0]	unknown type code
 MUT	type_doc	25	1	$<5>[0]	ref out of bounds
 MUT	type_doc	25	2	$<5>[0]	unknown type code
@@ -821,7 +832,7 @@ MUT	type_doc	34	1	$<5>[0]	size past capacity
 MUT	type_doc	34	2	$<5>[0]	size past capacity
 MUT	type_doc	36	0	$<5>[0]<0>	ref out of bounds
 MUT	type_doc	36	1	$<5>[0]	buffer out of bounds
-MUT	type_doc	36	2	$<5>[0]<0>	ref out of bounds
+MUT	type_doc	36	2	$<5>[0]	misaligned buffer
 MUT	type_doc	37	0	$<5>[0]<0>	unknown pod code
 MUT	type_doc	37	2	$<5>[0]<0>	unknown pod code
 MUT	type_doc	38	1	$<5>[0]<1>	ref out of bounds
@@ -842,7 +853,7 @@ MUT	type_doc	54	1	$<5>[1]	size past capacity
 MUT	type_doc	54	2	$<5>[1]	size past capacity
 MUT	type_doc	56	0	$<5>[1]<0>	ref out of bounds
 MUT	type_doc	56	1	$<5>[1]	buffer out of bounds
-MUT	type_doc	56	2	$<5>[1]<0>	ref out of bounds
+MUT	type_doc	56	2	$<5>[1]	misaligned buffer
 MUT	type_doc	57	0	$<5>[1]<0>	unknown pod code
 MUT	type_doc	57	2	$<5>[1]<0>	unknown pod code
 MUT	type_doc	58	1	$<5>[1]<1>	ref out of bounds
@@ -866,7 +877,7 @@ MUT	type_doc_struct	2	1	$	size past capacity
 MUT	type_doc_struct	2	2	$	size past capacity
 MUT	type_doc_struct	4	0	$<0>	unknown pod code
 MUT	type_doc_struct	4	1	$	buffer out of bounds
-MUT	type_doc_struct	4	2	$<0>	ref out of bounds
+MUT	type_doc_struct	4	2	$	misaligned buffer
 MUT	type_doc_struct	5	0	$<0>	unknown pod code
 MUT	type_doc_struct	5	2	$<0>	unknown pod code
 MUT	type_doc_struct	6	1	$<1>	ref out of bounds
@@ -891,7 +902,7 @@ MUT	type_doc_struct	24	0	$<8>	buffer out of bounds
 MUT	type_doc_struct	24	1	$<8>	buffer out of bounds
 MUT	type_doc_struct	25	0	$<8>[0]	ref out of bounds
 MUT	type_doc_struct	25	1	$<8>	buffer out of bounds
-MUT	type_doc_struct	25	2	$<8>[0]	ref out of bounds
+MUT	type_doc_struct	25	2	$<8>	misaligned buffer
 MUT	type_doc_struct	26	0	$<8>[0]	unknown type code
 MUT	type_doc_struct	26	1	$<8>[0]	ref out of bounds
 MUT	type_doc_struct	26	2	$<8>[0]	unknown type code
@@ -902,7 +913,7 @@ MUT	type_doc_struct	35	0	$<8>[0]	size past capacity
 MUT	type_doc_struct	35	1	$<8>[0]	size past capacity
 MUT	type_doc_struct	37	0	$<8>[0]<0>	unknown pod code
 MUT	type_doc_struct	37	1	$<8>[0]	buffer out of bounds
-MUT	type_doc_struct	37	2	$<8>[0]<0>	ref out of bounds
+MUT	type_doc_struct	37	2	$<8>[0]	misaligned buffer
 MUT	type_doc_struct	38	0	$<8>[0]<0>	unknown type code
 MUT	type_doc_struct	38	1	$<8>[0]<0>	ref out of bounds
 MUT	type_doc_struct	38	2	$<8>[0]<0>	unknown type code
@@ -916,7 +927,7 @@ MUT	type_doc_struct	48	0	$<8>[1]	size past capacity
 MUT	type_doc_struct	48	1	$<8>[1]	size past capacity
 MUT	type_doc_struct	50	0	$<8>[1]<0>	ref out of bounds
 MUT	type_doc_struct	50	1	$<8>[1]	buffer out of bounds
-MUT	type_doc_struct	50	2	$<8>[1]<0>	ref out of bounds
+MUT	type_doc_struct	50	2	$<8>[1]	misaligned buffer
 MUT	type_doc_struct	51	0	$<8>[1]<0>	ref out of bounds
 MUT	type_doc_struct	51	1	$<8>[1]<0>	ref out of bounds
 MUT	type_doc_struct	51	2	$<8>[1]<0>	unknown type code
@@ -935,7 +946,7 @@ MUT	type_doc_array	2	1	$	size past capacity
 MUT	type_doc_array	2	2	$	size past capacity
 MUT	type_doc_array	4	0	$<0>	ref out of bounds
 MUT	type_doc_array	4	1	$	buffer out of bounds
-MUT	type_doc_array	4	2	$<0>	ref out of bounds
+MUT	type_doc_array	4	2	$	misaligned buffer
 MUT	type_doc_array	5	0	$<0>	unknown pod code
 MUT	type_doc_array	5	2	$<0>	unknown pod code
 MUT	type_doc_array	6	0	$<1>	unknown type code
@@ -965,6 +976,7 @@ MUT	type_doc_array	24	0	$<5>	buffer out of bounds
 MUT	type_doc_array	24	1	$<5>	buffer out of bounds
 MUT	type_doc_array	25	0	$<5>[0]	ref out of bounds
 MUT	type_doc_array	25	1	$<5>	buffer out of bounds
+MUT	type_doc_array	25	2	$<5>	misaligned buffer
 MUT	type_doc_array	26	0	$<5>[0]	unknown type code
 MUT	type_doc_array	26	1	$<5>[0]	ref out of bounds
 MUT	type_doc_array	26	2	$<5>[0]	unknown type code
@@ -973,7 +985,7 @@ MUT	type_doc_array	35	1	$<5>[0]	size past capacity
 MUT	type_doc_array	35	2	$<5>[0]	size past capacity
 MUT	type_doc_array	37	0	$<5>[0]<0>	ref out of bounds
 MUT	type_doc_array	37	1	$<5>[0]	buffer out of bounds
-MUT	type_doc_array	37	2	$<5>[0]<0>	ref out of bounds
+MUT	type_doc_array	37	2	$<5>[0]	misaligned buffer
 MUT	type_doc_array	38	0	$<5>[0]<0>	unknown pod code
 MUT	type_doc_array	38	2	$<5>[0]<0>	unknown pod code
 MUT	type_doc_array	39	1	$<5>[0]<1>	ref out of bounds
@@ -996,7 +1008,7 @@ MUT	schema_v0	2	1	$	size past capacity
 MUT	schema_v0	2	2	$	size past capacity
 MUT	schema_v0	4	0	$<0>	ref out of bounds
 MUT	schema_v0	4	1	$	buffer out of bounds
-MUT	schema_v0	4	2	$<0>	ref out of bounds
+MUT	schema_v0	4	2	$	misaligned buffer
 MUT	schema_v0	5	0	$<0>	unknown pod code
 MUT	schema_v0	5	2	$<0>	unknown pod code
 MUT	schema_v0	6	0	$<1>	unknown type code
@@ -1023,7 +1035,7 @@ MUT	schema_v0	25	1	$<8>	size past capacity
 MUT	schema_v0	26	1	$<8>	buffer out of bounds
 MUT	schema_v0	27	0	$<8>[0]	ref out of bounds
 MUT	schema_v0	27	1	$<8>	buffer out of bounds
-MUT	schema_v0	27	2	$<8>[0]	ref out of bounds
+MUT	schema_v0	27	2	$<8>	misaligned buffer
 MUT	schema_v0	28	0	$<8>[0]	unknown type code
 MUT	schema_v0	28	1	$<8>[0]	ref out of bounds
 MUT	schema_v0	28	2	$<8>[0]	unknown type code
@@ -1034,7 +1046,7 @@ MUT	schema_v0	37	0	$<8>[0]	size past capacity
 MUT	schema_v0	37	1	$<8>[0]	size past capacity
 MUT	schema_v0	39	0	$<8>[0]<0>	ref out of bounds
 MUT	schema_v0	39	1	$<8>[0]	buffer out of bounds
-MUT	schema_v0	39	2	$<8>[0]<0>	ref out of bounds
+MUT	schema_v0	39	2	$<8>[0]	misaligned buffer
 MUT	schema_v0	40	0	$<8>[0]<0>	unknown type code
 MUT	schema_v0	40	1	$<8>[0]<0>	ref out of bounds
 MUT	schema_v0	40	2	$<8>[0]<0>	unknown type code
@@ -1048,7 +1060,7 @@ MUT	schema_v0	50	0	$<8>[1]	size past capacity
 MUT	schema_v0	50	1	$<8>[1]	size past capacity
 MUT	schema_v0	52	0	$<8>[1]<1>	ref out of bounds
 MUT	schema_v0	52	1	$<8>[1]	buffer out of bounds
-MUT	schema_v0	52	2	$<8>[1]<0>	ref out of bounds
+MUT	schema_v0	52	2	$<8>[1]	misaligned buffer
 MUT	schema_v0	53	1	$<8>[1]<0>	ref out of bounds
 MUT	schema_v0	53	2	$<8>[1]<0>	unknown type code
 MUT	schema_v0	54	0	$<8>[1]<1>	unknown type code
@@ -1061,7 +1073,7 @@ MUT	schema_v0	65	0	$<11>	size past capacity
 MUT	schema_v0	65	1	$<11>	size past capacity
 MUT	schema_v0	65	2	$<11>	size past capacity
 MUT	schema_v0	67	1	$<11>	buffer out of bounds
-MUT	schema_v0	67	2	$<11><0>	ref out of bounds
+MUT	schema_v0	67	2	$<11>	misaligned buffer
 MUT	schema_v0	68	0	$<11><0>	unknown type code
 MUT	schema_v0	68	1	$<11><0>	ref out of bounds
 MUT	schema_v0	68	2	$<11><0>	unknown type code
@@ -1074,7 +1086,7 @@ MUT	schema_v0	74	0	$<11><1>	buffer out of bounds
 MUT	schema_v0	74	1	$<11><1>	buffer out of bounds
 MUT	schema_v0	75	0	$<11><1>[0]	ref out of bounds
 MUT	schema_v0	75	1	$<11><1>	buffer out of bounds
-MUT	schema_v0	75	2	$<11><1>[0]	ref out of bounds
+MUT	schema_v0	75	2	$<11><1>	misaligned buffer
 MUT	schema_v0	76	0	$<11><1>[0]	unknown type code
 MUT	schema_v0	76	1	$<11><1>[0]	ref out of bounds
 MUT	schema_v0	76	2	$<11><1>[0]	unknown type code
@@ -1089,7 +1101,7 @@ MUT	schema_v0	85	1	$<11><1>[0]	size past capacity
 MUT	schema_v0	85	2	$<11><1>[0]	size past capacity
 MUT	schema_v0	87	0	$<11><1>[0]<0>	ref out of bounds
 MUT	schema_v0	87	1	$<11><1>[0]	buffer out of bounds
-MUT	schema_v0	87	2	$<11><1>[0]<0>	ref out of bounds
+MUT	schema_v0	87	2	$<11><1>[0]	misaligned buffer
 MUT	schema_v0	88	1	$<11><1>[0]<0>	ref out of bounds
 MUT	schema_v0	88	2	$<11><1>[0]<0>	unknown type code
 MUT	schema_v0	89	0	$<11><1>[0]<1>	unknown pod code
@@ -1110,7 +1122,7 @@ MUT	schema_v0	103	1	$<11><1>[1]	size past capacity
 MUT	schema_v0	103	2	$<11><1>[1]	size past capacity
 MUT	schema_v0	105	0	$<11><1>[1]<0>	ref out of bounds
 MUT	schema_v0	105	1	$<11><1>[1]	buffer out of bounds
-MUT	schema_v0	105	2	$<11><1>[1]<0>	ref out of bounds
+MUT	schema_v0	105	2	$<11><1>[1]	misaligned buffer
 MUT	schema_v0	106	1	$<11><1>[1]<0>	ref out of bounds
 MUT	schema_v0	106	2	$<11><1>[1]<0>	misaligned ref
 MUT	schema_v0	107	0	$<11><1>[1]<1>	unknown pod code
@@ -1130,7 +1142,7 @@ MUT	schema_v0	124	1	$<11><1>[2]	size past capacity
 MUT	schema_v0	124	2	$<11><1>[2]	size past capacity
 MUT	schema_v0	126	0	$<11><1>[2]<0>	unknown pod code
 MUT	schema_v0	126	1	$<11><1>[2]	buffer out of bounds
-MUT	schema_v0	126	2	$<11><1>[2]<0>	ref out of bounds
+MUT	schema_v0	126	2	$<11><1>[2]	misaligned buffer
 MUT	schema_v0	127	1	$<11><1>[2]<0>	ref out of bounds
 MUT	schema_v0	127	2	$<11><1>[2]<0>	unknown type code
 MUT	schema_v0	128	0	$<11><1>[2]<1>	unknown pod code
@@ -1158,7 +1170,7 @@ MUT	schema_v1	2	1	$	size past capacity
 MUT	schema_v1	2	2	$	size past capacity
 MUT	schema_v1	4	0	$<0>	ref out of bounds
 MUT	schema_v1	4	1	$	buffer out of bounds
-MUT	schema_v1	4	2	$<0>	ref out of bounds
+MUT	schema_v1	4	2	$	misaligned buffer
 MUT	schema_v1	5	0	$<0>	unknown pod code
 MUT	schema_v1	5	2	$<0>	unknown pod code
 MUT	schema_v1	6	0	$<1>	unknown type code
@@ -1185,7 +1197,7 @@ MUT	schema_v1	25	1	$<8>	size past capacity
 MUT	schema_v1	26	1	$<8>	buffer out of bounds
 MUT	schema_v1	27	0	$<8>[0]	ref out of bounds
 MUT	schema_v1	27	1	$<8>	buffer out of bounds
-MUT	schema_v1	27	2	$<8>[0]	ref out of bounds
+MUT	schema_v1	27	2	$<8>	misaligned buffer
 MUT	schema_v1	28	0	$<8>[0]	unknown type code
 MUT	schema_v1	28	1	$<8>[0]	ref out of bounds
 MUT	schema_v1	28	2	$<8>[0]	unknown type code
@@ -1196,7 +1208,7 @@ MUT	schema_v1	37	0	$<8>[0]	size past capacity
 MUT	schema_v1	37	1	$<8>[0]	size past capacity
 MUT	schema_v1	39	0	$<8>[0]<0>	ref out of bounds
 MUT	schema_v1	39	1	$<8>[0]	buffer out of bounds
-MUT	schema_v1	39	2	$<8>[0]<0>	ref out of bounds
+MUT	schema_v1	39	2	$<8>[0]	misaligned buffer
 MUT	schema_v1	40	0	$<8>[0]<0>	unknown type code
 MUT	schema_v1	40	1	$<8>[0]<0>	ref out of bounds
 MUT	schema_v1	40	2	$<8>[0]<0>	unknown type code
@@ -1210,7 +1222,7 @@ MUT	schema_v1	50	0	$<8>[1]	size past capacity
 MUT	schema_v1	50	1	$<8>[1]	size past capacity
 MUT	schema_v1	52	0	$<8>[1]<1>	ref out of bounds
 MUT	schema_v1	52	1	$<8>[1]	buffer out of bounds
-MUT	schema_v1	52	2	$<8>[1]<0>	ref out of bounds
+MUT	schema_v1	52	2	$<8>[1]	misaligned buffer
 MUT	schema_v1	53	1	$<8>[1]<0>	ref out of bounds
 MUT	schema_v1	53	2	$<8>[1]<0>	unknown type code
 MUT	schema_v1	54	0	$<8>[1]<1>	unknown type code
@@ -1223,7 +1235,7 @@ MUT	schema_v1	65	0	$<11>	size past capacity
 MUT	schema_v1	65	1	$<11>	size past capacity
 MUT	schema_v1	65	2	$<11>	size past capacity
 MUT	schema_v1	67	1	$<11>	buffer out of bounds
-MUT	schema_v1	67	2	$<11><0>	ref out of bounds
+MUT	schema_v1	67	2	$<11>	misaligned buffer
 MUT	schema_v1	68	0	$<11><0>	unknown type code
 MUT	schema_v1	68	1	$<11><0>	ref out of bounds
 MUT	schema_v1	68	2	$<11><0>	unknown type code
@@ -1235,7 +1247,7 @@ MUT	schema_v1	73	1	$<11><1>	size past capacity
 MUT	schema_v1	74	1	$<11><1>	buffer out of bounds
 MUT	schema_v1	75	0	$<11><1>[0]	ref out of bounds
 MUT	schema_v1	75	1	$<11><1>	buffer out of bounds
-MUT	schema_v1	75	2	$<11><1>[0]	ref out of bounds
+MUT	schema_v1	75	2	$<11><1>	misaligned buffer
 MUT	schema_v1	76	0	$<11><1>[0]	unknown type code
 MUT	schema_v1	76	1	$<11><1>[0]	ref out of bounds
 MUT	schema_v1	76	2	$<11><1>[0]	unknown type code
@@ -1253,7 +1265,7 @@ MUT	schema_v1	85	1	$<11><1>[0]	size past capacity
 MUT	schema_v1	85	2	$<11><1>[0]	size past capacity
 MUT	schema_v1	87	0	$<11><1>[0]<0>	ref out of bounds
 MUT	schema_v1	87	1	$<11><1>[0]	buffer out of bounds
-MUT	schema_v1	87	2	$<11><1>[0]<0>	ref out of bounds
+MUT	schema_v1	87	2	$<11><1>[0]	misaligned buffer
 MUT	schema_v1	88	1	$<11><1>[0]<0>	ref out of bounds
 MUT	schema_v1	88	2	$<11><1>[0]<0>	unknown type code
 MUT	schema_v1	89	0	$<11><1>[0]<1>	unknown pod code
@@ -1274,7 +1286,7 @@ MUT	schema_v1	103	1	$<11><1>[1]	size past capacity
 MUT	schema_v1	103	2	$<11><1>[1]	size past capacity
 MUT	schema_v1	105	0	$<11><1>[1]<0>	ref out of bounds
 MUT	schema_v1	105	1	$<11><1>[1]	buffer out of bounds
-MUT	schema_v1	105	2	$<11><1>[1]<0>	ref out of bounds
+MUT	schema_v1	105	2	$<11><1>[1]	misaligned buffer
 MUT	schema_v1	106	1	$<11><1>[1]<0>	ref out of bounds
 MUT	schema_v1	106	2	$<11><1>[1]<0>	misaligned ref
 MUT	schema_v1	107	0	$<11><1>[1]<1>	unknown pod code
@@ -1294,7 +1306,7 @@ MUT	schema_v1	124	1	$<11><1>[2]	size past capacity
 MUT	schema_v1	124	2	$<11><1>[2]	size past capacity
 MUT	schema_v1	126	0	$<11><1>[2]<0>	unknown pod code
 MUT	schema_v1	126	1	$<11><1>[2]	buffer out of bounds
-MUT	schema_v1	126	2	$<11><1>[2]<0>	ref out of bounds
+MUT	schema_v1	126	2	$<11><1>[2]	misaligned buffer
 MUT	schema_v1	127	1	$<11><1>[2]<0>	ref out of bounds
 MUT	schema_v1	127	2	$<11><1>[2]<0>	unknown type code
 MUT	schema_v1	128	0	$<11><1>[2]<1>	unknown pod code
@@ -1317,7 +1329,7 @@ MUT	schema_v1	145	1	$<11><1>[3]	size past capacity
 MUT	schema_v1	145	2	$<11><1>[3]	size past capacity
 MUT	schema_v1	147	0	$<11><1>[3]<0>	ref out of bounds
 MUT	schema_v1	147	1	$<11><1>[3]	buffer out of bounds
-MUT	schema_v1	147	2	$<11><1>[3]<0>	ref out of bounds
+MUT	schema_v1	147	2	$<11><1>[3]	misaligned buffer
 MUT	schema_v1	148	1	$<11><1>[3]<0>	ref out of bounds
 MUT	schema_v1	148	2	$<11><1>[3]<0>	misaligned ref
 MUT	schema_v1	149	0	$<11><1>[3]<1>	unknown pod code
@@ -1342,7 +1354,7 @@ MUT	schema_req	2	1	$	size past capacity
 MUT	schema_req	2	2	$	size past capacity
 MUT	schema_req	4	0	$<0>	ref out of bounds
 MUT	schema_req	4	1	$	buffer out of bounds
-MUT	schema_req	4	2	$<0>	ref out of bounds
+MUT	schema_req	4	2	$	misaligned buffer
 MUT	schema_req	5	0	$<0>	unknown pod code
 MUT	schema_req	5	2	$<0>	unknown pod code
 MUT	schema_req	6	0	$<1>	unknown type code
@@ -1369,7 +1381,7 @@ MUT	schema_req	25	1	$<8>	size past capacity
 MUT	schema_req	26	1	$<8>	buffer out of bounds
 MUT	schema_req	27	0	$<8>[0]	ref out of bounds
 MUT	schema_req	27	1	$<8>	buffer out of bounds
-MUT	schema_req	27	2	$<8>[0]	ref out of bounds
+MUT	schema_req	27	2	$<8>	misaligned buffer
 MUT	schema_req	28	0	$<8>[0]	unknown type code
 MUT	schema_req	28	1	$<8>[0]	ref out of bounds
 MUT	schema_req	28	2	$<8>[0]	unknown type code
@@ -1380,7 +1392,7 @@ MUT	schema_req	37	0	$<8>[0]	size past capacity
 MUT	schema_req	37	1	$<8>[0]	size past capacity
 MUT	schema_req	39	0	$<8>[0]<0>	ref out of bounds
 MUT	schema_req	39	1	$<8>[0]	buffer out of bounds
-MUT	schema_req	39	2	$<8>[0]<0>	ref out of bounds
+MUT	schema_req	39	2	$<8>[0]	misaligned buffer
 MUT	schema_req	40	0	$<8>[0]<0>	unknown type code
 MUT	schema_req	40	1	$<8>[0]<0>	ref out of bounds
 MUT	schema_req	40	2	$<8>[0]<0>	unknown type code
@@ -1394,7 +1406,7 @@ MUT	schema_req	50	0	$<8>[1]	size past capacity
 MUT	schema_req	50	1	$<8>[1]	size past capacity
 MUT	schema_req	52	0	$<8>[1]<1>	ref out of bounds
 MUT	schema_req	52	1	$<8>[1]	buffer out of bounds
-MUT	schema_req	52	2	$<8>[1]<0>	ref out of bounds
+MUT	schema_req	52	2	$<8>[1]	misaligned buffer
 MUT	schema_req	53	1	$<8>[1]<0>	ref out of bounds
 MUT	schema_req	53	2	$<8>[1]<0>	unknown type code
 MUT	schema_req	54	0	$<8>[1]<1>	unknown type code
@@ -1407,7 +1419,7 @@ MUT	schema_req	65	0	$<11>	size past capacity
 MUT	schema_req	65	1	$<11>	size past capacity
 MUT	schema_req	65	2	$<11>	size past capacity
 MUT	schema_req	67	1	$<11>	buffer out of bounds
-MUT	schema_req	67	2	$<11><0>	ref out of bounds
+MUT	schema_req	67	2	$<11>	misaligned buffer
 MUT	schema_req	68	0	$<11><0>	unknown type code
 MUT	schema_req	68	1	$<11><0>	ref out of bounds
 MUT	schema_req	68	2	$<11><0>	unknown type code
@@ -1419,7 +1431,7 @@ MUT	schema_req	73	1	$<11><1>	size past capacity
 MUT	schema_req	74	1	$<11><1>	buffer out of bounds
 MUT	schema_req	75	0	$<11><1>[0]	ref out of bounds
 MUT	schema_req	75	1	$<11><1>	buffer out of bounds
-MUT	schema_req	75	2	$<11><1>[0]	ref out of bounds
+MUT	schema_req	75	2	$<11><1>	misaligned buffer
 MUT	schema_req	76	0	$<11><1>[0]	unknown type code
 MUT	schema_req	76	1	$<11><1>[0]	ref out of bounds
 MUT	schema_req	76	2	$<11><1>[0]	unknown type code
@@ -1437,7 +1449,7 @@ MUT	schema_req	85	1	$<11><1>[0]	size past capacity
 MUT	schema_req	85	2	$<11><1>[0]	size past capacity
 MUT	schema_req	87	0	$<11><1>[0]<0>	ref out of bounds
 MUT	schema_req	87	1	$<11><1>[0]	buffer out of bounds
-MUT	schema_req	87	2	$<11><1>[0]<0>	ref out of bounds
+MUT	schema_req	87	2	$<11><1>[0]	misaligned buffer
 MUT	schema_req	88	1	$<11><1>[0]<0>	ref out of bounds
 MUT	schema_req	88	2	$<11><1>[0]<0>	unknown type code
 MUT	schema_req	89	0	$<11><1>[0]<1>	unknown pod code
@@ -1458,7 +1470,7 @@ MUT	schema_req	103	1	$<11><1>[1]	size past capacity
 MUT	schema_req	103	2	$<11><1>[1]	size past capacity
 MUT	schema_req	105	0	$<11><1>[1]<0>	ref out of bounds
 MUT	schema_req	105	1	$<11><1>[1]	buffer out of bounds
-MUT	schema_req	105	2	$<11><1>[1]<0>	ref out of bounds
+MUT	schema_req	105	2	$<11><1>[1]	misaligned buffer
 MUT	schema_req	106	1	$<11><1>[1]<0>	ref out of bounds
 MUT	schema_req	106	2	$<11><1>[1]<0>	misaligned ref
 MUT	schema_req	107	0	$<11><1>[1]<1>	unknown pod code
@@ -1479,7 +1491,7 @@ MUT	schema_req	124	1	$<11><1>[2]	size past capacity
 MUT	schema_req	124	2	$<11><1>[2]	size past capacity
 MUT	schema_req	126	0	$<11><1>[2]<0>	ref out of bounds
 MUT	schema_req	126	1	$<11><1>[2]	buffer out of bounds
-MUT	schema_req	126	2	$<11><1>[2]<0>	ref out of bounds
+MUT	schema_req	126	2	$<11><1>[2]	misaligned buffer
 MUT	schema_req	127	1	$<11><1>[2]<0>	ref out of bounds
 MUT	schema_req	127	2	$<11><1>[2]<0>	unknown type code
 MUT	schema_req	128	0	$<11><1>[2]<1>	unknown pod code
@@ -1500,7 +1512,7 @@ MUT	schema_req	142	1	$<11><1>[3]	size past capacity
 MUT	schema_req	142	2	$<11><1>[3]	size past capacity
 MUT	schema_req	144	0	$<11><1>[3]<0>	ref out of bounds
 MUT	schema_req	144	1	$<11><1>[3]	buffer out of bounds
-MUT	schema_req	144	2	$<11><1>[3]<0>	ref out of bounds
+MUT	schema_req	144	2	$<11><1>[3]	misaligned buffer
 MUT	schema_req	145	0	$<11><1>[3]<0>	ref out of bounds
 MUT	schema_req	145	1	$<11><1>[3]<0>	ref out of bounds
 MUT	schema_req	145	2	$<11><1>[3]<0>	unknown type code
@@ -1527,7 +1539,7 @@ MUT	schema_drop	2	1	$	size past capacity
 MUT	schema_drop	2	2	$	size past capacity
 MUT	schema_drop	4	0	$<0>	ref out of bounds
 MUT	schema_drop	4	1	$	buffer out of bounds
-MUT	schema_drop	4	2	$<0>	ref out of bounds
+MUT	schema_drop	4	2	$	misaligned buffer
 MUT	schema_drop	5	0	$<0>	unknown pod code
 MUT	schema_drop	5	2	$<0>	unknown pod code
 MUT	schema_drop	6	0	$<1>	unknown type code
@@ -1554,7 +1566,7 @@ MUT	schema_drop	25	1	$<8>	size past capacity
 MUT	schema_drop	26	1	$<8>	buffer out of bounds
 MUT	schema_drop	27	0	$<8>[0]	ref out of bounds
 MUT	schema_drop	27	1	$<8>	buffer out of bounds
-MUT	schema_drop	27	2	$<8>[0]	ref out of bounds
+MUT	schema_drop	27	2	$<8>	misaligned buffer
 MUT	schema_drop	28	0	$<8>[0]	unknown type code
 MUT	schema_drop	28	1	$<8>[0]	ref out of bounds
 MUT	schema_drop	28	2	$<8>[0]	unknown type code
@@ -1565,7 +1577,7 @@ MUT	schema_drop	37	0	$<8>[0]	size past capacity
 MUT	schema_drop	37	1	$<8>[0]	size past capacity
 MUT	schema_drop	39	0	$<8>[0]<0>	ref out of bounds
 MUT	schema_drop	39	1	$<8>[0]	buffer out of bounds
-MUT	schema_drop	39	2	$<8>[0]<0>	ref out of bounds
+MUT	schema_drop	39	2	$<8>[0]	misaligned buffer
 MUT	schema_drop	40	0	$<8>[0]<0>	unknown type code
 MUT	schema_drop	40	1	$<8>[0]<0>	ref out of bounds
 MUT	schema_drop	40	2	$<8>[0]<0>	unknown type code
@@ -1579,7 +1591,7 @@ MUT	schema_drop	50	0	$<8>[1]	size past capacity
 MUT	schema_drop	50	1	$<8>[1]	size past capacity
 MUT	schema_drop	52	0	$<8>[1]<1>	ref out of bounds
 MUT	schema_drop	52	1	$<8>[1]	buffer out of bounds
-MUT	schema_drop	52	2	$<8>[1]<0>	ref out of bounds
+MUT	schema_drop	52	2	$<8>[1]	misaligned buffer
 MUT	schema_drop	53	1	$<8>[1]<0>	ref out of bounds
 MUT	schema_drop	53	2	$<8>[1]<0>	unknown type code
 MUT	schema_drop	54	0	$<8>[1]<1>	unknown type code
@@ -1592,7 +1604,7 @@ MUT	schema_drop	65	0	$<11>	size past capacity
 MUT	schema_drop	65	1	$<11>	size past capacity
 MUT	schema_drop	65	2	$<11>	size past capacity
 MUT	schema_drop	67	1	$<11>	buffer out of bounds
-MUT	schema_drop	67	2	$<11><0>	ref out of bounds
+MUT	schema_drop	67	2	$<11>	misaligned buffer
 MUT	schema_drop	68	0	$<11><0>	unknown type code
 MUT	schema_drop	68	1	$<11><0>	ref out of bounds
 MUT	schema_drop	68	2	$<11><0>	unknown type code
@@ -1605,7 +1617,7 @@ MUT	schema_drop	74	0	$<11><1>	buffer out of bounds
 MUT	schema_drop	74	1	$<11><1>	buffer out of bounds
 MUT	schema_drop	75	0	$<11><1>[0]	ref out of bounds
 MUT	schema_drop	75	1	$<11><1>	buffer out of bounds
-MUT	schema_drop	75	2	$<11><1>[0]	ref out of bounds
+MUT	schema_drop	75	2	$<11><1>	misaligned buffer
 MUT	schema_drop	76	0	$<11><1>[0]	unknown type code
 MUT	schema_drop	76	1	$<11><1>[0]	ref out of bounds
 MUT	schema_drop	76	2	$<11><1>[0]	unknown type code
@@ -1617,7 +1629,7 @@ MUT	schema_drop	85	1	$<11><1>[0]	size past capacity
 MUT	schema_drop	85	2	$<11><1>[0]	size past capacity
 MUT	schema_drop	87	0	$<11><1>[0]<0>	ref out of bounds
 MUT	schema_drop	87	1	$<11><1>[0]	buffer out of bounds
-MUT	schema_drop	87	2	$<11><1>[0]<0>	ref out of bounds
+MUT	schema_drop	87	2	$<11><1>[0]	misaligned buffer
 MUT	schema_drop	88	1	$<11><1>[0]<0>	ref out of bounds
 MUT	schema_drop	88	2	$<11><1>[0]<0>	unknown type code
 MUT	schema_drop	89	0	$<11><1>[0]<1>	unknown pod code
@@ -1637,7 +1649,7 @@ MUT	schema_drop	103	1	$<11><1>[1]	size past capacity
 MUT	schema_drop	103	2	$<11><1>[1]	size past capacity
 MUT	schema_drop	105	0	$<11><1>[1]<0>	unknown pod code
 MUT	schema_drop	105	1	$<11><1>[1]	buffer out of bounds
-MUT	schema_drop	105	2	$<11><1>[1]<0>	ref out of bounds
+MUT	schema_drop	105	2	$<11><1>[1]	misaligned buffer
 MUT	schema_drop	106	1	$<11><1>[1]<0>	ref out of bounds
 MUT	schema_drop	106	2	$<11><1>[1]<0>	unknown type code
 MUT	schema_drop	107	0	$<11><1>[1]<1>	unknown pod code
@@ -1665,7 +1677,7 @@ MUT	schema_retype	2	1	$	size past capacity
 MUT	schema_retype	2	2	$	size past capacity
 MUT	schema_retype	4	0	$<0>	ref out of bounds
 MUT	schema_retype	4	1	$	buffer out of bounds
-MUT	schema_retype	4	2	$<0>	ref out of bounds
+MUT	schema_retype	4	2	$	misaligned buffer
 MUT	schema_retype	5	0	$<0>	unknown pod code
 MUT	schema_retype	5	2	$<0>	unknown pod code
 MUT	schema_retype	6	0	$<1>	unknown type code
@@ -1692,7 +1704,7 @@ MUT	schema_retype	25	1	$<8>	size past capacity
 MUT	schema_retype	26	1	$<8>	buffer out of bounds
 MUT	schema_retype	27	0	$<8>[0]	ref out of bounds
 MUT	schema_retype	27	1	$<8>	buffer out of bounds
-MUT	schema_retype	27	2	$<8>[0]	ref out of bounds
+MUT	schema_retype	27	2	$<8>	misaligned buffer
 MUT	schema_retype	28	0	$<8>[0]	unknown type code
 MUT	schema_retype	28	1	$<8>[0]	ref out of bounds
 MUT	schema_retype	28	2	$<8>[0]	unknown type code
@@ -1703,7 +1715,7 @@ MUT	schema_retype	37	0	$<8>[0]	size past capacity
 MUT	schema_retype	37	1	$<8>[0]	size past capacity
 MUT	schema_retype	39	0	$<8>[0]<0>	ref out of bounds
 MUT	schema_retype	39	1	$<8>[0]	buffer out of bounds
-MUT	schema_retype	39	2	$<8>[0]<0>	ref out of bounds
+MUT	schema_retype	39	2	$<8>[0]	misaligned buffer
 MUT	schema_retype	40	0	$<8>[0]<0>	unknown type code
 MUT	schema_retype	40	1	$<8>[0]<0>	ref out of bounds
 MUT	schema_retype	40	2	$<8>[0]<0>	unknown type code
@@ -1717,7 +1729,7 @@ MUT	schema_retype	50	0	$<8>[1]	size past capacity
 MUT	schema_retype	50	1	$<8>[1]	size past capacity
 MUT	schema_retype	52	0	$<8>[1]<1>	ref out of bounds
 MUT	schema_retype	52	1	$<8>[1]	buffer out of bounds
-MUT	schema_retype	52	2	$<8>[1]<0>	ref out of bounds
+MUT	schema_retype	52	2	$<8>[1]	misaligned buffer
 MUT	schema_retype	53	1	$<8>[1]<0>	ref out of bounds
 MUT	schema_retype	53	2	$<8>[1]<0>	unknown type code
 MUT	schema_retype	54	0	$<8>[1]<1>	unknown type code
@@ -1730,7 +1742,7 @@ MUT	schema_retype	65	0	$<11>	size past capacity
 MUT	schema_retype	65	1	$<11>	size past capacity
 MUT	schema_retype	65	2	$<11>	size past capacity
 MUT	schema_retype	67	1	$<11>	buffer out of bounds
-MUT	schema_retype	67	2	$<11><0>	ref out of bounds
+MUT	schema_retype	67	2	$<11>	misaligned buffer
 MUT	schema_retype	68	0	$<11><0>	unknown type code
 MUT	schema_retype	68	1	$<11><0>	ref out of bounds
 MUT	schema_retype	68	2	$<11><0>	unknown type code
@@ -1743,7 +1755,7 @@ MUT	schema_retype	74	0	$<11><1>	buffer out of bounds
 MUT	schema_retype	74	1	$<11><1>	buffer out of bounds
 MUT	schema_retype	75	0	$<11><1>[0]	ref out of bounds
 MUT	schema_retype	75	1	$<11><1>	buffer out of bounds
-MUT	schema_retype	75	2	$<11><1>[0]	ref out of bounds
+MUT	schema_retype	75	2	$<11><1>	misaligned buffer
 MUT	schema_retype	76	0	$<11><1>[0]	unknown type code
 MUT	schema_retype	76	1	$<11><1>[0]	ref out of bounds
 MUT	schema_retype	76	2	$<11><1>[0]	unknown type code
@@ -1758,7 +1770,7 @@ MUT	schema_retype	85	1	$<11><1>[0]	size past capacity
 MUT	schema_retype	85	2	$<11><1>[0]	size past capacity
 MUT	schema_retype	87	0	$<11><1>[0]<0>	ref out of bounds
 MUT	schema_retype	87	1	$<11><1>[0]	buffer out of bounds
-MUT	schema_retype	87	2	$<11><1>[0]<0>	ref out of bounds
+MUT	schema_retype	87	2	$<11><1>[0]	misaligned buffer
 MUT	schema_retype	88	1	$<11><1>[0]<0>	ref out of bounds
 MUT	schema_retype	88	2	$<11><1>[0]<0>	unknown type code
 MUT	schema_retype	89	0	$<11><1>[0]<1>	unknown pod code
@@ -1779,7 +1791,7 @@ MUT	schema_retype	103	1	$<11><1>[1]	size past capacity
 MUT	schema_retype	103	2	$<11><1>[1]	size past capacity
 MUT	schema_retype	105	0	$<11><1>[1]<0>	ref out of bounds
 MUT	schema_retype	105	1	$<11><1>[1]	buffer out of bounds
-MUT	schema_retype	105	2	$<11><1>[1]<0>	ref out of bounds
+MUT	schema_retype	105	2	$<11><1>[1]	misaligned buffer
 MUT	schema_retype	106	1	$<11><1>[1]<0>	ref out of bounds
 MUT	schema_retype	106	2	$<11><1>[1]<0>	misaligned ref
 MUT	schema_retype	107	0	$<11><1>[1]<1>	unknown pod code
@@ -1800,7 +1812,7 @@ MUT	schema_retype	124	1	$<11><1>[2]	size past capacity
 MUT	schema_retype	124	2	$<11><1>[2]	size past capacity
 MUT	schema_retype	126	0	$<11><1>[2]<0>	ref out of bounds
 MUT	schema_retype	126	1	$<11><1>[2]	buffer out of bounds
-MUT	schema_retype	126	2	$<11><1>[2]<0>	ref out of bounds
+MUT	schema_retype	126	2	$<11><1>[2]	misaligned buffer
 MUT	schema_retype	127	0	$<11><1>[2]<0>	ref out of bounds
 MUT	schema_retype	127	1	$<11><1>[2]<0>	ref out of bounds
 MUT	schema_retype	127	2	$<11><1>[2]<0>	unknown type code
@@ -1857,7 +1869,7 @@ MUT	tinymap_schema7_again	2	1	$	size past capacity
 MUT	tinymap_schema7_again	2	2	$	size past capacity
 MUT	tinymap_schema7_again	4	0	$	buffer out of bounds
 MUT	tinymap_schema7_again	4	1	$	buffer out of bounds
-MUT	tinymap_schema7_again	4	2	$<0>	ref out of bounds
+MUT	tinymap_schema7_again	4	2	$	misaligned buffer
 MUT	tinymap_schema7_again	5	0	$<0>	unknown pod code
 MUT	tinymap_schema7_again	5	2	$<0>	unknown pod code
 MUT	tinymap_schema7_again	6	0	$<3>	ref out of bounds
@@ -1869,26 +1881,27 @@ MUT	map_three_keys_again	0	1	$	ref out of bounds
 MUT	map_three_keys_again	0	2	$	unknown type code
 MUT	map_three_keys_again	2	0	$	size past capacity
 MUT	map_three_keys_again	2	1	$	size past capacity
+MUT	map_three_keys_again	2	2	$	map size not its keys
 MUT	map_three_keys_again	3	0	$	buffer out of bounds
 MUT	map_three_keys_again	3	1	$	buffer out of bounds
-MUT	map_three_keys_again	3	2	$	buffer out of bounds
+MUT	map_three_keys_again	3	2	$	map capacity not a power of two
 MUT	map_three_keys_again	4	0	$	buffer out of bounds
 MUT	map_three_keys_again	4	1	$	buffer out of bounds
-MUT	map_three_keys_again	4	2	$	map key not a string
-MUT	map_three_keys_again	5	0	$	map key not a string
-MUT	map_three_keys_again	5	1	$	map key not a string
-MUT	map_three_keys_again	5	2	$	map key not a string
-MUT	map_three_keys_again	7	0	$	map key not a string
-MUT	map_three_keys_again	7	1	$	map key not a string
-MUT	map_three_keys_again	7	2	$	map key not a string
+MUT	map_three_keys_again	4	2	$	misaligned buffer
+MUT	map_three_keys_again	5	0	$	map size not its keys
+MUT	map_three_keys_again	5	1	$	map size not its keys
+MUT	map_three_keys_again	5	2	$	map size not its keys
+MUT	map_three_keys_again	7	0	$	map size not its keys
+MUT	map_three_keys_again	7	1	$	map size not its keys
+MUT	map_three_keys_again	7	2	$	map size not its keys
 MUT	map_three_keys_again	9	0	$	map key not a string
 MUT	map_three_keys_again	9	1	$	map key not a string
 MUT	map_three_keys_again	9	2	$	map key not a string
 MUT	map_three_keys_again	10	0	$.c	unknown pod code
 MUT	map_three_keys_again	10	2	$.c	unknown pod code
-MUT	map_three_keys_again	11	0	$	map key not a string
-MUT	map_three_keys_again	11	1	$	map key not a string
-MUT	map_three_keys_again	11	2	$	map key not a string
+MUT	map_three_keys_again	11	0	$	map size not its keys
+MUT	map_three_keys_again	11	1	$	map size not its keys
+MUT	map_three_keys_again	11	2	$	map size not its keys
 MUT	map_three_keys_again	13	0	$	map key not a string
 MUT	map_three_keys_again	13	1	$	map key not a string
 MUT	map_three_keys_again	13	2	$	map key not a string
@@ -1899,12 +1912,12 @@ MUT	map_three_keys_again	15	1	$	map key not a string
 MUT	map_three_keys_again	15	2	$	map key not a string
 MUT	map_three_keys_again	16	0	$.b	unknown pod code
 MUT	map_three_keys_again	16	2	$.b	unknown pod code
-MUT	map_three_keys_again	17	0	$	map key not a string
-MUT	map_three_keys_again	17	1	$	map key not a string
-MUT	map_three_keys_again	17	2	$	map key not a string
-MUT	map_three_keys_again	19	0	$	map key not a string
-MUT	map_three_keys_again	19	1	$	map key not a string
-MUT	map_three_keys_again	19	2	$	map key not a string
+MUT	map_three_keys_again	17	0	$	map size not its keys
+MUT	map_three_keys_again	17	1	$	map size not its keys
+MUT	map_three_keys_again	17	2	$	map size not its keys
+MUT	map_three_keys_again	19	0	$	map size not its keys
+MUT	map_three_keys_again	19	1	$	map size not its keys
+MUT	map_three_keys_again	19	2	$	map size not its keys
 MUT	map_three_keys_again	22	0	$	body out of bounds
 MUT	map_three_keys_again	24	0	$	body out of bounds
 MUT	map_three_keys_again	26	0	$	body out of bounds
@@ -1972,7 +1985,7 @@ MUT	ord_given	3	0	$	buffer out of bounds
 MUT	ord_given	3	1	$	buffer out of bounds
 MUT	ord_given	4	0	$	map key not a string
 MUT	ord_given	4	1	$	buffer out of bounds
-MUT	ord_given	4	2	$	map key not a string
+MUT	ord_given	4	2	$	misaligned buffer
 MUT	ord_given	5	0	$	unknown ordered map flags
 MUT	ord_given	5	1	$	unknown ordered map flags
 MUT	ord_given	5	2	$	unknown ordered map flags
@@ -1999,7 +2012,7 @@ MUT	ord_given	16	0	$.a	buffer out of bounds
 MUT	ord_given	16	1	$.a	buffer out of bounds
 MUT	ord_given	17	0	$.a	buffer out of bounds
 MUT	ord_given	17	1	$.a	buffer out of bounds
-MUT	ord_given	17	2	$.a[0]	ref out of bounds
+MUT	ord_given	17	2	$.a	misaligned buffer
 MUT	ord_given	18	0	$.a[0]	unknown pod code
 MUT	ord_given	18	2	$.a[0]	unknown pod code
 MUT	ord_given	19	0	$.a[1]	unknown pod code
@@ -2016,7 +2029,7 @@ MUT	ord_swapped	3	0	$	buffer out of bounds
 MUT	ord_swapped	3	1	$	buffer out of bounds
 MUT	ord_swapped	4	0	$	map key not a string
 MUT	ord_swapped	4	1	$	buffer out of bounds
-MUT	ord_swapped	4	2	$	map key not a string
+MUT	ord_swapped	4	2	$	misaligned buffer
 MUT	ord_swapped	5	0	$	unknown ordered map flags
 MUT	ord_swapped	5	1	$	unknown ordered map flags
 MUT	ord_swapped	5	2	$	unknown ordered map flags
@@ -2043,7 +2056,7 @@ MUT	ord_swapped	14	0	$.a	buffer out of bounds
 MUT	ord_swapped	14	1	$.a	buffer out of bounds
 MUT	ord_swapped	15	0	$.a	buffer out of bounds
 MUT	ord_swapped	15	1	$.a	buffer out of bounds
-MUT	ord_swapped	15	2	$.a[0]	ref out of bounds
+MUT	ord_swapped	15	2	$.a	misaligned buffer
 MUT	ord_swapped	16	0	$.a[0]	unknown pod code
 MUT	ord_swapped	16	2	$.a[0]	unknown pod code
 MUT	ord_swapped	17	0	$.a[1]	unknown pod code
@@ -2061,7 +2074,7 @@ MUT	ord_given_again	3	0	$	buffer out of bounds
 MUT	ord_given_again	3	1	$	buffer out of bounds
 MUT	ord_given_again	4	0	$	map key not a string
 MUT	ord_given_again	4	1	$	buffer out of bounds
-MUT	ord_given_again	4	2	$	map key not a string
+MUT	ord_given_again	4	2	$	misaligned buffer
 MUT	ord_given_again	5	0	$	unknown ordered map flags
 MUT	ord_given_again	5	1	$	unknown ordered map flags
 MUT	ord_given_again	5	2	$	unknown ordered map flags
@@ -2088,7 +2101,7 @@ MUT	ord_given_again	16	0	$.a	buffer out of bounds
 MUT	ord_given_again	16	1	$.a	buffer out of bounds
 MUT	ord_given_again	17	0	$.a	buffer out of bounds
 MUT	ord_given_again	17	1	$.a	buffer out of bounds
-MUT	ord_given_again	17	2	$.a[0]	ref out of bounds
+MUT	ord_given_again	17	2	$.a	misaligned buffer
 MUT	ord_given_again	18	0	$.a[0]	unknown pod code
 MUT	ord_given_again	18	2	$.a[0]	unknown pod code
 MUT	ord_given_again	19	0	$.a[1]	unknown pod code
@@ -2105,7 +2118,7 @@ MUT	ord_pg	3	0	$	buffer out of bounds
 MUT	ord_pg	3	1	$	buffer out of bounds
 MUT	ord_pg	4	0	$	map key not a string
 MUT	ord_pg	4	1	$	buffer out of bounds
-MUT	ord_pg	4	2	$	map key not a string
+MUT	ord_pg	4	2	$	misaligned buffer
 MUT	ord_pg	5	0	$	unknown ordered map flags
 MUT	ord_pg	5	1	$	unknown ordered map flags
 MUT	ord_pg	5	2	$	unknown ordered map flags
@@ -2129,33 +2142,34 @@ MUT	ord_pg	13	0	$	ordered map keys not in jsonb order
 MUT	ord_pg	13	2	$	ordered map keys not in jsonb order
 MUT	ord_pg	15	0	$.c	size past capacity
 MUT	ord_pg	15	1	$.c	size past capacity
+MUT	ord_pg	15	2	$.c	map size not its keys
 MUT	ord_pg	16	0	$.c	buffer out of bounds
 MUT	ord_pg	16	1	$.c	buffer out of bounds
-MUT	ord_pg	16	2	$.c	buffer out of bounds
+MUT	ord_pg	16	2	$.c	map capacity not a power of two
 MUT	ord_pg	17	0	$.c	buffer out of bounds
 MUT	ord_pg	17	1	$.c	buffer out of bounds
-MUT	ord_pg	17	2	$.c	map key not a string
-MUT	ord_pg	18	0	$.c	map key not a string
-MUT	ord_pg	18	1	$.c	map key not a string
-MUT	ord_pg	18	2	$.c	map key not a string
-MUT	ord_pg	20	0	$.c	map key not a string
-MUT	ord_pg	20	1	$.c	map key not a string
-MUT	ord_pg	20	2	$.c	map key not a string
-MUT	ord_pg	22	0	$.c	map key not a string
-MUT	ord_pg	22	1	$.c	map key not a string
-MUT	ord_pg	22	2	$.c	map key not a string
-MUT	ord_pg	24	0	$.c	map key not a string
-MUT	ord_pg	24	1	$.c	map key not a string
-MUT	ord_pg	24	2	$.c	map key not a string
-MUT	ord_pg	26	0	$.c	map key not a string
-MUT	ord_pg	26	1	$.c	map key not a string
-MUT	ord_pg	26	2	$.c	map key not a string
-MUT	ord_pg	28	0	$.c	map key not a string
-MUT	ord_pg	28	1	$.c	map key not a string
-MUT	ord_pg	28	2	$.c	map key not a string
-MUT	ord_pg	30	0	$.c	map key not a string
-MUT	ord_pg	30	1	$.c	map key not a string
-MUT	ord_pg	30	2	$.c	map key not a string
+MUT	ord_pg	17	2	$.c	misaligned buffer
+MUT	ord_pg	18	0	$.c	map size not its keys
+MUT	ord_pg	18	1	$.c	map size not its keys
+MUT	ord_pg	18	2	$.c	map size not its keys
+MUT	ord_pg	20	0	$.c	map size not its keys
+MUT	ord_pg	20	1	$.c	map size not its keys
+MUT	ord_pg	20	2	$.c	map size not its keys
+MUT	ord_pg	22	0	$.c	map size not its keys
+MUT	ord_pg	22	1	$.c	map size not its keys
+MUT	ord_pg	22	2	$.c	map size not its keys
+MUT	ord_pg	24	0	$.c	map size not its keys
+MUT	ord_pg	24	1	$.c	map size not its keys
+MUT	ord_pg	24	2	$.c	map size not its keys
+MUT	ord_pg	26	0	$.c	map size not its keys
+MUT	ord_pg	26	1	$.c	map size not its keys
+MUT	ord_pg	26	2	$.c	map size not its keys
+MUT	ord_pg	28	0	$.c	map size not its keys
+MUT	ord_pg	28	1	$.c	map size not its keys
+MUT	ord_pg	28	2	$.c	map size not its keys
+MUT	ord_pg	30	0	$.c	map size not its keys
+MUT	ord_pg	30	1	$.c	map size not its keys
+MUT	ord_pg	30	2	$.c	map size not its keys
 MUT	ord_pg	32	0	$.c	map key not a string
 MUT	ord_pg	32	1	$.c	map key not a string
 MUT	ord_pg	32	2	$.c	map key not a string
@@ -2175,7 +2189,7 @@ MUT	ord_pg_again	3	0	$	buffer out of bounds
 MUT	ord_pg_again	3	1	$	buffer out of bounds
 MUT	ord_pg_again	4	0	$	map key not a string
 MUT	ord_pg_again	4	1	$	buffer out of bounds
-MUT	ord_pg_again	4	2	$	map key not a string
+MUT	ord_pg_again	4	2	$	misaligned buffer
 MUT	ord_pg_again	5	0	$	unknown ordered map flags
 MUT	ord_pg_again	5	1	$	unknown ordered map flags
 MUT	ord_pg_again	5	2	$	unknown ordered map flags
@@ -2199,33 +2213,34 @@ MUT	ord_pg_again	13	0	$	ordered map keys not in jsonb order
 MUT	ord_pg_again	13	2	$	ordered map keys not in jsonb order
 MUT	ord_pg_again	15	0	$.c	size past capacity
 MUT	ord_pg_again	15	1	$.c	size past capacity
+MUT	ord_pg_again	15	2	$.c	map size not its keys
 MUT	ord_pg_again	16	0	$.c	buffer out of bounds
 MUT	ord_pg_again	16	1	$.c	buffer out of bounds
-MUT	ord_pg_again	16	2	$.c	buffer out of bounds
+MUT	ord_pg_again	16	2	$.c	map capacity not a power of two
 MUT	ord_pg_again	17	0	$.c	buffer out of bounds
 MUT	ord_pg_again	17	1	$.c	buffer out of bounds
-MUT	ord_pg_again	17	2	$.c	map key not a string
-MUT	ord_pg_again	18	0	$.c	map key not a string
-MUT	ord_pg_again	18	1	$.c	map key not a string
-MUT	ord_pg_again	18	2	$.c	map key not a string
-MUT	ord_pg_again	20	0	$.c	map key not a string
-MUT	ord_pg_again	20	1	$.c	map key not a string
-MUT	ord_pg_again	20	2	$.c	map key not a string
-MUT	ord_pg_again	22	0	$.c	map key not a string
-MUT	ord_pg_again	22	1	$.c	map key not a string
-MUT	ord_pg_again	22	2	$.c	map key not a string
-MUT	ord_pg_again	24	0	$.c	map key not a string
-MUT	ord_pg_again	24	1	$.c	map key not a string
-MUT	ord_pg_again	24	2	$.c	map key not a string
-MUT	ord_pg_again	26	0	$.c	map key not a string
-MUT	ord_pg_again	26	1	$.c	map key not a string
-MUT	ord_pg_again	26	2	$.c	map key not a string
-MUT	ord_pg_again	28	0	$.c	map key not a string
-MUT	ord_pg_again	28	1	$.c	map key not a string
-MUT	ord_pg_again	28	2	$.c	map key not a string
-MUT	ord_pg_again	30	0	$.c	map key not a string
-MUT	ord_pg_again	30	1	$.c	map key not a string
-MUT	ord_pg_again	30	2	$.c	map key not a string
+MUT	ord_pg_again	17	2	$.c	misaligned buffer
+MUT	ord_pg_again	18	0	$.c	map size not its keys
+MUT	ord_pg_again	18	1	$.c	map size not its keys
+MUT	ord_pg_again	18	2	$.c	map size not its keys
+MUT	ord_pg_again	20	0	$.c	map size not its keys
+MUT	ord_pg_again	20	1	$.c	map size not its keys
+MUT	ord_pg_again	20	2	$.c	map size not its keys
+MUT	ord_pg_again	22	0	$.c	map size not its keys
+MUT	ord_pg_again	22	1	$.c	map size not its keys
+MUT	ord_pg_again	22	2	$.c	map size not its keys
+MUT	ord_pg_again	24	0	$.c	map size not its keys
+MUT	ord_pg_again	24	1	$.c	map size not its keys
+MUT	ord_pg_again	24	2	$.c	map size not its keys
+MUT	ord_pg_again	26	0	$.c	map size not its keys
+MUT	ord_pg_again	26	1	$.c	map size not its keys
+MUT	ord_pg_again	26	2	$.c	map size not its keys
+MUT	ord_pg_again	28	0	$.c	map size not its keys
+MUT	ord_pg_again	28	1	$.c	map size not its keys
+MUT	ord_pg_again	28	2	$.c	map size not its keys
+MUT	ord_pg_again	30	0	$.c	map size not its keys
+MUT	ord_pg_again	30	1	$.c	map size not its keys
+MUT	ord_pg_again	30	2	$.c	map size not its keys
 MUT	ord_pg_again	32	0	$.c	map key not a string
 MUT	ord_pg_again	32	1	$.c	map key not a string
 MUT	ord_pg_again	32	2	$.c	map key not a string
@@ -2260,7 +2275,7 @@ MUT	ord_nested	3	0	$	buffer out of bounds
 MUT	ord_nested	3	1	$	buffer out of bounds
 MUT	ord_nested	4	0	$	map key not a string
 MUT	ord_nested	4	1	$	buffer out of bounds
-MUT	ord_nested	4	2	$	map key not a string
+MUT	ord_nested	4	2	$	misaligned buffer
 MUT	ord_nested	5	0	$	unknown ordered map flags
 MUT	ord_nested	5	1	$	unknown ordered map flags
 MUT	ord_nested	5	2	$	unknown ordered map flags
@@ -2283,7 +2298,7 @@ MUT	ord_nested	12	0	$.z	buffer out of bounds
 MUT	ord_nested	12	1	$.z	buffer out of bounds
 MUT	ord_nested	13	0	$.z	map key not a string
 MUT	ord_nested	13	1	$.z	buffer out of bounds
-MUT	ord_nested	13	2	$.z	map key not a string
+MUT	ord_nested	13	2	$.z	misaligned buffer
 MUT	ord_nested	14	0	$.z	unknown ordered map flags
 MUT	ord_nested	14	1	$.z	unknown ordered map flags
 MUT	ord_nested	14	2	$.z	unknown ordered map flags
@@ -2302,41 +2317,42 @@ MUT	ord_nested	20	0	$.z	ordered map keys not in jsonb order
 MUT	ord_nested	20	2	$.z	ordered map keys not in jsonb order
 MUT	ord_nested	28	0	$.m	size past capacity
 MUT	ord_nested	28	1	$.m	size past capacity
+MUT	ord_nested	28	2	$.m	map size not its keys
 MUT	ord_nested	29	0	$.m	buffer out of bounds
 MUT	ord_nested	29	1	$.m	buffer out of bounds
-MUT	ord_nested	29	2	$.m	buffer out of bounds
+MUT	ord_nested	29	2	$.m	map capacity not a power of two
 MUT	ord_nested	30	0	$.m	buffer out of bounds
 MUT	ord_nested	30	1	$.m	buffer out of bounds
-MUT	ord_nested	30	2	$.m	map key not a string
-MUT	ord_nested	31	0	$.m	map key not a string
-MUT	ord_nested	31	1	$.m	map key not a string
-MUT	ord_nested	31	2	$.m	map key not a string
-MUT	ord_nested	33	0	$.m	map key not a string
-MUT	ord_nested	33	1	$.m	map key not a string
-MUT	ord_nested	33	2	$.m	map key not a string
+MUT	ord_nested	30	2	$.m	misaligned buffer
+MUT	ord_nested	31	0	$.m	map size not its keys
+MUT	ord_nested	31	1	$.m	map size not its keys
+MUT	ord_nested	31	2	$.m	map size not its keys
+MUT	ord_nested	33	0	$.m	map size not its keys
+MUT	ord_nested	33	1	$.m	map size not its keys
+MUT	ord_nested	33	2	$.m	map size not its keys
 MUT	ord_nested	35	0	$.m	map key not a string
 MUT	ord_nested	35	1	$.m	map key not a string
 MUT	ord_nested	35	2	$.m	map key not a string
 MUT	ord_nested	36	0	$.m.k	unknown pod code
 MUT	ord_nested	36	2	$.m.k	unknown pod code
-MUT	ord_nested	37	0	$.m	map key not a string
-MUT	ord_nested	37	1	$.m	map key not a string
-MUT	ord_nested	37	2	$.m	map key not a string
-MUT	ord_nested	39	0	$.m	map key not a string
-MUT	ord_nested	39	1	$.m	map key not a string
-MUT	ord_nested	39	2	$.m	map key not a string
-MUT	ord_nested	41	0	$.m	map key not a string
-MUT	ord_nested	41	1	$.m	map key not a string
-MUT	ord_nested	41	2	$.m	map key not a string
-MUT	ord_nested	43	0	$.m	map key not a string
-MUT	ord_nested	43	1	$.m	map key not a string
-MUT	ord_nested	43	2	$.m	map key not a string
-MUT	ord_nested	45	0	$.m	map key not a string
-MUT	ord_nested	45	1	$.m	map key not a string
-MUT	ord_nested	45	2	$.m	map key not a string
+MUT	ord_nested	37	0	$.m	map size not its keys
+MUT	ord_nested	37	1	$.m	map size not its keys
+MUT	ord_nested	37	2	$.m	map size not its keys
+MUT	ord_nested	39	0	$.m	map size not its keys
+MUT	ord_nested	39	1	$.m	map size not its keys
+MUT	ord_nested	39	2	$.m	map size not its keys
+MUT	ord_nested	41	0	$.m	map size not its keys
+MUT	ord_nested	41	1	$.m	map size not its keys
+MUT	ord_nested	41	2	$.m	map size not its keys
+MUT	ord_nested	43	0	$.m	map size not its keys
+MUT	ord_nested	43	1	$.m	map size not its keys
+MUT	ord_nested	43	2	$.m	map size not its keys
+MUT	ord_nested	45	0	$.m	map size not its keys
+MUT	ord_nested	45	1	$.m	map size not its keys
+MUT	ord_nested	45	2	$.m	map size not its keys
 MUT	ord_nested	48	0	$.m	body out of bounds
 MUT	ord_nested	50	0	$	body out of bounds
-MUTS	5187	2190
+MUTS	5187	2206
 EDGE	ring	20492	[1, [1, [1, [1, [1, [1, [1, [1, [1, [1, [1, [1, 	]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]	c0317a4a940d5e09	1	1	1	1	100000000000000000000000000000640200000000000000080000000000000008000000000000000301000000000000e0ffffffffffffff000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 EDGE	ring2	20492	[2, [2, [2, [2, [2, [2, [2, [2, [2, [2, [2, [2, 	]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]	f6ac2783bc1335f5	1	1	1	0	100000000000000000000000000000640200000000000000080000000000000008000000000000000302000000000000e0ffffffffffffff000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 EDGE	selfmap	73753	{"self": {"self": {"self": {"self": {"self": {"s	 2}, "v": 2}, "v": 2}, "v": 2}, "v": 2}, "v": 2}	00ebe5540987973e	1	1	1	0	1000000000000000000000000000006502000000000000000800000000000000080000000000000000000000000000000000000000000000780000000000000003020000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000280000000000000070ffffffffffffff0000000000000082017600000000000000000000000000820473656c66000000

@@ -63,12 +63,16 @@ fn ic_fail(c: &mut Ic, what: &'static str) -> bool {
 }
 fn ic_body(c: &mut Ic, obj: i64, n: u64) -> bool { if ic_in(c, obj, n) { return true; } return ic_fail(c, "body out of bounds"); }
 // An out-of-line buffer: the relative pointer at `field`, `n` bytes; its offset, or IC_NONE after a fault.
-fn ic_buffer(c: &mut Ic, field: i64, n: u64) -> i64 {
+// An out-of-line buffer of `n` bytes whose elements are 8 wide (words, AnyVals).
+fn ic_buffer(c: &mut Ic, field: i64, n: u64) -> i64 { return ic_buffer_a(c, field, n, 8i64); }
+// The same of elements `align` wide: a reader binds a reference to each.
+fn ic_buffer_a(c: &mut Ic, field: i64, n: u64, align: i64) -> i64 {
     if n == 0u64 { return 0i64; }
     let rel: i64 = ic_u64(c, field) as i64;
     if rel == 0i64 { ic_fail(c, "buffer out of bounds"); return IC_NONE; }
     let t: i64 = ic_target(c, field, rel);
     if t == IC_NONE || !ic_in(c, t, n) { ic_fail(c, "buffer out of bounds"); return IC_NONE; }
+    if t % align != 0i64 { ic_fail(c, "misaligned buffer"); return IC_NONE; }
     return t;
 }
 fn ic_child(c: &mut Ic, slot: i64, depth: i64, step: &str, num: i64) -> bool {
@@ -158,8 +162,17 @@ fn ic_object(c: &mut Ic, obj: i64, depth: i64) -> bool {
         let cap: i64 = ic_u64(c, obj + 8i64) as i64;
         if n < 0i64 || cap < 0i64 || n > cap { return ic_fail(c, "size past capacity"); }
         if (cap as u64) > (c.size as u64) / 16u64 { return ic_fail(c, "buffer out of bounds"); }
+        // A lookup probes from the key's hash, masked by cap - 1, to an empty slot: so
+        // cap is a power of two, and a slot is free (a set grows past a load of 0.75).
+        // count is the number of keys, which a set trusts to decide when to grow.
+        if (cap & (cap - 1i64)) != 0i64 { return ic_fail(c, "map capacity not a power of two"); }
         let d: i64 = ic_buffer(c, obj + 16i64, (cap as u64) * 16u64);
         if d == IC_NONE { return false; }
+        let mut live: i64 = 0i64;
+        let mut j: i64 = 0i64;
+        while j < cap { if ic_u64(c, d + j * 16i64) != 0u64 { live = live + 1i64; } j = j + 1i64; }
+        if live != n { return ic_fail(c, "map size not its keys"); }
+        if cap > 0i64 && n == cap { return ic_fail(c, "map with no free slot"); }
         let mut i: i64 = 0i64;
         while i < cap {
             let ks: i64 = d + i * 16i64;
@@ -243,7 +256,7 @@ fn ic_object(c: &mut Ic, obj: i64, depth: i64) -> bool {
                      else if code == 2102u64 || code == 2106u64 { 2u64 }
                      else if code == 2103u64 || code == 2107u64 || code == 2109u64 { 4u64 } else { 8u64 };
         if cap > (c.size as u64) / w { return ic_fail(c, "buffer out of bounds"); }
-        return ic_buffer(c, obj + 16i64, cap * w) != IC_NONE;
+        return ic_buffer_a(c, obj + 16i64, cap * w, w as i64) != IC_NONE;
     }
     if code >= 3101u64 && code <= 3104u64 {                    // typed map
         if !ic_body(c, obj, 32u64) { return false; }
@@ -252,7 +265,7 @@ fn ic_object(c: &mut Ic, obj: i64, depth: i64) -> bool {
         if n < 0i64 || cap < 0i64 || n > cap { return ic_fail(c, "size past capacity"); }
         let kw: u64 = if code == 3101u64 || code == 3102u64 { 4u64 } else { 8u64 };
         if (cap as u64) > (c.size as u64) / 8u64 { return ic_fail(c, "buffer out of bounds"); }
-        if ic_buffer(c, obj + 16i64, (cap as u64) * kw) == IC_NONE { return false; }
+        if ic_buffer_a(c, obj + 16i64, (cap as u64) * kw, kw as i64) == IC_NONE { return false; }
         let dv: i64 = ic_buffer(c, obj + 24i64, (cap as u64) * 8u64);
         if dv == IC_NONE { return false; }
         let mut i: i64 = 0i64;

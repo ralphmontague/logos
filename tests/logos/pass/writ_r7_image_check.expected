@@ -8,3 +8,13 @@ user datum, accepting hook: sound
 chain of 4096: sound
 chain of 4097: sound
 chain of 4098: path of 12292 bytes: nesting deeper than 4096
+array, buffer at 44: $: misaligned buffer
+u32 array, buffer at 42: $: misaligned buffer
+u32 array, buffer at 44: sound
+tiny map, buffer at 44: $: misaligned buffer
+map of 4 slots, 3 keys, count 3: sound
+map of 4 slots, 3 keys, count 1: $: map size not its keys
+map of 4 slots, 4 keys, count 1: $: map size not its keys
+map of 4 slots, 4 keys, count 4: $: map with no free slot
+map of 3 slots, 2 keys, count 2: $: map capacity not a power of two
+full map: absent key none true, set zz 5, a..d kept true

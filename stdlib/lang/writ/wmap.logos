@@ -116,7 +116,7 @@ unsafe fn key_str<'a>(stored: WAny<'a>) -> &'a str { return (&*(stored.resolve()
 // compare — all existing keys are distinct).
 unsafe fn om_grow(m: *mut WMap<WString, WAny>, alloc: *mut WritZone) {
     let oldcap: i64 = m.cap;
-    let newcap: i64 = if oldcap == 0i64 { 8i64 } else { oldcap * 2i64 };
+    let newcap: i64 = round_pow2(oldcap * 2i64);   // a power of two even from a map read from outside
     let nbuf: *mut WMapEntry =
         allocator_alloc(alloc, newcap * (sizeof::<WMapEntry>() as i64), align_of::<WMapEntry>() as i64) as *mut WMapEntry;
     om_zero(nbuf, newcap);
@@ -154,7 +154,13 @@ unsafe fn om_set(m: *mut WMap<WString, WAny>, alloc: *mut WritZone, key: &str, v
     let hh: u64 = fnv1a_bytes(key.as_ptr(), key.len() as u64);
     let buf: *mut WMapEntry = om_buf_mut(m);
     let mut slot: u64 = hh & (cap_u - 1u64);
+    let mut probed: u64 = 0u64;
     loop {
+        // At most cap probes: a map read from outside may have no free slot under a
+        // count that says otherwise (image_check refuses it); then it grows, which
+        // rehashes the keys into twice the slots, and the set is tried again.
+        if probed == cap_u { om_grow(m, alloc); om_set(m, alloc, key, val); return; }
+        probed = probed + 1u64;
         let ep: *mut WMapEntry = buf.add(slot as usize);
         if ent_key_raw(ep as *const WMapEntry) == 0i64 {
             let ks: *mut WString = wstring_in_alloc(alloc, key);

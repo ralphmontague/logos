@@ -9,7 +9,10 @@
 // stack (series writ-heap-stack): without max_depth a chain of 100,000 arrays is
 // sound, checked on a thread of 64 KiB of stack; a small stack_limit refuses it,
 // with the path to where it stopped; max_depth refuses past its depth. Cycles and
-// shared objects are sound, each object checked once.
+// shared objects are sound, each object checked once. Buffers out of their elements'
+// alignment and hash maps a lookup would never leave (series image-check-maps, from
+// Memoria's reproducers) are in the fixture's cases, and so is a lookup and a put
+// on a map with no free slot read without the check: both end.
 #include <logos/writ/clone.hpp>
 #include <logos/writ/document.hpp>
 #include <logos/writ/image_check.hpp>
@@ -19,6 +22,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -50,6 +54,24 @@ std::vector<uint8_t> chain(size_t n) {
     }
     return c;
 }
+// writ_r7_image_check's map_image and buffer_image, byte for byte.
+std::vector<uint8_t> map_image(size_t cap, size_t keys, uint64_t count) {
+    const size_t at = 40 + 16 * cap;
+    std::vector<uint8_t> b(at + 16 * keys, 0);
+    put(b, 0, 16); b[15] = 101;
+    put(b, 16, count); put(b, 24, cap); put(b, 32, 8);
+    for (size_t i = 0; i < keys; ++i) {
+        const size_t slot = 40 + 16 * i, k = at + 16 * i + 8;
+        b[k - 1] = 130; b[k] = 1; b[k + 1] = uint8_t('a' + i);
+        put(b, slot, k - slot); put(b, slot + 8, 259);
+    }
+    return b;
+}
+std::vector<uint8_t> buffer_image(size_t size, uint64_t rel) {
+    std::vector<uint8_t> b(size, 0);
+    put(b, 0, 16); put(b, 32, rel);
+    return b;
+}
 template <typename F> void on_small_stack(F f) {
     pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstacksize(&a, 64 * 1024);
     pthread_t t;
@@ -72,6 +94,45 @@ int main(int argc, char** argv) {
     for (size_t n = 4096; n <= 4098; ++n) {
         ImageCheckOpts o; o.max_depth = 4096;
         show("chain of " + std::to_string(n), check_image(chain(n), o));
+    }
+    {
+        auto a = buffer_image(56, 12);
+        a[15] = 100; put(a, 16, 1); put(a, 24, 1); put(a, 44, 259);
+        show("array, buffer at 44", check_image(a));
+        auto t = buffer_image(48, 10);
+        t[15] = 224; t[14] = 0x37; t[13] = 0x08; put(t, 16, 1); put(t, 24, 1);
+        show("u32 array, buffer at 42", check_image(t));
+        put(t, 32, 12);
+        show("u32 array, buffer at 44", check_image(t));
+        auto m = buffer_image(56, 12);
+        m[15] = 98; put(m, 16, 1ull | (1ull << 52) | (1ull << 58)); put(m, 44, 259);
+        show("tiny map, buffer at 44", check_image(m));
+        show("map of 4 slots, 3 keys, count 3", check_image(map_image(4, 3, 3)));
+        show("map of 4 slots, 3 keys, count 1", check_image(map_image(4, 3, 1)));
+        show("map of 4 slots, 4 keys, count 1", check_image(map_image(4, 4, 1)));
+        show("map of 4 slots, 4 keys, count 4", check_image(map_image(4, 4, 4)));
+        show("map of 3 slots, 2 keys, count 2", check_image(map_image(3, 2, 2)));
+    }
+
+    // A map with no free slot, read without the check (from_bytes trusts it): a
+    // lookup of an absent key ends, none; a put of a new key grows the map. Its line
+    // is the fixture's last; the 8 slots are C++'s alone (Logos keeps cap private).
+    {
+        auto img = map_image(4, 4, 1);
+        auto d = WritCtr::from_bytes(img.data(), img.size(), ArenaMode::MultiChunk);   // grows without moving
+        expect(bool(d), "the full map reads");
+        if (d) {
+            auto mv = d->root_object().as_map();
+            expect(mv.get("zz").is_null() && !mv.has("zz"), "an absent key in a full map: none, and the lookup ends");
+            expect(!mv.get("c").is_null(), "a present key in a full map is found");
+            const bool absent = mv.get("zz").is_null();
+            auto* om = reinterpret_cast<ObjectMap*>(const_cast<uint8_t*>(d->root().resolve()));
+            const bool put_ok = om->put("zz", AnyVal::from_value(int32_t(5)), d->arena()).has_value();
+            expect(put_ok && om->capacity() == 8, "a new key put into a full map grows it to 8 slots");
+            const bool kept = !om->get("a").is_null() && !om->get("b").is_null() && !om->get("c").is_null() && !om->get("d").is_null();
+            out += std::format("full map: absent key none {}, set zz {}, a..d kept {}\n", absent,
+                               Object(om->get("zz"), d->holder()).as_i64().value_or(0), kept);
+        }
     }
 
     // C++-only: the heap stack and its limits.
