@@ -7,22 +7,47 @@
 #include <logos/writ/type_codes.hpp>
 
 #include <cstring>
+#include <string>
 #include <unordered_set>
+#include <vector>
 
 namespace logos::writ {
 namespace {
 
 constexpr int kMaxDepth = 4096;
 
+// A step from a value to one in it. The path to a fault is made of them only when there
+// is a fault: made at each step, as text, it cost more than the check itself (4000
+// arrays in one another: 4.07 M instructions with the text, see the series writ-heap-stack).
+struct Step {
+    enum Kind : uint8_t { Index, Key, Tag, Slot, Column } kind;
+    uint64_t    n   = 0;         // Index [n], Tag <n>, Slot {n}, Column (n)
+    const char* s   = nullptr;   // Key .s: in the image or static
+    size_t      len = 0;
+};
+
 struct Ctx {
     const uint8_t* base;
     size_t         size;
     ImageCheckOpts opts;
     std::unordered_set<size_t> seen;
-    std::string    path;
+    std::vector<Step> steps;
     std::optional<CheckFault> fault;
 
-    bool fail(const char* what) { if (!fault) fault = CheckFault{path.empty() ? "$" : "$" + path, what}; return false; }
+    std::string path() const {
+        std::string p = "$";
+        for (const Step& st : steps) {
+            switch (st.kind) {
+                case Step::Index:  p += "[" + std::to_string(st.n) + "]"; break;
+                case Step::Key:    p += "."; p.append(st.s, st.len); break;
+                case Step::Tag:    p += "<" + std::to_string(st.n) + ">"; break;
+                case Step::Slot:   p += "{" + std::to_string(st.n) + "}"; break;
+                case Step::Column: p += "(" + std::to_string(st.n) + ")"; break;
+            }
+        }
+        return p;
+    }
+    bool fail(const char* what) { if (!fault) fault = CheckFault{path(), what}; return false; }
     // [off, off + n) inside the image.
     bool in(size_t off, size_t n) const noexcept { return off <= size && n <= size - off; }
     uint64_t u64(size_t off) const noexcept { uint64_t w; std::memcpy(&w, base + off, 8); return w; }
@@ -46,13 +71,14 @@ struct Ctx {
         *out = t;
         return true;
     }
-    bool child(size_t slot, int depth, const std::string& step) {
-        const size_t keep = path.size();
-        path += step;
+    bool child(size_t slot, int depth, Step step) {
+        steps.push_back(step);
         const bool ok = value(slot, depth + 1);
-        path.resize(keep);
+        steps.pop_back();
         return ok;
     }
+    static Step key(const char* s, size_t len) { return {Step::Key, 0, s, len}; }
+    static Step key(const char* s) { return key(s, std::strlen(s)); }
 };
 
 bool Ctx::value(size_t slot, int depth) {
@@ -105,7 +131,7 @@ bool Ctx::object(size_t obj, int depth) {
         if (cap > size / 8) return fail("buffer out of bounds");
         size_t d; if (!buffer(obj + 16, cap * 8, &d)) return false;
         for (uint64_t i = 0; i < n; ++i)
-            if (!child(d + i * 8, depth, "[" + std::to_string(i) + "]")) return false;
+            if (!child(d + i * 8, depth, {Step::Index, i})) return false;
         return true;
     }
     if (code == c::MAP) {
@@ -126,7 +152,7 @@ bool Ctx::object(size_t obj, int depth) {
             const uint8_t first = base[kt];
             size_t vl = 1; uint64_t len = first;
             if (first >= 249) { vl = 1 + size_t(first - 248); len = 0; for (size_t j = 1; j < vl; ++j) len |= uint64_t(base[kt + j]) << ((j - 1) * 8); }
-            if (!child(ks + 8, depth, "." + std::string(reinterpret_cast<const char*>(base + kt + vl), len))) return false;
+            if (!child(ks + 8, depth, key(reinterpret_cast<const char*>(base + kt + vl), len))) return false;
         }
         return true;
     }
@@ -153,7 +179,7 @@ bool Ctx::object(size_t obj, int depth) {
             if ((fl & 1) && i && (prev.size() > k.size() || (prev.size() == k.size() && prev >= k)))
                 return fail("ordered map keys not in jsonb order");
             prev = k;
-            if (!child(ks + 8, depth, "." + std::string(k))) return false;
+            if (!child(ks + 8, depth, key(k.data(), k.size()))) return false;
         }
         return true;
     }
@@ -165,7 +191,7 @@ bool Ctx::object(size_t obj, int depth) {
         size_t d; if (!buffer(obj + 16, cap * 8, &d)) return false;
         uint64_t pos = 0;
         for (uint64_t k = 0; k < 52; ++k)
-            if (bm & (1ull << k)) { if (!child(d + pos * 8, depth, "<" + std::to_string(k) + ">")) return false; ++pos; }
+            if (bm & (1ull << k)) { if (!child(d + pos * 8, depth, {Step::Tag, k})) return false; ++pos; }
         return true;
     }
     if (code >= c::ARRAY_U8 && code <= c::ARRAY_F64) {
@@ -187,13 +213,13 @@ bool Ctx::object(size_t obj, int depth) {
         size_t dk, dv;
         if (!buffer(obj + 16, uint64_t(cap) * kw, &dk) || !buffer(obj + 24, uint64_t(cap) * 8, &dv)) return false;
         for (int64_t i = 0; i < n; ++i)
-            if (!child(dv + size_t(i) * 8, depth, "{" + std::to_string(i) + "}")) return false;
+            if (!child(dv + size_t(i) * 8, depth, {Step::Slot, uint64_t(i)})) return false;
         return true;
     }
     if (code == c::TYPEDVALUE) {
         if (!body(24)) return false;
-        static const char* const f[] = {".type", ".params", ".init"};
-        for (int i = 0; i < 3; ++i) if (!child(obj + size_t(i) * 8, depth, f[i])) return false;
+        static const char* const f[] = {"type", "params", "init"};
+        for (int i = 0; i < 3; ++i) if (!child(obj + size_t(i) * 8, depth, key(f[i]))) return false;
         return true;
     }
     if (code == c::PARAMETER) {
@@ -201,9 +227,9 @@ bool Ctx::object(size_t obj, int depth) {
         const uint64_t nw = u64(obj);
         const size_t nt = (nw == 0 || (nw & 1)) ? SIZE_MAX : target(obj, static_cast<int64_t>(nw));
         if (nt == SIZE_MAX || nt < 9 || base[nt - 1] != c::STRING) {
-            path += ".name"; fail("parameter name not a string"); return false;
+            steps.push_back(key("name")); fail("parameter name not a string"); steps.pop_back(); return false;
         }
-        return child(obj, depth, ".name") && child(obj + 8, depth, ".value");
+        return child(obj, depth, key("name")) && child(obj + 8, depth, key("value"));
     }
     if (code == c::ROW) {
         if (!body(8)) return false;
@@ -219,7 +245,7 @@ bool Ctx::object(size_t obj, int depth) {
             const int64_t k = col < 48 ? 0 : 1 + (col - 48) / 64;
             const uint64_t bit = 1ull << (col < 48 ? col : (col - 48) % 64);
             if (u64(obj + size_t(k) * 8) & bit) {
-                if (!child(obj + size_t(atoms + pos) * 8, depth, "(" + std::to_string(col) + ")")) return false;
+                if (!child(obj + size_t(atoms + pos) * 8, depth, {Step::Column, uint64_t(col)})) return false;
                 ++pos;
             }
         }
