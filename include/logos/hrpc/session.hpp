@@ -236,6 +236,11 @@ private:
     uint64_t max_message_bytes_  = 64u * 1024u * 1024u;
     uint64_t calls_out_          = 0;   // our calls without a RETURN (counted when the peer limits)
     uint64_t running_            = 0;   // the peer's handlers running here
+    // Fibers that use the session until they end: run()'s, and each handler's (its
+    // RETURN and its context's removal come after running_ goes down). The
+    // destructor waits for none to be left.
+    bool     reading_            = false;
+    uint64_t handler_fibers_     = 0;
     std::optional<ErrCode> failure_;
     // Every flow wait: a channel window, the peer's call limit, this side's handler
     // limit. Fibers re-check their condition on each notify_all.

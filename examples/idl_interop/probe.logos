@@ -1,0 +1,294 @@
+// The interop probe: an interface described in Logos and served by Logos code,
+// for a peer of another implementation to call over HRPC (Memoria's msqld,
+// docs/reeve-services-design.md §4 there). One file is the IDL and the server;
+// server.cpp is its host, client.cpp a caller built from the same description.
+//
+// `Probe` is the root (the endpoint of its name, interop.Probe); `Counter`s are
+// objects it gives as Refs. Between them the methods cover what a description
+// can say: plain values and a string, a sum (`Shape`), a schema with a sum, an
+// array and an option in it (`Figure`), a refusal (`Result`'s Err), an object,
+// and the channels: Out<i64>, In<i64>, Out<&[u8]>, and In<&[u8]> with
+// Out<&[u8]> in one call. Each result is a function of the arguments alone, so a
+// caller can check it (client.cpp derives them).
+#![no_main]
+package interop;
+use logos.lang.idl;
+use logos.lang.writ.container;
+use logos.lang.writ.anyval;
+use logos.lang.writ.wmap;
+use logos.lang.writ.wstring;
+use logos.lang.writ.objdata;
+use logos.lang.str;
+use logos.lang.slice;
+use logos.lang.ptr;
+use logos.lang.cell.Cell as Cell;
+use logos.lang.cell.RefCell as RefCell;
+use logos.lang.rc;
+use logos.lang.any;
+use logos.lang.option;
+use logos.lang.result;
+use logos.mem.idl;
+use logos.mem.collections.vec;
+use logos.mem.writ.el_ir;     // WRef
+
+pub schema Circle : code(0x0005000000000601) { r: i64 = 0 }
+pub schema Rect : code(0x0005000000000602) { w: i64 = 0, h: i64 = 1 }
+
+pub schema enum Shape : category(0x0005000000000600) {
+    C(Circle),
+    R(Rect),
+}
+
+/// A schema with a sum, an array and an option in it.
+pub schema Figure : code(0x0005000000000610) {
+    name: &str = 0,
+    shape: WRef<Shape> = 1,
+    sides: WSeq<i64> = 2,
+    note: Option<&str> = 3,
+}
+
+/// An object given by `Probe::counter`: a number that grows.
+#[interface]
+pub trait Counter {
+    /// Adds `by`; the new value.
+    fn bump(&self, by: i64) -> i64;
+    fn value(&self) -> i64;
+}
+
+#[interface]
+pub trait Probe {
+    /// a + b.
+    fn add(&self, a: i64, b: i64) -> i64;
+    /// "hello, " and the name.
+    fn greet(&self, name: &str) -> String;
+    /// An even k: a circle of radius k; an odd one: a k by k+1 rectangle.
+    fn shape(&self, k: i64) -> Shape;
+    /// 3r² for a circle, wh for a rectangle.
+    fn area(&self, s: Shape) -> i64;
+    /// Named "figure", the shape of k, sides 1..=k, and the note "even" for an
+    /// even k (none for an odd one).
+    fn figure(&self, k: i64) -> Figure;
+    /// The area, plus the sum of the sides, plus the bytes of the name and of the note.
+    fn measure(&self, f: Figure) -> i64;
+    /// a / b, refused for b = 0 with "division by zero".
+    fn divide(&self, a: i64, b: i64) -> Result<i64, &str>;
+    /// from, from+1, .. n of them, into `out`; how many went.
+    fn count(&self, from: i64, n: i64, out: Out<i64>) -> i64;
+    /// The sum of what comes.
+    fn total(&self, xs: In<i64>) -> i64;
+    /// n chunks of `size` bytes into `out`: byte j of chunk k is (k·size + j) mod 256.
+    /// The bytes that went.
+    fn chunks(&self, size: i64, n: i64, out: Out<&[u8]>) -> i64;
+    /// Each chunk that comes, back reversed; the bytes that came.
+    fn echo(&self, data: In<&[u8]>, back: Out<&[u8]>) -> i64;
+    /// A new counter at `start`. The caller releases it.
+    fn counter(&self, start: i64) -> Ref<dyn Counter>;
+    /// How many counters are alive: given and not yet released.
+    fn counters(&self) -> i64;
+}
+
+export Probe;
+export Counter;
+
+struct Ctr { v: Cell<i64>, live: Rc<Cell<i64>> }
+
+impl Drop for Ctr {
+    fn drop(&mut self) { self.live.set(self.live.get() - 1i64); }
+}
+
+impl Counter for Ctr {
+    fn bump(&self, by: i64) -> i64 { self.v.set(self.v.get() + by); return self.v.get(); }
+    fn value(&self) -> i64 { return self.v.get(); }
+}
+
+fn area_of(s: Shape) -> i64 {
+    match s {
+        Shape::C(c) => { return 3i64 * c.r * c.r; }
+        Shape::R(r) => { return r.w * r.h; }
+    }
+}
+
+// The probe of one session. Values it answers are built in `doc` (the reply
+// copies them out); the session's table holds it by Weak.
+struct Pr { doc: Writ, t: Weak<RefCell<Exports>>, live: Rc<Cell<i64>> }
+
+impl Pr {
+    // The shape of k, a document node of `doc`.
+    fn shape_in(&self, k: i64) -> WAny {
+        if k % 2i64 == 0i64 {
+            let c = self.doc.make::<Circle>();
+            c.r = k;
+            return WAny::from(c.m);
+        }
+        let r = self.doc.make::<Rect>();
+        r.w = k;
+        r.h = k + 1i64;
+        return WAny::from(r.m);
+    }
+}
+
+impl Probe for Pr {
+    fn add(&self, a: i64, b: i64) -> i64 { return a + b; }
+    fn greet(&self, name: &str) -> String {
+        let mut s: String = String::from("hello, ");
+        s.push_str(name);
+        return s;
+    }
+    fn shape(&self, k: i64) -> Shape { return self.shape_in(k).view::<Shape>(); }
+    fn area(&self, s: Shape) -> i64 { return area_of(s); }
+    fn figure(&self, k: i64) -> Figure {
+        let f = self.doc.make::<Figure>();
+        f.name = "figure";
+        f.shape = WRef::<Shape>::from_any(self.shape_in(k));
+        let sides: WSeq<i64> = self.doc.seq::<i64>(if k > 0i64 { k } else { 1i64 });
+        let mut i: i64 = 1i64;
+        while i <= k { sides.push(i); i = i + 1i64; }
+        f.sides = sides;
+        if k % 2i64 == 0i64 { f.note = Option::Some("even"); } else { f.note = Option::None; }
+        return f;
+    }
+    fn measure(&self, f: Figure) -> i64 {
+        let s: WRef<Shape> = f.shape;
+        let mut m: i64 = area_of(s.any().view::<Shape>());
+        let xs: WSeq<i64> = f.sides;
+        let mut i: i64 = 0i64;
+        while i < xs.len() { m = m + xs.get(i); i = i + 1i64; }
+        m = m + (f.name.len() as i64);
+        match f.note { Option::Some(n) => { m = m + (n.len() as i64); } Option::None => {} }
+        return m;
+    }
+    fn divide(&self, a: i64, b: i64) -> Result<i64, &str> {
+        if b == 0i64 { return Result::Err("division by zero"); }
+        return Result::Ok(a / b);
+    }
+    fn count(&self, from: i64, n: i64, out: Out<i64>) -> i64 {
+        let mut i: i64 = 0i64;
+        while i < n {
+            if !out.push(from + i) { return i; }
+            i = i + 1i64;
+        }
+        return n;
+    }
+    fn total(&self, xs: In<i64>) -> i64 {
+        let mut t: i64 = 0i64;
+        loop {
+            match xs.next() {
+                Option::Some(m) => { t = t + message::<i64>(&m); }
+                Option::None => { return t; }
+            }
+        }
+    }
+    fn chunks(&self, size: i64, n: i64, out: Out<&[u8]>) -> i64 {
+        let mut sent: i64 = 0i64;
+        let mut k: i64 = 0i64;
+        while k < n {
+            let mut b: Vec<u8> = Vec::<u8>::with_capacity(size as usize);
+            let mut j: i64 = 0i64;
+            while j < size { b.push(((k * size + j) % 256i64) as u8); j = j + 1i64; }
+            if !out.push(b.as_slice()) { return sent; }
+            sent = sent + size;
+            k = k + 1i64;
+        }
+        return sent;
+    }
+    fn echo(&self, data: In<&[u8]>, back: Out<&[u8]>) -> i64 {
+        let mut got: i64 = 0i64;
+        loop {
+            match data.next() {
+                Option::Some(m) => {
+                    let c: &[u8] = message::<&[u8]>(&m);
+                    let mut r: Vec<u8> = Vec::<u8>::with_capacity(c.len());
+                    let mut j: usize = c.len();
+                    while j > 0usize { j = j - 1usize; r.push(c[j]); }
+                    got = got + (c.len() as i64);
+                    if !back.push(r.as_slice()) { return got; }
+                }
+                Option::None => { return got; }
+            }
+        }
+    }
+    fn counter(&self, start: i64) -> Ref<dyn Counter> {
+        let t: Rc<RefCell<Exports>> = self.t.upgrade().unwrap();
+        self.live.set(self.live.get() + 1i64);
+        let c: Rc<Ctr> = Rc::new(Ctr { v: Cell::new(start), live: self.live.clone() });
+        return t.borrow_mut().export::<dyn Counter, Ctr>(c, Counter__serve::<Ctr>);
+    }
+    fn counters(&self) -> i64 { return self.live.get(); }
+}
+
+// ---- the host's entries (server.cpp): one Sess per HRPC session
+
+pub struct Sess { t: Rc<RefCell<Exports>>, root: [u64; 4], live: Rc<Cell<i64>> }
+
+/// A session's objects: a table whose ids carry the nonce, and its probe.
+#[no_mangle]
+pub unsafe extern "C" fn interop_open(n0: u64, n1: u64, n2: u64) -> *mut Sess {
+    let t: Rc<RefCell<Exports>> = Rc::new(RefCell::new(Exports::new([n0, n1, n2])));
+    let live: Rc<Cell<i64>> = Rc::new(Cell::new(0i64));
+    let p: Rc<Pr> = Rc::new(Pr { doc: writ_new(4096i64), t: t.downgrade(), live: live.clone() });
+    let r: Ref<dyn Probe> = t.borrow_mut().export::<dyn Probe, Pr>(p, Probe__serve::<Pr>);
+    let b: Box<Sess> = Box::new(Sess { t: t, root: r.id, live: live });
+    return Box::into_raw(b);
+}
+
+/// The probe's id, four words into `out`.
+#[no_mangle]
+pub unsafe extern "C" fn interop_root(s: *const Sess, out: *mut u64) {
+    let id: [u64; 4] = (*s).root;
+    *out = id[0];
+    *out.add(1usize) = id[1];
+    *out.add(2usize) = id[2];
+    *out.add(3usize) = id[3];
+}
+
+/// The command image `cmd` to the object `obj`: 0 and the reply image at
+/// `*reply` (`interop_image`, then `interop_free`), or -1 no such command, -2
+/// no such object, -3 a reply that cannot be written, -4 a command that is no
+/// document, -5 a pipeline that does not run.
+#[no_mangle]
+pub unsafe extern "C" fn interop_serve(s: *const Sess, obj: *const u64, cmd: *const u8, len: usize, reply: *mut *mut WritImage) -> i64 {
+    let req: Writ = match writ_from_bytes(slice_from_raw::<u8>(cmd, len)) { Option::Some(w) => w, Option::None => { return -4i64; } };
+    let h: Writ = writ_new(1024i64);
+    let id: [u64; 4] = [*obj, *obj.add(1usize), *obj.add(2usize), *obj.add(3usize)];
+    let v: WAny = match call(&*(*s).t, id, req.root(), &h) {
+        Result::Ok(v) => v,
+        Result::Err(CallError::NoCommand) => { return -1i64; }
+        Result::Err(CallError::NoObject) => { return -2i64; }
+        Result::Err(CallError::BadPipeline) => { return -5i64; }
+    };
+    let img: WritImage = match wimage_write(v) { Result::Ok(i) => i, Result::Err(_) => { return -3i64; } };
+    *reply = Box::into_raw(Box::new(img));
+    return 0i64;
+}
+
+/// A reply's bytes: their address into `*p`, their length answered.
+#[no_mangle]
+pub unsafe extern "C" fn interop_image(img: *const WritImage, p: *mut *const u8) -> u64 {
+    *p = (*img).as_ptr();
+    return (*img).len() as u64;
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn interop_free(img: *mut WritImage) {
+    let b: Box<WritImage> = box_from_raw(img);
+    drop(b);
+}
+
+/// The objects of the session's table, the probe included.
+#[no_mangle]
+pub unsafe extern "C" fn interop_objects(s: *const Sess) -> u64 { return (*s).t.borrow().len(); }
+
+/// The counters alive.
+#[no_mangle]
+pub unsafe extern "C" fn interop_counters(s: *const Sess) -> i64 { return (*s).live.get(); }
+
+/// The session's end: every object released, the session's own freed. The
+/// counters still alive after it (0: each one's Drop ran).
+#[no_mangle]
+pub unsafe extern "C" fn interop_close(s: *mut Sess) -> i64 {
+    close(&*(*s).t);
+    let left: i64 = (*s).live.get();
+    let b: Box<Sess> = box_from_raw(s);
+    drop(b);
+    return left;
+}

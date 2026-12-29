@@ -81,7 +81,19 @@ Session::Session(logos::reactor::TcpSocket sock, SessionSide side)
     if (sock_.valid()) (void)::setsockopt(sock_.fd(), IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
 }
 
+// A session that its reader or a handler still uses waits for them to leave it: a
+// caller that closes and returns, or a server whose peer went while a handler waits
+// for its channel, would otherwise leave them on freed memory. Run in a fiber when
+// either was started (they are fibers of this scheduler). A handler that never
+// returns keeps the session, as it keeps its caller waiting.
 Session::~Session() {
+    if (reading_ || handler_fibers_ > 0) {
+        if (!closed_) close();
+        else sock_.shutdown_and_close();
+        flow_mutex_.lock();
+        flow_cv_.wait(flow_mutex_, [this] { return !reading_ && handler_fibers_ == 0; });
+        flow_mutex_.unlock();
+    }
     closed_ = true;
 }
 
@@ -141,6 +153,7 @@ bool Session::header_valid(const MessageHeader& hdr, size_t size) const noexcept
 }
 
 void Session::run() noexcept {
+    reading_ = true;
     while (!closed_) {
         // Step 1: read first 4 bytes (message_size field).
         uint32_t msg_size = 0;
@@ -199,6 +212,8 @@ void Session::run() noexcept {
     }
 
     end_session();
+    reading_ = false;
+    flow_notify();
 }
 
 // The session's end: every waiter wakes. Calls without a response get an error
@@ -738,6 +753,7 @@ logos::expected<void> Session::handle_call(const MessageHeader& hdr,
         contexts_[hdr.call_id] = actx;
     }
     ++running_;
+    ++handler_fibers_;
 
     CallID call_id = hdr.call_id;
 
@@ -761,8 +777,12 @@ logos::expected<void> Session::handle_call(const MessageHeader& hdr,
 
             if (!closed_) (void)send_return(call_id, std::move(rs));  // a failed send ends the session
 
-            std::lock_guard lock(contexts_mutex_);
-            contexts_.erase(call_id);
+            {
+                std::lock_guard lock(contexts_mutex_);
+                contexts_.erase(call_id);
+            }
+            --handler_fibers_;
+            flow_notify();
         },
         "hrpc-handler"
     );

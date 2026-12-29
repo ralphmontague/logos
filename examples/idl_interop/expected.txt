@@ -1,0 +1,47 @@
+== two clients at once (exit 0, 0)
+interfaces             interop.Probe, interop.Counter
+digest                 8b3f0706a19476acf80668fbc41f4f085298f08ad0bf93265261bc9018f710e3 (this client's)
+describe               8960 bytes, interfaces interop.Probe, interop.Counter
+add 2 3                5
+greet Memoria          hello, Memoria
+shape 4                circle r 4; area 48
+shape 3                rect 3 x 4; area 12
+figure 4               figure, circle r 4, sides 1 2 3 4, note even
+measure figure 4       68
+measure ours           22
+divide 7 2             ok 3
+divide 1 0             err division by zero
+count 10 5 (Out<i64>)  10 11 12 13 14; 5
+total 1..100 (In<i64>) 5050
+chunks 1000 3          3 chunk(s) as they should be; 3000
+echo 3 chunks          3 back reversed; 70003
+counter 5              bump 2: 7, bump 3: 10, value 10, counters 1
+release counter        value: no_object, counters 0
+Counter.value at probe no_command (HRPC code 1: no such command)
+round trips            27
+the second client: the same
+== a client that leaves holding a counter
+counter 5              bump 2: 7, bump 3: 10, value 10, counters 1
+leave                  holding the counter
+exit 0
+== a client that leaves in the middle of a call
+cut                    total: 3 numbers sent, leaving in the middle
+exit 0
+== an interface the server does not have
+interfaces             interop.Probe, interop.Counter
+FAIL digest                 none: the server has no interop.Nothing
+FAIL describe               none
+round trips            3
+exit 1
+== the server
+    listening on 127.0.0.1:PORT
+    session 1 closed holding 0 object(s); released, 0 counter(s) left
+    session 1 open
+    session 2 closed holding 0 object(s); released, 0 counter(s) left
+    session 2 open
+    session 3 closed holding 1 object(s); released, 0 counter(s) left
+    session 3 open
+    session 4 closed holding 0 object(s); released, 0 counter(s) left
+    session 4 open
+    session 5 closed holding 0 object(s); released, 0 counter(s) left
+    session 5 open

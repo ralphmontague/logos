@@ -50,6 +50,9 @@ public:
 
     // --- Streaming: input channels (server reads, client writes via wire) ---
     //
+    // How many input channels the call has.
+    size_t input_channel_count() const noexcept { return input_channels_.size(); }
+
     // Block the current fiber until a StreamMessage arrives on input channel
     // 'code'. Returns false when a sentinel (null doc) is received, signalling
     // end-of-stream.

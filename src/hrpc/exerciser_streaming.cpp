@@ -51,6 +51,12 @@ static void test_input_stream() {
         // Handler calls ctx.pop() — green, must run in green context.
         session.endpoints().add(kSumEndpoint,
             [&server_computed_sum](Context& ctx) noexcept -> Response {
+                // The wire counts the channels as the caller sees them (Memoria's
+                // Request and HRPCContextImpl::post_create): one the caller writes is
+                // OUTPUT_CHANNELS (3); INPUT_CHANNELS (2), the ones it reads, absent.
+                const auto& rq = ctx.request();
+                LOGOS_ASSERT(int_field(rq.map, keys::OUTPUT_CHANNELS, -1) == 1 && !rq.map.has_key(keys::INPUT_CHANNELS),
+                             "HRPC-STREAM-T01d", "a call's input channel is not the caller's output channel on the wire");
                 int32_t sum = 0;
                 StreamMessage msg;
                 while (ctx.pop(msg, 0)) {
@@ -117,6 +123,10 @@ static void test_output_stream() {
         // Handler calls ctx.push() — green, must run in green context.
         session.endpoints().add(kCountEndpoint,
             [](Context& ctx) noexcept -> Response {
+                // One the caller reads is INPUT_CHANNELS (2), as Memoria counts it.
+                const auto& rq = ctx.request();
+                LOGOS_ASSERT(int_field(rq.map, keys::INPUT_CHANNELS, -1) == 1 && !rq.map.has_key(keys::OUTPUT_CHANNELS),
+                             "HRPC-STREAM-T02c", "a call's output channel is not the caller's input channel on the wire");
                 constexpr int count = 50;
                 for (int i = 0; i < count; ++i) {
                     ctx.push(StreamMessage::make(AnyVal::from_value(int32_t(i * 2))).get(), 0).get();

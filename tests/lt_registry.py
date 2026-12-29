@@ -571,6 +571,13 @@ SINGLETONS = {
         T('logos_09_idl_schemas_demo',
           ['{tsrc}/idl_hrpc_demo_gate.sh', '{src}/examples/idl_schemas', '{build}'],
           'logos;pass;suite_semantic_core;tier_commit', timeout=300, env=LIB),
+        # ADR 0064 I11 — INTERFACES OVER HRPC AS MEMORIA BINDS THEM: examples/idl_interop serves a Logos
+        # interface (a sum, a schema with a sum/array/option, Err, a Ref and its release, Out/In of values
+        # and of bytes) to a C++ client generated from the same file; two sessions at once, one that leaves
+        # holding an object, one asking for an interface there is not. Its output is pinned.
+        T('logos_09_idl_interop_demo',
+          ['{tsrc}/idl_hrpc_demo_gate.sh', '{src}/examples/idl_interop', '{build}'],
+          'logos;pass;suite_semantic_core;tier_commit', timeout=300, env=LIB),
         # ADR 0031 R4.5 — NO WELL-FORMED QUERY READS A NAME AS THE `i64` BASELINE.
         T('logos_09_ty_default',
           ['{tsrc}/ty_default_gate.sh', '{logosc}', '{tsrc}', '{tbin}/facts'],

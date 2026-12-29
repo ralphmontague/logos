@@ -42,6 +42,10 @@ namespace keys {
 
 // Request fields
 inline constexpr NamedCode<uint8_t> PARAMETERS    {"PARAMETERS",    1};
+// The call's channels, counted as the CALLER sees them (Memoria's Request, and its
+// HRPCContextImpl: "output stream at the Call side becomes input stream at the
+// Context"): INPUT_CHANNELS are the ones the caller reads, the handler's outputs;
+// OUTPUT_CHANNELS the ones it writes, the handler's inputs.
 inline constexpr NamedCode<uint8_t> INPUT_CHANNELS {"INPUT_CHANNELS", 2};
 inline constexpr NamedCode<uint8_t> OUTPUT_CHANNELS{"OUTPUT_CHANNELS",3};
 inline constexpr NamedCode<uint8_t> METADATA      {"METADATA",      4};   // a record: CallerInfo
@@ -110,8 +114,11 @@ enum class StatusCode : uint32_t {
 //
 // Wire format: TinyObjectMap root with optional fields:
 //   PARAMETERS (1)     — any AnyVal
-//   INPUT_CHANNELS (2) — uint16_t embedded value
-//   OUTPUT_CHANNELS(3) — uint16_t embedded value
+//   INPUT_CHANNELS (2) — uint16_t embedded value: the channels the caller reads
+//   OUTPUT_CHANNELS(3) — uint16_t embedded value: the channels the caller writes
+// The accessors below are named for the HANDLER, as Session::call's arguments are:
+// input_channels() is how many it reads (key 3), output_channels() how many it
+// writes (key 2).
 // ---------------------------------------------------------------------------
 
 struct Request {
@@ -147,21 +154,21 @@ struct Request {
     }
 
     uint16_t input_channels() const noexcept {
-        int64_t n = int_field(map, keys::INPUT_CHANNELS, 0);
-        return n < 0 || n > 0xFFFF ? 0 : uint16_t(n);
-    }
-
-    uint16_t output_channels() const noexcept {
         int64_t n = int_field(map, keys::OUTPUT_CHANNELS, 0);
         return n < 0 || n > 0xFFFF ? 0 : uint16_t(n);
     }
 
+    uint16_t output_channels() const noexcept {
+        int64_t n = int_field(map, keys::INPUT_CHANNELS, 0);
+        return n < 0 || n > 0xFFFF ? 0 : uint16_t(n);
+    }
+
     [[nodiscard]] logos::expected<void> set_input_channels(uint16_t n) noexcept {
-        return map.put(keys::INPUT_CHANNELS, int_val(n));
+        return map.put(keys::OUTPUT_CHANNELS, int_val(n));
     }
 
     [[nodiscard]] logos::expected<void> set_output_channels(uint16_t n) noexcept {
-        return map.put(keys::OUTPUT_CHANNELS, int_val(n));
+        return map.put(keys::INPUT_CHANNELS, int_val(n));
     }
 };
 

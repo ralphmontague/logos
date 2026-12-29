@@ -43,15 +43,24 @@ public:
         handlers_.erase(id);
     }
 
-    // Look up a handler. Returns nullptr if no handler is registered.
+    // The handler of every endpoint that has none of its own: a server whose
+    // endpoints come and go with its objects (ADR 0064 over HRPC: a Ref is the
+    // endpoint of its object), which says itself which are there
+    // (HrpcErrors::InvalidEndpoint for one that is not). A handler that runs is
+    // never removed under it: this one stays for the registry's life.
+    void set_fallback(HandlerFn handler) noexcept { fallback_ = std::move(handler); }
+
+    // Look up a handler: the endpoint's own, else the fallback. Returns nullptr
+    // if there is neither.
     HandlerFn* get(const EndpointID& id) noexcept {
         auto it = handlers_.find(id);
-        if (it == handlers_.end()) return nullptr;
+        if (it == handlers_.end()) return fallback_ ? &fallback_ : nullptr;
         return &it->second;
     }
 
 private:
     std::unordered_map<EndpointID, HandlerFn, EndpointIDHash> handlers_;
+    HandlerFn fallback_;
 };
 
 } // namespace logos::hrpc
