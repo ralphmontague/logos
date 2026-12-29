@@ -10,7 +10,9 @@
 // walk's frames are in a HeapStack (logos/core/heap_stack.hpp), not on the thread's
 // stack: an image as deep as its bytes allow is checked, within `stack_limit` bytes,
 // or refused at it; `max_depth`, when set, refuses nesting deeper (HRPC sets 4096,
-// the depth its messages carry). Writ/Logos keeps a fixed 4096. A type code no layout here knows (a user datatype) goes
+// the depth its messages carry); `max_nodes`, when set, refuses a document whose walk as a
+// tree (stringify, hash, equal) would visit more values than that, or never end (a cycle).
+// Writ/Logos keeps a fixed 4096. A type code no layout here knows (a user datatype) goes
 // to the hook; with no hook it is opaque and legal, as writ_check has it.
 // Writ/Logos mem.writ.image_check gives the same fault for the same bytes, within
 // 4096 levels.
@@ -47,6 +49,14 @@ struct ImageCheckOpts {
     size_t        stack_limit = size_t(64) << 20;
     // Nesting deeper than this is refused, "nesting deeper than N"; 0: no such limit.
     int           max_depth = 0;
+    // The node budget: more values than this in the document walked as a tree (the
+    // root and every element, map value, field and column, a shared object counted at
+    // each reach: what stringify, writ_hash, writ_equal and writ_order visit) is
+    // refused, "more than N values as a tree", and so is a cycle, "a cycle", a tree
+    // without end. 0: no budget, and shared objects and cycles are sound. Each object
+    // is still checked once: a document of a few KiB that is 2^40 values as a tree is
+    // refused as soon as its count passes N.
+    uint64_t      max_nodes = 0;
 };
 
 [[nodiscard]] std::optional<CheckFault> check_image(std::span<const uint8_t> image,

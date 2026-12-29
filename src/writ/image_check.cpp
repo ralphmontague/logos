@@ -7,6 +7,7 @@
 #include <logos/writ/type_codes.hpp>
 #include <logos/core/heap_stack.hpp>
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -56,6 +57,31 @@ struct Ctx {
     std::vector<Step> steps;
     std::optional<CheckFault> fault;
 
+    // The node budget (opts.max_nodes, 0: none): the values a walk of the document as a
+    // tree visits (stringify, writ_hash, writ_equal, writ_order), the root and every
+    // element, map value, field and column; a shared object once a reach. Counted once
+    // an object: `tree` has, for a container (by its word), kOpen while its children
+    // are walked, then 1 + the values below it; a reach of one seen before adds those.
+    // A reach of an open one is a cycle, a tree without end.
+    static constexpr uint64_t kOpen = ~uint64_t(0);
+    uint64_t limit = 0;                 // max_nodes, below kOpen - 1
+    uint64_t nodes = 1;                 // the root
+    std::vector<uint64_t> tree{};
+    bool budget() const noexcept { return limit != 0; }
+    [[gnu::always_inline]] bool add_nodes(uint64_t n) {
+        if (n > limit - nodes) [[unlikely]] return over_budget();
+        nodes += n;
+        return true;
+    }
+    [[gnu::cold, gnu::noinline]] bool over_budget() { return fail_with("more than " + std::to_string(limit) + " values as a tree"); }
+    // A reach of an object head() has seen: a container's values again, or a cycle.
+    bool revisit(size_t obj) {
+        if (obj % 8 != 0) return true;                          // a string: none below it
+        const uint64_t v = tree[obj >> 3];
+        if (v == kOpen) return fail("a cycle");
+        return v == 0 || add_nodes(v - 1);                      // 0: not a container
+    }
+
     std::string path() const {
         std::string p = "$";
         for (const Step& st : steps) {
@@ -84,7 +110,7 @@ struct Ctx {
 
     // 1: null or a sound Pod; 0: a fault; -1: a ref to the object at *t.
     [[gnu::always_inline]] int leaf(size_t slot, size_t* t);
-    // 1: sound and whole, or seen before; 0: a fault; -1: a container, its code in *code.
+    // 1: sound and whole; 2: seen before; 0: a fault; -1: a container, its code in *code.
     int head(size_t obj, int depth, uint64_t* code);
     // A container's children, one at a time: open() checks what comes before them (the
     // body, sizes, buffers), next() what comes with each (a map's key, the order of an
@@ -139,7 +165,7 @@ int Ctx::head(size_t obj, int depth, uint64_t* out_code) {
         for (size_t i = 0; i < n; ++i) code |= uint64_t(base[obj - 2 - i]) << (i * 8);
     }
     if (code != tc::STRING && obj % 8 != 0) return fail("misaligned ref");   // a string may sit at any byte
-    if (!first_visit(obj)) return true;                        // shared or cyclic: checked once
+    if (!first_visit(obj)) return 2;                           // shared or cyclic: checked once
 
     namespace c = tc;
     auto body = [&](size_t n) { return in(obj, n) ? true : fail("body out of bounds"); };
@@ -358,24 +384,32 @@ constexpr int kPlainLevels = 64;
 
 // A child, one level down: its leaf and head here, its walk a call. The step stays
 // pushed while the child is checked, so a fault's path, and the stack limit's, ends at
-// it. WALK_RETURN is return or co_return, WALK_DESCEND the call.
+// it. WALK_RETURN is return or co_return, WALK_DESCEND the call. With a node budget the
+// child is a value more, and the container's own count is kept when its walk ends.
 #define WALK_CHILDREN()                                                        \
     Children ch;                                                               \
     if (!open(ch, obj, code)) WALK_RETURN false;                               \
+    const uint64_t start = nodes;                                              \
+    if (budget()) tree[obj >> 3] = kOpen;                                      \
     for (;;) {                                                                 \
         size_t slot = 0; Step st{Step::Index};                                 \
         const int r = next(ch, depth, &slot, &st);                             \
         if (r < 0) WALK_RETURN false;                                          \
-        if (r == 0) WALK_RETURN true;                                          \
+        if (r == 0) {                                                          \
+            if (budget()) tree[obj >> 3] = nodes - start + 1;                  \
+            WALK_RETURN true;                                                  \
+        }                                                                      \
         steps.push_back(st);                                                   \
         bool ok = true;                                                        \
         size_t t = 0; uint64_t cc = 0;                                         \
         const int l = leaf(slot, &t);                                          \
         if (l == 0) ok = false;                                                \
+        else if (budget() && !add_nodes(1)) ok = false;                        \
         else if (l < 0) {                                                      \
             const int h = head(t, depth + 1, &cc);                             \
             if (h == 0) ok = false;                                            \
             else if (h < 0) ok = WALK_DESCEND(t, cc);                          \
+            else if (h == 2 && budget()) ok = revisit(t);                      \
         }                                                                      \
         steps.pop_back();                                                      \
         if (!ok) WALK_RETURN false;                                            \
@@ -408,6 +442,10 @@ bool Ctx::walk_deep(size_t obj, uint64_t code, int depth) {
 std::optional<CheckFault> check_image(std::span<const uint8_t> image, const ImageCheckOpts& opts) noexcept {
     if (image.size() < 8 || image.size() % 8 != 0) return CheckFault{"$", "image not whole words"};
     Ctx c{image.data(), image.size(), opts, std::vector<uint64_t>((image.size() + 63) / 64), {}, std::nullopt};
+    if (opts.max_nodes) {
+        c.limit = std::min(opts.max_nodes, Ctx::kOpen - 2);
+        c.tree.resize(image.size() / 8);
+    }
     size_t t = 0; uint64_t code = 0;
     if (c.leaf(0, &t) < 0 && c.head(t, 0, &code) < 0) c.walk_plain(t, code, 0);
     return c.fault;

@@ -34,6 +34,11 @@
 //              its sender, a handler's response is answered HRPC / OTHER, the session
 //              goes on; a peer's document 4000 deep is checked and handled (the fiber
 //              stack holds Writ's recursion to its limit).
+//   too_many   a document past MAX_DOCUMENT_VALUES as a tree (shared arrays, 2^31
+//              values in a few hundred bytes) or with a cycle: a call returns the
+//              error to its sender, a handler's response is HRPC / OTHER, the session
+//              goes on; a shared document within it goes; a peer's past it is a parse
+//              error, unrun.
 //   caller     the Request's METADATA (CallerInfo), on the wire and read back; HRPC
 //              DENIED and CHANGED reach the caller.
 //   malformed  an unknown type, a credit field on a CALL, a message before the
@@ -696,6 +701,109 @@ static void test_too_deep() {
 }
 
 // ---------------------------------------------------------------------------
+// too_many: MAX_DOCUMENT_VALUES. n arrays in one another, each holding the next twice:
+// a few bytes an array, 2^(n+1) - 1 values as a tree (the innermost two ints).
+// ---------------------------------------------------------------------------
+static AnyVal ladder(WritCtr& doc, int n) {
+    AnyVal v = int_val(7);
+    for (int i = 0; i < n; ++i) {
+        auto a = doc.make_array(2).value();
+        a.push_back(v).value();
+        a.push_back(v).value();
+        v = a.to_anyval();
+    }
+    return v;
+}
+
+static void test_too_many() {
+    const uint16_t port = kBasePort + 15;
+    static const EndpointID kMany = [] { EndpointID id{}; id[0] = 0xDA; return id; }();
+    Reactor reactor;
+    bool done = false, many_refused = false, cycle_refused = false, many_said = false;
+    Response many_rs, shared_rs, after_rs;
+    reactor.spawn([&] {
+        auto l = listen_at(port).value();
+        Session session(l.accept().value(), SessionSide::Server);
+        session.endpoints().add(kMany, [](Context&) noexcept -> Response {
+            auto rs = Response::ok().value();
+            rs.map.put(keys::RESULT, ladder(rs.doc, 30)).value();
+            return rs;
+        }).value();
+        session.endpoints().add(kEcho, [](Context& ctx) noexcept -> Response {
+            logos::writ::Object o(ctx.request().get_param(keys::PARAMETERS), ctx.request().doc.holder());
+            int64_t d = 0;
+            while (o.is_array()) { o = logos::writ::Object(o.as_array().get(1), o.holder()); ++d; }
+            auto rs = Response::ok().value();
+            rs.map.put(keys::RESULT, int_val(d)).value();
+            return rs;
+        }).value();
+        session.run();
+    }, "server");
+    reactor.spawn([&] {
+        Session session(connect_at(port).value(), SessionSide::Client);
+        Scheduler::current()->spawn([&session] { session.run(); }, "reader");
+        session.start().value();
+        many_rs = session.call(kMany, Request::make().value()).value();   // a handler's response too many
+        auto rq = Request::make().value();
+        rq.map.put(keys::PARAMETERS, ladder(rq.doc, 30)).value();
+        auto refused = session.call_async(kEcho, std::move(rq), 0, 0);
+        many_refused = !refused;
+        many_said = !refused && refused.error().code() == uint64_t(logos::writ::ErrCode::too_many_values);
+        auto cq = Request::make().value();
+        auto self = cq.doc.make_array(1).value();
+        self.push_back(self.to_anyval()).value();
+        cq.map.put(keys::PARAMETERS, self.to_anyval()).value();
+        cycle_refused = !session.call_async(kEcho, std::move(cq), 0, 0);
+        auto sq = Request::make().value();
+        sq.map.put(keys::PARAMETERS, ladder(sq.doc, 20)).value();   // 2^21 values: shared, within
+        shared_rs = session.call(kEcho, std::move(sq)).value();
+        after_rs = session.call(kEcho, Request::make().value()).value();
+        session.close();
+        done = true;
+    }, "client");
+    reactor.spawn([&] {   // nothing may wait for ever
+        for (int i = 0; i < 200 && !done; ++i) sleep_ms(25);
+        CHECK(done, "too_many: the client finished");
+    }, "watchdog");
+    reactor.run();
+    CHECK(!many_rs.is_ok() && many_rs.error_type() == ErrorType::Hrpc && many_rs.hrpc_error() == HrpcErrors::Other,
+          "too_many: a response too many as a tree is HRPC / OTHER (the handler ran)");
+    CHECK(many_rs.error_description().find("too many as a tree") != std::string_view::npos, "too_many: it says why");
+    CHECK(many_refused && many_said, "too_many: a call too many as a tree returns too_many_values to the caller");
+    CHECK(cycle_refused, "too_many: a call with a cycle returns the error to the caller");
+    CHECK(shared_rs.is_ok() && int_field(shared_rs.map, keys::RESULT, -1) == 20,
+          "too_many: a shared document within the limit goes and is read whole");
+    CHECK(after_rs.is_ok(), "too_many: the session goes on");
+
+    // A peer's CALL past it (packed without the count): a parse error, the session
+    // ends, the handler never runs.
+    Reactor r2;
+    bool ran = false, closed = false;
+    r2.spawn([&] {
+        auto l = listen_at(uint16_t(port + 100)).value();
+        Session session(l.accept().value(), SessionSide::Server);
+        session.endpoints().add(kEcho, [&](Context&) noexcept -> Response { ran = true; return Response::ok().value(); }).value();
+        session.run();
+    }, "server");
+    r2.spawn([&] {
+        auto s = connect_at(uint16_t(port + 100)).value();
+        raw_send(s, raw_start(2, 65536));
+        std::vector<uint8_t> m;
+        CHECK(raw_read(s, m) && m_type(m) == 0, "too_many: the server's start");
+        auto rq = Request::make().value();
+        rq.map.put(keys::PARAMETERS, ladder(rq.doc, 30)).value();
+        raw_send(s, raw_frame(2, 2, 0, &kEcho, nullptr, &rq.doc));
+        closed = true;
+        while (raw_read(s, m))
+            if (m_type(m) == 3) { closed = false; break; }
+        s.shutdown_and_close();
+    }, "raw-client");
+    r2.run();
+    CHECK(closed && !ran, "too_many: a peer's document past it ends the session unrun (parse error)");
+    std::printf("  [ok] test_too_many\n");
+}
+
+// ---------------------------------------------------------------------------
 // caller: the Request's METADATA (4), a record of action 1, timeout_ms 2, user 3,
 // digest 4 (u8 array of 32), read on the wire by a raw server and through
 // CallerInfo::of by a Session server; HRPC DENIED (4) and CHANGED (5) reach the caller.
@@ -792,6 +900,7 @@ int main() {
     test_limit();
     test_malformed();
     test_too_deep();
+    test_too_many();
     test_caller();
     std::printf("=== all tests passed ===\n");
     return 0;

@@ -387,6 +387,18 @@ struct StreamMessage {
 // the protocol's rule.
 inline constexpr int MAX_DOCUMENT_DEPTH = 4096;
 
+// How many values a message's document may be as a tree (Memoria's hrpc-transport.md,
+// agreed 2026-12-29): the walk of it as a tree (stringify, hash, equal) visits at most
+// max(MAX_DOCUMENT_VALUES, the image's bytes) values (writ::ImageCheckOpts::max_nodes:
+// the root and every element, map value, field, column; a shared object at each reach),
+// and has no cycle. Both sides count the same image, so they have the same limit; a
+// document with no shared object never passes it (a value a slot, a slot 8 bytes). One
+// past it is not sent (too_many_values to the sender); a peer's is a parse error.
+inline constexpr uint64_t MAX_DOCUMENT_VALUES = uint64_t(1) << 24;
+inline constexpr uint64_t document_values_limit(size_t image_bytes) noexcept {
+    return image_bytes > MAX_DOCUMENT_VALUES ? uint64_t(image_bytes) : MAX_DOCUMENT_VALUES;
+}
+
 // The channel window this side offers by default (field 1, required both here and
 // in Memoria). Larger than Memoria's default of 64 KiB: with
 // 64 KiB a sender of 64 KiB chunks waited for credit half the time (loopback, ARRAY_U8

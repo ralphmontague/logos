@@ -583,14 +583,16 @@ logos::Deep<uint64_t> hash_w(logos::HeapStack& hs, AnyVal v, int depth) { HASH_B
 
 // ── validation (mem.writ.check) ─────────────────────────────────────────────────
 using Seen = std::unordered_set<const uint8_t*>;
+// A Pod word of a known code.
+inline bool pod_known(AnyVal v) noexcept {
+    const uint8_t c = v.pod_code();
+    if (c == 1 || c == 2 || c == 23 || c == 110 || c == 127) return true;
+    if (c >= 16 && c <= 22) return true;
+    return is_int(v) || is_bool(v);
+}
 #define CHECK_BODY()                                                             \
     if (v.is_null()) WALK_RETURN true;                                           \
-    if (v.is_pod()) {                                                            \
-        const uint8_t c = v.pod_code();                                          \
-        if (c == 1 || c == 2 || c == 23 || c == 110 || c == 127) WALK_RETURN true; \
-        if (c >= 16 && c <= 22) WALK_RETURN true;                                \
-        WALK_RETURN is_int(v) || is_bool(v);                                     \
-    }                                                                            \
+    if (v.is_pod()) WALK_RETURN pod_known(v);                                    \
     const uint8_t* p = v.resolve();                                              \
     if (!p) WALK_RETURN false;                                                   \
     const uint64_t t = tag_of(p);                                                \
@@ -706,6 +708,12 @@ bool writ_equal(AnyVal a, AnyVal b) noexcept { return equal_d(a, b, 0); }
 int writ_num_order(AnyVal a, AnyVal b) noexcept { return num_cmp(num_of(a), num_of(b)); }
 std::optional<int> writ_order(AnyVal a, AnyVal b) noexcept { return order_d(a, b); }
 uint64_t writ_hash(AnyVal v) noexcept { return hash_v(v); }
-bool writ_check(AnyVal v) noexcept { std::unordered_set<const uint8_t*> seen; return check_v(v, seen, 0); }
+bool writ_check(AnyVal v) noexcept {
+    // A leaf needs no set of the objects seen: check_image asks this of every Pod word.
+    if (v.is_null()) return true;
+    if (v.is_pod()) return pod_known(v);
+    Seen seen;
+    return check_v(v, seen, 0);
+}
 
 } // namespace logos::writ

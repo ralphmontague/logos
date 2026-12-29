@@ -30,6 +30,8 @@ enum class ErrCode : uint64_t {
                                    // WritCtr::over_bytes / from_buffer): bytes another owner holds
     duplicate_key  = 0x0001'000A,  // OrderedMap::build(AS_GIVEN): a key twice
     invalid_value  = 0x0001'000B,  // new_user_value: a length its type does not take
+    too_many_values = 0x0001'000C, // a document past a node budget (check_image's max_nodes)
+                                   // as a tree, or with a cycle (HRPC MAX_DOCUMENT_VALUES)
 };
 
 // Feature probe: a mutator refuses to write an object in a borrowed chunk (ErrCode::read_only;

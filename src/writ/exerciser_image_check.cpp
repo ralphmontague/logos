@@ -9,13 +9,18 @@
 // stack (series writ-heap-stack): without max_depth a chain of 100,000 arrays is
 // sound, checked on a thread of 64 KiB of stack; a small stack_limit refuses it,
 // with the path to where it stopped; max_depth refuses past its depth. Cycles and
-// shared objects are sound, each object checked once. Buffers out of their elements'
+// shared objects are sound, each object checked once. The node budget (max_nodes):
+// values as a tree, a shared object at each reach, counted in one pass (a ladder of 64
+// arrays, 3 KiB, is 2^65 values), cycles refused with it, overlapping buffers counted
+// by their values; a compactified tree reaches no object twice and is within its words. Buffers out of their elements'
 // alignment and hash maps a lookup would never leave (series image-check-maps, from
 // Memoria's reproducers) are in the fixture's cases, and so is a lookup and a put
 // on a map with no free slot read without the check: both end.
 #include <logos/writ/clone.hpp>
 #include <logos/writ/document.hpp>
 #include <logos/writ/image_check.hpp>
+#include <logos/writ/object_array.hpp>
+#include <logos/writ/type_codes.hpp>
 #include <logos/writ/text_parser.hpp>
 
 #include <pthread.h>
@@ -51,6 +56,35 @@ std::vector<uint8_t> chain(size_t n) {
         const size_t obj = 16 + 40 * k;
         c[obj - 1] = 100;
         put(c, obj, 1); put(c, obj + 8, 1); put(c, obj + 16, 8); put(c, obj + 24, k + 1 < n ? 16 : 259);
+    }
+    return c;
+}
+// The root, then n arrays of two elements in one another, both the next array, the
+// last holding two nulls: 8 + 48 n bytes, 2^(n+1) - 1 values as a tree.
+std::vector<uint8_t> ladder(size_t n) {
+    std::vector<uint8_t> c(8 + 48 * n, 0);
+    put(c, 0, 16);
+    for (size_t k = 0; k < n; ++k) {
+        const size_t obj = 16 + 48 * k;
+        c[obj - 1] = 100;
+        put(c, obj, 2); put(c, obj + 8, 2); put(c, obj + 16, 8);
+        if (k + 1 < n) { put(c, obj + 24, 24); put(c, obj + 32, 16); }
+    }
+    return c;
+}
+// The root array of k arrays, each a different object, all of whose buffers are one
+// buffer of n nulls: no object is reached twice, yet k * n + k + 1 values as a tree.
+std::vector<uint8_t> one_buffer(size_t k, size_t n) {
+    const size_t root = 16, slots = root + 24, arrays = slots + 8 * k + 8, buf = arrays + 32 * k;
+    std::vector<uint8_t> c(buf + 8 * n, 0);
+    put(c, 0, root);
+    c[root - 1] = 100;
+    put(c, root, k); put(c, root + 8, k); put(c, root + 16, slots - (root + 16));
+    for (size_t i = 0; i < k; ++i) {
+        const size_t a = arrays + 32 * i;
+        put(c, slots + 8 * i, a - (slots + 8 * i));
+        c[a - 1] = 100;
+        put(c, a, n); put(c, a + 8, n); put(c, a + 16, buf - (a + 16));
     }
     return c;
 }
@@ -166,6 +200,76 @@ int main(int argc, char** argv) {
         two[63] = 0;
         auto f = check_image(two);
         expect(f && f->what == "unknown type code" && f->path == "$[0]", "the shared one is checked: a bad tag is found at its first reach");
+    }
+    {   // The node budget (max_nodes): values as a tree, a shared object at each reach.
+        ImageCheckOpts b;
+        b.max_nodes = 15;
+        expect(!check_image(ladder(3), b), "a ladder of 3 is 15 values as a tree: within 15");
+        b.max_nodes = 14;
+        auto f = check_image(ladder(3), b);
+        expect(f && f->what == "more than 14 values as a tree" && f->path == "$[1]",
+               "a ladder of 3 is more than 14, refused where the count passes it");
+        expect(!check_image(ladder(3)), "without a budget the ladder is sound");
+        const auto tall = ladder(64);                   // 3 KiB, 2^65 - 1 values
+        b.max_nodes = uint64_t(1) << 24;
+        f = check_image(tall, b);
+        expect(f && f->what == "more than 16777216 values as a tree", "a ladder of 64 passes 2^24 (and is refused at once)");
+        b.max_nodes = ~uint64_t(0);
+        f = check_image(tall, b);
+        expect(f && f->what.find("values as a tree") != std::string::npos, "and the largest budget: the count does not wrap");
+        b.max_nodes = (uint64_t(1) << 63) - 1;
+        expect(!check_image(ladder(62), b), "a ladder of 62 is 2^63 - 1 values: within it, counted in one pass");
+
+        std::vector<uint8_t> cyc(48, 0);                // an array that holds itself
+        put(cyc, 0, 16); cyc[15] = 100;
+        put(cyc, 16, 1); put(cyc, 24, 1); put(cyc, 32, 8); put(cyc, 40, uint64_t(-24));
+        b.max_nodes = 1000;
+        f = check_image(cyc, b);
+        expect(f && f->what == "a cycle" && f->path == "$[0]", "with a budget a cycle is refused, where it closes");
+
+        const auto ob = one_buffer(100, 100);           // no object twice, 10,101 values
+        b.max_nodes = 10101;
+        expect(!check_image(ob, b), "arrays over one buffer: 10,101 values, within 10,101");
+        b.max_nodes = 10100;
+        expect(bool(check_image(ob, b)), "and refused at 10,100: values are counted, not objects");
+
+        // A document of no shared object is within its words: a value a slot.
+        auto tree = text_parse(R"({"a": [1, "two", {"b": null, "c": [true, 2.5]}], "d": [[], {}]})");
+        expect(bool(tree), "the tree parses");
+        if (tree) {
+            bool twice = true;
+            CompactifyOpts co; co.reached_twice = &twice;
+            auto ti = compactify(*tree, co);
+            expect(bool(ti) && !twice, "the tree compactifies, reaching no object twice");
+            if (ti) {
+                b.max_nodes = ti->blob_size() / 8 + 1;
+                expect(!check_image(*ti, b), "a tree is within its words + 1");
+                b.max_nodes = 12;
+                expect(!check_image(*ti, b), "this one is 12 values");
+                b.max_nodes = 11;
+                expect(bool(check_image(*ti, b)), "and not 11");
+            }
+        }
+        {   // A copy of a shared object says so.
+            bool twice = false;
+            auto sh = WritCtr::make(256);
+            if (sh) {
+                Arena& a = sh->arena();
+                auto in = ObjectArray::create(a, 1);
+                auto top = ObjectArray::create(a, 2);
+                if (in && top) {
+                    (void)(*in)->push_back(AnyVal::pod(1, tc::WA_I56), a);
+                    AnyVal r; r.set_ref(*in);
+                    (void)(*top)->push_back(r, a);
+                    (void)(*top)->push_back(r, a);
+                    AnyVal root; root.set_ref(*top);
+                    sh->set_root(root);
+                    CompactifyOpts co; co.reached_twice = &twice;
+                    (void)compactify(*sh, co);
+                }
+            }
+            expect(twice, "a copy of an array whose two elements are one array reached it twice");
+        }
     }
     if (fails) return 6;
 

@@ -308,7 +308,8 @@ logos::Deep<void*> walk(logos::HeapStack& hs, CopyFrame f, DeepCopyState& st);
         else {                                                                 \
             const auto* so = static_cast<const uint8_t*>(c.resolve());         \
             void* d = st.resolve(so);                                          \
-            if (!d) {                                                          \
+            if (d) st.reached_twice = true;                                    \
+            else {                                                             \
                 if (st.max_depth > 0 && st.depth >= st.max_depth) {            \
                     st.failed = true; WALK_RETURN f.dst;                       \
                 }                                                              \
@@ -364,7 +365,7 @@ void* walk_deep(const CopyFrame& f, DeepCopyState& st) noexcept {
 } // namespace
 
 void* deep_copy_object(const uint8_t* src_obj, DeepCopyState& dedup) noexcept {
-    if (void* d = dedup.resolve(src_obj)) return d;        // already copied (cycle/shared)
+    if (void* d = dedup.resolve(src_obj)) { dedup.reached_twice = true; return d; }   // already copied (cycle/shared)
     if (dedup.max_depth > 0 && dedup.depth >= dedup.max_depth) { dedup.failed = true; return nullptr; }
     ++dedup.depth;
     void* d = nullptr;
@@ -419,6 +420,7 @@ logos::expected<WritCtr> compactify(const WritCtr& src, const CompactifyOpts& op
     dedup.stack_limit = opts.stack_limit;
     dst.set_root(deep_copy_anyval(src.root(), dedup));
     if (dedup.failed) return std::unexpected(logos::err(ErrCode::too_deep));
+    if (opts.reached_twice) *opts.reached_twice = dedup.reached_twice;
     if (!opts.growable) {
         if (auto pr = dst.arena().pad_to_word(); !pr) return std::unexpected(std::move(pr.error()));              // an image is whole words (U6)
         if (dst.arena().chunk_count() != 1) [[unlikely]]
