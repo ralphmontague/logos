@@ -8,7 +8,8 @@
 // document passes, a multi-chunk one is "not a single image"); the walk in a heap
 // stack (series writ-heap-stack): without max_depth a chain of 100,000 arrays is
 // sound, checked on a thread of 64 KiB of stack; a small stack_limit refuses it,
-// with the path to where it stopped; max_depth refuses past its depth.
+// with the path to where it stopped; max_depth refuses past its depth. Cycles and
+// shared objects are sound, each object checked once.
 #include <logos/writ/clone.hpp>
 #include <logos/writ/document.hpp>
 #include <logos/writ/image_check.hpp>
@@ -89,6 +90,21 @@ int main(int argc, char** argv) {
         f = check_image(chain(12), d);
         expect(f && f->what == "nesting deeper than 10", "max_depth 10 refuses a chain of 12");
         expect(!check_image(chain(11), d), "max_depth 10 lets a chain of 11 pass");
+    }
+    {   // An array that holds itself, and one whose two elements are one array: each
+        // object is checked once, so both are sound.
+        std::vector<uint8_t> cyc(48, 0);
+        put(cyc, 0, 16); cyc[15] = 100;
+        put(cyc, 16, 1); put(cyc, 24, 1); put(cyc, 32, 8); put(cyc, 40, uint64_t(-24));
+        expect(!check_image(cyc), "an array that holds itself is sound");
+        std::vector<uint8_t> two(88, 0);
+        put(two, 0, 16); two[15] = 100;
+        put(two, 16, 2); put(two, 24, 2); put(two, 32, 8); put(two, 40, 24); put(two, 48, 16);
+        two[63] = 100;
+        expect(!check_image(two), "an array whose two elements are one array is sound");
+        two[63] = 0;
+        auto f = check_image(two);
+        expect(f && f->what == "unknown type code" && f->path == "$[0]", "the shared one is checked: a bad tag is found at its first reach");
     }
     if (fails) return 6;
 

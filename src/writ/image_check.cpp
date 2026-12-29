@@ -9,7 +9,6 @@
 
 #include <cstring>
 #include <string>
-#include <unordered_set>
 #include <vector>
 
 namespace logos::writ {
@@ -44,7 +43,16 @@ struct Ctx {
     const uint8_t* base;
     size_t         size;
     ImageCheckOpts opts;
-    std::unordered_set<size_t> seen;
+    // The objects checked, a bit for each byte of the image (a string may start at any):
+    // a hash set's node a visit cost more than the rest of the check.
+    std::vector<uint64_t> seen;
+    bool first_visit(size_t obj) noexcept {        // obj < size
+        uint64_t& w = seen[obj >> 6];
+        const uint64_t bit = uint64_t(1) << (obj & 63);
+        if (w & bit) return false;
+        w |= bit;
+        return true;
+    }
     std::vector<Step> steps;
     std::optional<CheckFault> fault;
 
@@ -129,7 +137,7 @@ int Ctx::head(size_t obj, int depth, uint64_t* out_code) {
         for (size_t i = 0; i < n; ++i) code |= uint64_t(base[obj - 2 - i]) << (i * 8);
     }
     if (code != tc::STRING && obj % 8 != 0) return fail("misaligned ref");   // a string may sit at any byte
-    if (!seen.insert(obj).second) return true;                 // shared or cyclic: checked once
+    if (!first_visit(obj)) return true;                        // shared or cyclic: checked once
 
     namespace c = tc;
     auto body = [&](size_t n) { return in(obj, n) ? true : fail("body out of bounds"); };
@@ -388,7 +396,7 @@ bool Ctx::walk_deep(size_t obj, uint64_t code, int depth) {
 
 std::optional<CheckFault> check_image(std::span<const uint8_t> image, const ImageCheckOpts& opts) noexcept {
     if (image.size() < 8 || image.size() % 8 != 0) return CheckFault{"$", "image not whole words"};
-    Ctx c{image.data(), image.size(), opts, {}, {}, std::nullopt};
+    Ctx c{image.data(), image.size(), opts, std::vector<uint64_t>((image.size() + 63) / 64), {}, std::nullopt};
     size_t t = 0; uint64_t code = 0;
     if (c.leaf(0, &t) < 0 && c.head(t, 0, &code) < 0) c.walk_plain(t, code, 0);
     return c.fault;
