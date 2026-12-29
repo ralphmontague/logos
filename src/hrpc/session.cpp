@@ -196,6 +196,7 @@ void Session::run() noexcept {
             std::span<const uint8_t> image(buf.get() + hdr_size, msg_size - hdr_size);
             logos::writ::ImageCheckOpts check;
             check.max_depth = MAX_DOCUMENT_DEPTH;
+            check.max_nodes = document_values_limit(image.size());
             if (logos::writ::check_image(image, check)) { (void)fail(ErrCode::parse_error); break; }
             auto doc = logos::writ::WritCtr::from_buffer(std::move(buf), msg_size, hdr_size);
             if (!doc) { (void)fail(ErrCode::parse_error); break; }
@@ -390,11 +391,22 @@ logos::expected<Session::Frame> Session::frame(MessageType type, CallID call_id,
         logos::writ::CompactifyOpts o;
         o.front = hdr_size;
         o.max_depth = MAX_DOCUMENT_DEPTH;
+        bool reached_twice = false;
+        o.reached_twice = &reached_twice;
         LOGOS_TRY(f.packed, logos::writ::compactify(*payload, o));
         auto span = f.packed.framed_span();
         if (!span) return std::unexpected(logos::err(ErrCode::out_of_memory));
         msg   = span->data();
         total = span->size();
+        // MAX_DOCUMENT_VALUES: counted only for a copy with a shared object or a cycle,
+        // the image as the peer will count it; a tree is within it by its size.
+        if (reached_twice) {
+            std::span<const uint8_t> image(msg + hdr_size, total - hdr_size);
+            logos::writ::ImageCheckOpts check;
+            check.max_nodes = document_values_limit(image.size());
+            if (logos::writ::check_image(image, check))
+                return std::unexpected(logos::err(logos::writ::ErrCode::too_many_values));
+        }
     } else {
         f.bare.assign(hdr_size, 0);
         msg   = f.bare.data();
@@ -447,6 +459,8 @@ logos::expected<void> Session::send_return(CallID call_id, Response response) no
             ? "HRPC: the handler gave no response"
             : f.error().code() == uint64_t(logos::writ::ErrCode::too_deep)
                 ? "HRPC: the values of the response are nested too deep"
+            : f.error().code() == uint64_t(logos::writ::ErrCode::too_many_values)
+                ? "HRPC: the values of the response are too many as a tree, or in a cycle"
                 : "HRPC: the response cannot be sent (larger than a message may be)";
         LOGOS_TRY(auto er, Response::error(why, ErrorType::Hrpc, HrpcErrors::Other));
         f = frame(MessageType::Return, call_id, nullptr, 0, &er.doc);

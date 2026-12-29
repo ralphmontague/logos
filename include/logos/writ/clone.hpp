@@ -42,6 +42,9 @@ public:
     int    max_depth   = 0;            // 0: no limit of depth
     int  depth  = 0;                   // nesting of the copy in progress
     bool failed = false;
+    // Set when the copy reaches an object it has copied already: a shared object or a
+    // cycle. Without one the copy is a tree, each value in a slot of its own.
+    bool reached_twice = false;
 
     Arena&     arena()  noexcept { return dst_->arena(); }
     MemHolder* holder() noexcept { return dst_; }
@@ -119,10 +122,14 @@ struct ClonedDoc {
 // document instead (the mutable variant: live views survive later growth). `res`: the
 // resource the result is made with (nullptr = the default; pooled.hpp's compact_small
 // passes the document pool's).
-// `max_depth` and `stack_limit`: DeepCopyState's, for the copy.
+// `max_depth` and `stack_limit`: DeepCopyState's, for the copy. `reached_twice`, when
+// given, is set to DeepCopyState::reached_twice: whether the result has a shared object
+// or a cycle (without one its walk as a tree visits no more values than it has words,
+// so a node budget of check_image need not count it).
 struct CompactifyOpts {
     size_t front = 0; bool growable = false; std::pmr::memory_resource* res = nullptr;
     int max_depth = 0; size_t stack_limit = size_t(64) << 20;
+    bool* reached_twice = nullptr;
 };
 [[nodiscard]] logos::expected<WritCtr> compactify(const WritCtr& src, const CompactifyOpts& opts) noexcept;
 
