@@ -15,7 +15,10 @@
 #include <logos/writ/row.hpp>
 #include <logos/writ/user_datatype.hpp>
 
+#include <logos/core/heap_stack.hpp>
+
 #include <cmath>
+#include <span>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -26,8 +29,6 @@
 
 namespace logos::writ {
 namespace {
-
-void str_av(AnyVal av, std::string& out);
 
 // The first type code of the stringify in progress that has no text: no kind Writ
 // lays out and no registered user datatype (ADR 0062 R11g). `?` holds its place.
@@ -138,174 +139,199 @@ void str_typed_array(const uint8_t* obj, uint64_t t, std::string& out) {
     }
     out += ']';
 }
-// Keys ascending (U1): one map, one text, whatever its insertion order.
-template <typename K>
-void str_typed_map(const uint8_t* obj, uint64_t t, std::string& out) {
-    auto* m = reinterpret_cast<const TypedMap<K>*>(obj);
-    std::vector<std::pair<K, AnyVal>> es;
-    m->for_each([&](K key, AnyVal val) { es.emplace_back(key, val); });
-    std::sort(es.begin(), es.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
-    out += '<'; out += typed_name(t); out += ", AnyVal> {";
-    for (size_t i = 0; i < es.size(); ++i) {
-        if (i) out += ", ";
-        out += std::to_string(es[i].first); out += ": "; str_av(es[i].second, out);
-    }
-    out += '}';
-}
 
-void str_obj(const uint8_t* obj, std::string& out) {
-    uint64_t tag = TypeTag::read_before(obj).type_code();
-    switch (tag) {
-    case tc::STRING: quote(reinterpret_cast<const ArenaString*>(obj)->view(), out); break;
-    case tc::ARRAY: {
-        auto* a = reinterpret_cast<const ObjectArray*>(obj);
-        out += '[';
-        for (uint64_t i = 0; i < a->size(); ++i) { if (i) out += ", "; str_av(a->get(i), out); }
-        out += ']'; break;
-    }
-    case tc::MAP: {
-        // Keys in byte order (U1): ObjectMap is hash-ordered.
-        auto* m = reinterpret_cast<const ObjectMap*>(obj);
-        std::vector<std::pair<std::string_view, AnyVal>> entries;
-        m->for_each([&](std::string_view k, AnyVal v) { entries.emplace_back(k, v); });
-        std::sort(entries.begin(), entries.end(),
-                  [](const auto& x, const auto& y) { return x.first < y.first; });
-        out += '{';
-        for (size_t i = 0; i < entries.size(); ++i) {
-            if (i) out += ", ";
-            quote(entries[i].first, out); out += ": "; str_av(entries[i].second, out);
-        }
-        out += '}'; break;
-    }
-    case tc::ORDMAP: {   // in stored order: the order is the value
-        auto* m = reinterpret_cast<const OrderedMap*>(obj);
-        out += m->sorted_pg() ? "<Ordered pg> {" : "<Ordered> {";
-        bool first = true;
-        m->for_each([&](std::string_view k, AnyVal v) {
-            if (!first) out += ", ";
-            first = false;
-            quote(k, out); out += ": "; str_av(v, out);
-        });
-        out += '}'; break;
-    }
-    case tc::TINYMAP: {
-        auto* t = reinterpret_cast<const TinyObjectMap*>(obj);
-        out += "<Tiny";
-        if (t->schema_type_code() != 0) { out += ' '; out += std::to_string(t->schema_type_code()); }
-        out += "> {"; bool first = true;
-        for (uint8_t k = 0; k < TinyObjectMap::MAX_KEYS; ++k)
-            if (t->has_key(k)) {
-                if (!first) out += ", "; first = false;
-                out += std::to_string(k); out += ": "; str_av(t->get(k), out);
-            }
-        out += '}'; break;
-    }
-    case tc::DECIMAL: {
-        // The coefficient's digits with the point `scale` from the right, suffix m.
-        auto* d = reinterpret_cast<const Decimal*>(obj);
-        std::string digits = std::to_string(d->coefficient());
-        const size_t sc = d->scale();
-        if (digits.size() <= sc) digits.insert(0, sc + 1 - digits.size(), '0');
-        if (d->is_neg()) out += '-';
-        out.append(digits, 0, digits.size() - sc);
-        if (sc) { out += '.'; out.append(digits, digits.size() - sc, sc); }
-        out += 'm'; break;
-    }
-    case tc::I64: out += std::to_string(*reinterpret_cast<const int64_t*>(obj)); break;
-    case tc::U64: out += std::to_string(*reinterpret_cast<const uint64_t*>(obj)); break;
-    case tc::F32: out += fmt_float(*reinterpret_cast<const float*>(obj), true); out += "f32"; break;
-    case tc::F64: out += fmt_float(*reinterpret_cast<const double*>(obj), false); break;
-    case tc::TYPEDVALUE: {
-        auto* t = reinterpret_cast<const TypedValue*>(obj);
-        out += '@';
-        if (t->type_name.is_ref()) name(reinterpret_cast<const ArenaString*>(t->type_name.resolve())->view(), out);
-        if (!t->params.is_null()) {
-            out += '(';
-            if (t->params.is_ref() && TypeTag::read_before(t->params.resolve()).type_code() == tc::ARRAY) {
-                auto* a = reinterpret_cast<const ObjectArray*>(t->params.resolve());
-                for (uint64_t i = 0; i < a->size(); ++i) { if (i) out += ", "; str_av(a->get(i), out); }
-            } else str_av(t->params, out);
-            out += ')';
-        }
-        out += " = "; str_av(t->init, out); break;
-    }
-    case tc::PARAMETER: {
-        auto* p = reinterpret_cast<const Parameter*>(obj);
-        out += '$';
-        if (p->name.is_ref()) name(reinterpret_cast<const ArenaString*>(p->name.resolve())->view(), out);
-        if (!p->value.is_null()) { out += " = "; str_av(p->value, out); }
-        break;
-    }
-    case tc::ARRAY_U8:  str_typed_array<uint8_t>(obj, tag, out);  break;
-    case tc::ARRAY_U16: str_typed_array<uint16_t>(obj, tag, out); break;
-    case tc::ARRAY_U32: str_typed_array<uint32_t>(obj, tag, out); break;
-    case tc::ARRAY_U64: str_typed_array<uint64_t>(obj, tag, out); break;
-    case tc::ARRAY_I8:  str_typed_array<int8_t>(obj, tag, out);   break;
-    case tc::ARRAY_I16: str_typed_array<int16_t>(obj, tag, out);  break;
-    case tc::ARRAY_I32: str_typed_array<int32_t>(obj, tag, out);  break;
-    case tc::ARRAY_I64: str_typed_array<int64_t>(obj, tag, out);  break;
-    case tc::ARRAY_F32: str_typed_array<float>(obj, tag, out);    break;
-    case tc::ARRAY_F64: str_typed_array<double>(obj, tag, out);   break;
-    case tc::MAP_I32: str_typed_map<int32_t>(obj, tag, out);  break;
-    case tc::MAP_U32: str_typed_map<uint32_t>(obj, tag, out); break;
-    case tc::MAP_I64: str_typed_map<int64_t>(obj, tag, out);  break;
-    case tc::MAP_U64: str_typed_map<uint64_t>(obj, tag, out); break;
-    case tc::ROW: {
-        auto* rw = reinterpret_cast<const Row*>(obj);
-        out += "<Row> {";
-        bool first = true;
-        for (int64_t c = 0; c < rw->span(); ++c) {
-            if (!rw->contains(c)) continue;
-            if (!first) out += ", ";
-            first = false;
-            out += std::to_string(c); out += ": "; str_av(rw->get(c), out);
-        }
-        out += '}';
-        break;
-    }
-    default:
-        if (const UserDatatype* dt = find_user_datatype(tag)) {
-            out += '@'; out += dt->name; out += " = ";
-            std::string text;
-            const UserValue uv = user_value_of(*dt, obj);
-            dt->to_text(uv.data, uv.len, text);
-            quote(text, out);
-        }
-        else refuse(tag, out);
-        break;
-    }
-}
 
-// Nesting depth of the str_av in progress, the top value at 0. Past kStringifyMaxDepth
-// a subtree renders as `null`, as Writ/Logos write_val (STRINGIFY_MAX_DEPTH): a cycle
-// (legal) or an over-deep chain gives a bounded text, never a stack overflow.
+// Nesting depth of a value, the top value at 0. Past kStringifyMaxDepth a subtree
+// renders as `null`, as Writ/Logos write_val (STRINGIFY_MAX_DEPTH): a cycle (legal)
+// or an over-deep chain gives a bounded text.
 constexpr int kStringifyMaxDepth = 4096;
-thread_local int t_depth = -1;
-struct DepthGuard { DepthGuard() noexcept { ++t_depth; } ~DepthGuard() { --t_depth; } };
 
-void str_av(AnyVal av, std::string& out) {
-    const DepthGuard guard;
-    if (t_depth > kStringifyMaxDepth || av.is_null()) { out += "null"; return; }
-    if (av.is_pod()) {
-        const uint8_t c = av.pod_code();
-        if (c == tc::WA_BOOL) out += av.as_bool() ? "true" : "false";
-        else if (c == tc::WA_I56 || (c >= tc::WT_I8 && c <= tc::WT_U24)) out += std::to_string(av.as_i56());
-        else if (c == EXTERNAL_REF_CODE) {
-            const ExternalRef r = decode_external_ref(av);
-            out += "<ExtRef> [" + std::to_string(r.aid.value) + ", " + std::to_string(r.oid) + "]";
-        }
-        else refuse(c, out);
-        return;
+// The walk goes down a level of the value with a call: the first kPlainLevels levels
+// as plain recursion on the thread's stack, deeper a Deep function, its frame in a
+// HeapStack of its own (logos/core/heap_stack.hpp), so the thread's stack holds at
+// most kPlainLevels frames whatever the value. Its body is written once, a macro of
+// WALK_RETURN (return / co_return) and WALK_DESCEND (the call). The heap stack holds
+// at most kStringifyMaxDepth - kPlainLevels frames, a few MiB, never its 64 MiB;
+// were it reached, the rest of the text is `null`.
+constexpr int kPlainLevels = 32;
+
+// Keys ascending (U1): one map, one text, whatever its insertion order.
+#define STR_TYPED_MAP(K)                                                        \
+    {                                                                           \
+        auto* m = reinterpret_cast<const TypedMap<K>*>(obj);                    \
+        std::vector<std::pair<K, AnyVal>> es;                                   \
+        m->for_each([&](K key, AnyVal val) { es.emplace_back(key, val); });     \
+        std::sort(es.begin(), es.end(), [](const auto& x, const auto& y) { return x.first < y.first; });\
+        out += '<'; out += typed_name(tag); out += ", AnyVal> {";               \
+        for (size_t i = 0; i < es.size(); ++i) {                                \
+            if (i) out += ", ";                                                 \
+            out += std::to_string(es[i].first); out += ": "; WALK_DESCEND(es[i].second);\
+        }                                                                       \
+        out += '}';                                                             \
     }
-    str_obj(av.resolve(), out);
+
+#define STR_BODY()                                                                                                  \
+    if (depth > kStringifyMaxDepth || av.is_null()) { out += "null"; WALK_RETURN; }                                 \
+    if (av.is_pod()) {                                                                                              \
+        const uint8_t c = av.pod_code();                                                                            \
+        if (c == tc::WA_BOOL) out += av.as_bool() ? "true" : "false";                                               \
+        else if (c == tc::WA_I56 || (c >= tc::WT_I8 && c <= tc::WT_U24)) out += std::to_string(av.as_i56());        \
+        else if (c == EXTERNAL_REF_CODE) {                                                                          \
+            const ExternalRef r = decode_external_ref(av);                                                          \
+            out += "<ExtRef> [" + std::to_string(r.aid.value) + ", " + std::to_string(r.oid) + "]";                 \
+        }                                                                                                           \
+        else refuse(c, out);                                                                                        \
+        WALK_RETURN;                                                                                                \
+    }                                                                                                               \
+    const uint8_t* obj = av.resolve();                                                                              \
+    uint64_t tag = TypeTag::read_before(obj).type_code();                                                           \
+    switch (tag) {                                                                                                  \
+    case tc::STRING: quote(reinterpret_cast<const ArenaString*>(obj)->view(), out); break;                          \
+    case tc::ARRAY: {                                                                                               \
+        auto* a = reinterpret_cast<const ObjectArray*>(obj);                                                        \
+        out += '[';                                                                                                 \
+        for (uint64_t i = 0; i < a->size(); ++i) { if (i) out += ", "; WALK_DESCEND(a->get(i)); }                   \
+        out += ']'; break;                                                                                          \
+    }                                                                                                               \
+    case tc::MAP: {                                                                                                 \
+        /* Keys in byte order (U1): ObjectMap is hash-ordered. */                                                   \
+        auto* m = reinterpret_cast<const ObjectMap*>(obj);                                                          \
+        std::vector<std::pair<std::string_view, AnyVal>> entries;                                                   \
+        m->for_each([&](std::string_view k, AnyVal v) { entries.emplace_back(k, v); });                             \
+        std::sort(entries.begin(), entries.end(),                                                                   \
+                  [](const auto& x, const auto& y) { return x.first < y.first; });                                  \
+        out += '{';                                                                                                 \
+        for (size_t i = 0; i < entries.size(); ++i) {                                                               \
+            if (i) out += ", ";                                                                                     \
+            quote(entries[i].first, out); out += ": "; WALK_DESCEND(entries[i].second);                             \
+        }                                                                                                           \
+        out += '}'; break;                                                                                          \
+    }                                                                                                               \
+    case tc::ORDMAP: {   /* in stored order: the order is the value */                                              \
+        auto* m = reinterpret_cast<const OrderedMap*>(obj);                                                         \
+        out += m->sorted_pg() ? "<Ordered pg> {" : "<Ordered> {";                                                   \
+        for (uint64_t i = 0; i < m->size(); ++i) {                                                                  \
+            if (i) out += ", ";                                                                                     \
+            quote(m->key_at(i), out); out += ": "; WALK_DESCEND(m->val_at(i));                                      \
+        }                                                                                                           \
+        out += '}'; break;                                                                                          \
+    }                                                                                                               \
+    case tc::TINYMAP: {                                                                                             \
+        auto* t = reinterpret_cast<const TinyObjectMap*>(obj);                                                      \
+        out += "<Tiny";                                                                                             \
+        if (t->schema_type_code() != 0) { out += ' '; out += std::to_string(t->schema_type_code()); }               \
+        out += "> {"; bool first = true;                                                                            \
+        for (uint8_t k = 0; k < TinyObjectMap::MAX_KEYS; ++k)                                                       \
+            if (t->has_key(k)) {                                                                                    \
+                if (!first) out += ", ";                                                                            \
+                first = false;                                                                                      \
+                out += std::to_string(k); out += ": "; WALK_DESCEND(t->get(k));                                     \
+            }                                                                                                       \
+        out += '}'; break;                                                                                          \
+    }                                                                                                               \
+    case tc::DECIMAL: {                                                                                             \
+        /* The coefficient's digits with the point `scale` from the right, suffix m. */                             \
+        auto* d = reinterpret_cast<const Decimal*>(obj);                                                            \
+        std::string digits = std::to_string(d->coefficient());                                                      \
+        const size_t sc = d->scale();                                                                               \
+        if (digits.size() <= sc) digits.insert(0, sc + 1 - digits.size(), '0');                                     \
+        if (d->is_neg()) out += '-';                                                                                \
+        out.append(digits, 0, digits.size() - sc);                                                                  \
+        if (sc) { out += '.'; out.append(digits, digits.size() - sc, sc); }                                         \
+        out += 'm'; break;                                                                                          \
+    }                                                                                                               \
+    case tc::I64: out += std::to_string(*reinterpret_cast<const int64_t*>(obj)); break;                             \
+    case tc::U64: out += std::to_string(*reinterpret_cast<const uint64_t*>(obj)); break;                            \
+    case tc::F32: out += fmt_float(*reinterpret_cast<const float*>(obj), true); out += "f32"; break;                \
+    case tc::F64: out += fmt_float(*reinterpret_cast<const double*>(obj), false); break;                            \
+    case tc::TYPEDVALUE: {                                                                                          \
+        auto* t = reinterpret_cast<const TypedValue*>(obj);                                                         \
+        out += '@';                                                                                                 \
+        if (t->type_name.is_ref()) name(reinterpret_cast<const ArenaString*>(t->type_name.resolve())->view(), out); \
+        if (!t->params.is_null()) {                                                                                 \
+            out += '(';                                                                                             \
+            if (t->params.is_ref() && TypeTag::read_before(t->params.resolve()).type_code() == tc::ARRAY) {         \
+                auto* a = reinterpret_cast<const ObjectArray*>(t->params.resolve());                                \
+                for (uint64_t i = 0; i < a->size(); ++i) { if (i) out += ", "; WALK_DESCEND(a->get(i)); }           \
+            } else WALK_DESCEND(t->params);                                                                         \
+            out += ')';                                                                                             \
+        }                                                                                                           \
+        out += " = "; WALK_DESCEND(t->init); break;                                                                 \
+    }                                                                                                               \
+    case tc::PARAMETER: {                                                                                           \
+        auto* p = reinterpret_cast<const Parameter*>(obj);                                                          \
+        out += '$';                                                                                                 \
+        if (p->name.is_ref()) name(reinterpret_cast<const ArenaString*>(p->name.resolve())->view(), out);           \
+        if (!p->value.is_null()) { out += " = "; WALK_DESCEND(p->value); }                                          \
+        break;                                                                                                      \
+    }                                                                                                               \
+    case tc::ARRAY_U8:  str_typed_array<uint8_t>(obj, tag, out);  break;                                            \
+    case tc::ARRAY_U16: str_typed_array<uint16_t>(obj, tag, out); break;                                            \
+    case tc::ARRAY_U32: str_typed_array<uint32_t>(obj, tag, out); break;                                            \
+    case tc::ARRAY_U64: str_typed_array<uint64_t>(obj, tag, out); break;                                            \
+    case tc::ARRAY_I8:  str_typed_array<int8_t>(obj, tag, out);   break;                                            \
+    case tc::ARRAY_I16: str_typed_array<int16_t>(obj, tag, out);  break;                                            \
+    case tc::ARRAY_I32: str_typed_array<int32_t>(obj, tag, out);  break;                                            \
+    case tc::ARRAY_I64: str_typed_array<int64_t>(obj, tag, out);  break;                                            \
+    case tc::ARRAY_F32: str_typed_array<float>(obj, tag, out);    break;                                            \
+    case tc::ARRAY_F64: str_typed_array<double>(obj, tag, out);   break;                                            \
+    case tc::MAP_I32: STR_TYPED_MAP(int32_t) break;                                                                 \
+    case tc::MAP_U32: STR_TYPED_MAP(uint32_t) break;                                                                \
+    case tc::MAP_I64: STR_TYPED_MAP(int64_t) break;                                                                 \
+    case tc::MAP_U64: STR_TYPED_MAP(uint64_t) break;                                                                \
+    case tc::ROW: {                                                                                                 \
+        auto* rw = reinterpret_cast<const Row*>(obj);                                                               \
+        out += "<Row> {";                                                                                           \
+        bool first = true;                                                                                          \
+        for (int64_t c = 0; c < rw->span(); ++c) {                                                                  \
+            if (!rw->contains(c)) continue;                                                                         \
+            if (!first) out += ", ";                                                                                \
+            first = false;                                                                                          \
+            out += std::to_string(c); out += ": "; WALK_DESCEND(rw->get(c));                                        \
+        }                                                                                                           \
+        out += '}';                                                                                                 \
+        break;                                                                                                      \
+    }                                                                                                               \
+    default:                                                                                                        \
+        if (const UserDatatype* dt = find_user_datatype(tag)) {                                                     \
+            out += '@'; out += dt->name; out += " = ";                                                              \
+            std::string text;                                                                                       \
+            const UserValue uv = user_value_of(*dt, obj);                                                           \
+            dt->to_text(uv.data, uv.len, text);                                                                     \
+            quote(text, out);                                                                                       \
+        }                                                                                                           \
+        else refuse(tag, out);                                                                                      \
+        break;                                                                                                      \
+    }                                                                                                               \
+    WALK_RETURN;
+
+void str_av(AnyVal av, std::string& out, int depth) noexcept;
+logos::Deep<void> str_w(logos::HeapStack& hs, AnyVal av, std::string& out, int depth);
+[[gnu::noinline]] void str_deep(AnyVal av, std::string& out, int depth) noexcept {
+    alignas(logos::HeapStack::Align) std::byte first[4096];
+    logos::HeapStack hs{std::span<std::byte>(first)};
+    if (!str_w(hs, av, out, depth).run()) out += "null";
 }
+
+#define WALK_RETURN return
+#define WALK_DESCEND(X) (depth + 1 < kPlainLevels ? str_av(X, out, depth + 1) : str_deep(X, out, depth + 1))
+void str_av(AnyVal av, std::string& out, int depth) noexcept { STR_BODY() }
+#undef WALK_RETURN
+#undef WALK_DESCEND
+#define WALK_RETURN co_return
+#define WALK_DESCEND(X) co_await str_w(hs, X, out, depth + 1)
+logos::Deep<void> str_w(logos::HeapStack& hs, AnyVal av, std::string& out, int depth) { STR_BODY() }
+#undef WALK_RETURN
+#undef WALK_DESCEND
+#undef STR_BODY
+#undef STR_TYPED_MAP
 
 } // namespace
 
 std::expected<std::string, std::string> try_stringify_value(AnyVal value) {
     t_refused = false;
     std::string s;
-    str_av(value, s);
+    str_av(value, s, 0);
     if (t_refused) {
         t_refused = false;
         return std::unexpected("stringify: a value of unknown type code " + std::to_string(t_refused_code));

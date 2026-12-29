@@ -4,13 +4,14 @@
 // levels they go on a stack in the heap (logos/core/heap_stack.hpp), so a document
 // 100,000 deep is copied on a thread of 64 KiB of stack; a limit in bytes
 // (stack_limit) or of depth (max_depth) refuses it as too_deep. Equality, order, hash,
-// check and the binary codec keep the depth of Writ/Logos (4096, where a cycle ends),
-// their walks in the heap below their first levels too. check_image's are in writ_exerciser_image_check.
+// check, the binary codec and stringify keep the depth of Writ/Logos (4096, where a
+// cycle ends), their walks in the heap below their first levels too. check_image's are in writ_exerciser_image_check.
 #include <logos/writ/binary_codec.hpp>
 #include <logos/writ/clone.hpp>
 #include <logos/writ/document.hpp>
 #include <logos/writ/image_check.hpp>
 #include <logos/writ/semantics.hpp>
+#include <logos/writ/stringify.hpp>
 #include <logos/writ/view.hpp>
 
 #include <pthread.h>
@@ -114,6 +115,12 @@ int main() {
         });
         expect(round, "binary_encode and binary_decode of 4096 levels on 64 KiB of stack: the same value");
         expect(past && refused, "4097 levels are not encoded, a stream of 100,000 is not decoded, as Writ/Logos");
+    }
+    {   // stringify, 4096 levels on 64 KiB of stack; deeper is `null`
+        std::string t, u;
+        on_small_stack([&] { t = stringify(chain(4096)); u = stringify(chain(5000)); });
+        expect(t == std::string(4096, '[') + "7" + std::string(4096, ']'), "stringify of 4096 levels on 64 KiB of stack: the whole text");
+        expect(u == std::string(4097, '[') + "null" + std::string(4097, ']'), "past 4096 levels a subtree is null, as Writ/Logos");
     }
     {   // an array that holds itself: the copy holds itself
         auto d = WritCtr::make(4096).value();
