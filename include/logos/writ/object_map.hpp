@@ -59,6 +59,13 @@ public:
             if (!buf[i].key.is_null()) fn(key_view(buf[i].key), buf[i].val);
     }
 
+    // The table's slot i, for a walk that cannot be a for_each (a copy on a heap
+    // stack): live when its key is not null; keys and values as for_each gives them.
+    uint64_t         slot_count()           const noexcept { return cap_ > 0 ? uint64_t(cap_) : 0; }
+    bool             slot_live(uint64_t i)  const noexcept { return !entries()[i].key.is_null(); }
+    std::string_view slot_key(uint64_t i)   const noexcept { return key_view(entries()[i].key); }
+    AnyVal           slot_val(uint64_t i)   const noexcept { return entries()[i].val; }
+
     // Insert or update. On a NEW key the string is interned into THIS arena.
     [[nodiscard]] logos::expected<void> put(std::string_view key, AnyVal value, Arena& arena) noexcept {
         if (arena.is_borrowed(this)) [[unlikely]] return std::unexpected(logos::err(ErrCode::read_only));   // a borrowed chunk is never written

@@ -32,12 +32,19 @@ public:
     using Pre = void* (*)(void* ctx, const uint8_t* src, DeepCopyState& st);
     Pre pre = nullptr;
     void* pre_ctx = nullptr;
-    // Nesting of the copy in progress; past kCopyMaxDepth an object is not copied
-    // (deep_copy_object returns nullptr, as Writ/Logos compactify refuses past
-    // COMPACTIFY_MAX_DEPTH) and `failed` is set: a chain that deep would exhaust the
-    // native stack. clone / compactify report `failed` as ErrCode::too_deep.
+    // The copy walks on a stack in the heap below its first levels (logos/core/
+    // heap_stack.hpp), not on the thread's: a document is copied as deep as it goes,
+    // within `stack_limit` bytes of frames (about 200 a level). Past them, or nested
+    // more than `max_depth` objects deep when that is set (HRPC sets 4096), an object
+    // is not copied: deep_copy_object returns nullptr and `failed` is set. clone /
+    // compactify report `failed` as ErrCode::too_deep, as before.
+    size_t stack_limit = size_t(64) << 20;
+    int    max_depth   = 0;            // 0: no limit of depth
+    // DEPRECATED: the limit of depth a copy had before it walked in the heap, kept for
+    // Memoria's code that refuses at it (jsonb.cpp, wire.cpp) until it has moved off;
+    // Writ no longer uses it. HRPC's own is hrpc::MAX_DOCUMENT_DEPTH.
     static constexpr int kCopyMaxDepth = 4096;
-    int  depth  = 0;
+    int  depth  = 0;                   // nesting of the copy in progress
     bool failed = false;
 
     Arena&     arena()  noexcept { return dst_->arena(); }
@@ -116,7 +123,11 @@ struct ClonedDoc {
 // document instead (the mutable variant: live views survive later growth). `res`: the
 // resource the result is made with (nullptr = the default; pooled.hpp's compact_small
 // passes the document pool's).
-struct CompactifyOpts { size_t front = 0; bool growable = false; std::pmr::memory_resource* res = nullptr; };
+// `max_depth` and `stack_limit`: DeepCopyState's, for the copy.
+struct CompactifyOpts {
+    size_t front = 0; bool growable = false; std::pmr::memory_resource* res = nullptr;
+    int max_depth = 0; size_t stack_limit = size_t(64) << 20;
+};
 [[nodiscard]] logos::expected<WritCtr> compactify(const WritCtr& src, const CompactifyOpts& opts) noexcept;
 
 } // namespace logos::writ

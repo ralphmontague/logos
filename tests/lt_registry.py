@@ -124,6 +124,10 @@ SINGLETONS = {
         T('writ_consumer_package',
           ['{src}/tests/writ_consumer/run.sh', '{src}', '{build}'],
           'writ;cpp;tier_full', timeout=600),
+        # Walks as deep as their data, on a stack in the heap (series writ-heap-stack).
+        T('writ_exerciser_deep',
+          ['{build}/src/writ/writ_exerciser_deep'],
+          'writ;cpp;tier_full'),
         T('writ_exerciser_image_check',
           ['{build}/src/writ/writ_exerciser_image_check', '{src}/tests/logos/pass/writ_r7_image_check.expected'],
           'writ;cpp;tier_full'),
