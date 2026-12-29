@@ -1,0 +1,32 @@
+// logos.idl — the object that tells of a server's interfaces (ADR 0064 I10).
+//
+// Every server of interfaces serves one more object at the endpoint
+// `endpoint_id_from_name("logos.idl.Describe")`: a peer asks it what the others
+// are, by an ordinary call, and only a peer that wants to know asks. The
+// session's handshake stays as it is.
+//
+// A description is the image `logos-idl -o` writes of a file that exports the
+// interface (ADR 0064 I3): the same source, compiled by the same compiler,
+// gives the same bytes, so its SHA-256 says whether a description a peer keeps
+// is still the one served. Another digest only means that the description is
+// asked for again.
+//
+// A file that describes this interface writes `use logos.idl; export Describe;`.
+package logos.idl;
+
+use logos.lang.idl;
+use logos.lang.option;
+use logos.lang.writ.wmap;
+
+#[interface]
+pub trait Describe {
+    /// The image `logos-idl -o` makes of the file that exports the interface
+    /// `name` (its ADR 0060 display form, as the description names it); none:
+    /// it is not served here.
+    fn describe(&self, name: &str) -> Option<&[u8]>;
+    /// The names of the interfaces served here, `describe`'s names.
+    fn interfaces(&self) -> WSeq<&str>;
+    /// The SHA-256 of what `describe(name)` gives, 32 bytes; none: it is not
+    /// served here.
+    fn digest(&self, name: &str) -> Option<&[u8]>;
+}

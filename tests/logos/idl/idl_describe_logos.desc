@@ -1,0 +1,62 @@
+<Tiny> {
+  0: 1,
+  1: [
+    <Tiny> {
+      0: "logos.idl.Describe",
+      1: [
+        <Tiny> {
+          0: "describe",
+          1: "logos.idl.Describe__describe",
+          2: <Tiny> {
+            0: 2572027353889898,
+            1: [
+              <Tiny> {
+                0: "name",
+                1: 0,
+                2: 0,
+                3: "&str",
+                4: 12065804829597054061,
+                5: 15820534627001504630
+              }
+            ]
+          },
+          3: [],
+          4: [],
+          5: "logos.lang.option.Option<&[u8]>"
+        },
+        <Tiny> {
+          0: "interfaces",
+          1: "logos.idl.Describe__interfaces",
+          2: <Tiny> {
+            0: 2553299080367871,
+            1: []
+          },
+          3: [],
+          4: [],
+          5: "logos.lang.writ.wmap.WSeq<&str>"
+        },
+        <Tiny> {
+          0: "digest",
+          1: "logos.idl.Describe__digest",
+          2: <Tiny> {
+            0: 2550838000053175,
+            1: [
+              <Tiny> {
+                0: "name",
+                1: 0,
+                2: 0,
+                3: "&str",
+                4: 12065804829597054061,
+                5: 15820534627001504630
+              }
+            ]
+          },
+          3: [],
+          4: [],
+          5: "logos.lang.option.Option<&[u8]>"
+        }
+      ]
+    }
+  ],
+  2: []
+}

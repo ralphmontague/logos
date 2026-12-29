@@ -122,6 +122,7 @@ schema Scan<C: CtrSpec> : code(..) { from: C::Key = 1, limit: u32 = 2, reverse: 
 | I7b | JIT of a pipeline document: compiled form equal to the interpreted one (results), measured against it (time) | the I7 chain compiled; the low level of the Query Engine plan |
 | I8 | Differential gate: the same command stream against Canon and Memoria/C++ | identical result documents |
 | I9 | Java (or another erased-generics) backend | per-instantiation classes behind an interface |
+| I10 | `logos.idl.Describe`: a peer asks a server for the descriptions of its interfaces by a call, and checks a kept one by its digest | DONE: stdlib/mem/core/idl/describe.logos; pass/idl_describe_logos + logos_09_idl_describe; logos_09_idl_digest (same image every way, Describe's digest pinned, include/logos/idl/describe.hpp fresh, writ_exerciser_idl_describe) |
 
 ## I1 as built
 
@@ -464,6 +465,78 @@ must outlive the borrowed view.
   `own()` agrees with the owning tree, and that range-for over `SeqRef` works for a schema and for
   an integer. Two refusals: `idl_cxx_sum_reject_visit_ref` (`Shape::Ref::visit` missing a variant)
   and `idl_cxx_sum_reject_ref_setter` (a borrowed schema has no setter).
+
+## I10 as built
+
+*Proposed by Memoria (reeve-services-design §3, 2026-12-28), `digest` included; accepted 2026-12-29.*
+
+- **Asked by a call, not at the handshake.** D6 thought of SESSION_START. Every server of interfaces
+  serves one more object instead, at the endpoint `endpoint_id_from_name("logos.idl.Describe")`, and
+  only a peer that wants to know asks. The handshake stays as it is.
+- **The interface** is in the stdlib, `stdlib/mem/core/idl/describe.logos`, package `logos.idl`:
+
+  ```
+  #[interface]
+  pub trait Describe {
+      fn describe(&self, name: &str) -> Option<&[u8]>;
+      fn interfaces(&self) -> WSeq<&str>;
+      fn digest(&self, name: &str) -> Option<&[u8]>;
+  }
+  ```
+
+  - `describe(name)` is the image `logos-idl -o` wrote of the file that exports the interface `name`
+    (its display form, as the description names it), or none when it is not served there.
+  - `interfaces()` gives the names served, in the order the server added them. Describe does not
+    list or describe itself: a peer that can call it already knows it.
+  - `digest(name)` is the SHA-256 of what `describe(name)` gives, 32 bytes, or none.
+  - A file that describes it writes only `use logos.idl; export Describe;`
+    (pass/idl_describe_logos). Its image is byte for byte the one of Memoria's own copy of the
+    trait (`runtimes/idl/describe.logos`), since the package and so the names and codes are the
+    same. Memoria can import ours.
+- **The digest's promise.** The same IDL source, through the same compiler, gives the same image.
+  The image depends on the package's names, not on the file's name, its directory or the working
+  directory. Memory left uninitialised does not reach it: the gate perturbs malloc, and valgrind
+  finds no uninitialised byte written. A new compiler may write another image of the same source,
+  for example after a change of the encoding. Then the digest differs, and a peer only fetches the
+  description again. Describe's own digest is pinned in `tests/logos/idl/describe.sha256`
+  (`657a320c…92c5` at 0.199), so such a change is made on purpose.
+- **C++.**
+  - `include/logos/idl/describe.hpp` is `logos-idl --cxx` of pass/idl_describe_logos, checked in:
+    the client `logos::idl::Describe` and the views of its three commands.
+  - `include/logos/idl/descriptions.hpp` is the server's side:
+    - `Descriptions::add(name, image)` refuses an image that is not a description naming `name`
+      (`bad_image`). The image is checked first (`check_image`), then read as version 1.
+    - `answer(command)` gives the reply document, or `no_command` for a command that is not one
+      of Describe's.
+    - `described_interfaces(image)` gives the names an image describes.
+    - The SHA-256 is computed once, at `add`.
+  - Binding it to an HRPC session (§4 of Memoria's design: the endpoint, `PARAMETERS`, `RESULT`)
+    is the interop programs' work, not this row's.
+- **Tests.**
+  - logos_09_idl_describe takes pass/idl_describe_logos as it takes every `idl_describe_*`. The
+    description equals `idl/idl_describe_logos.desc`, and its three command codes are the ones
+    the program's `make` writes.
+  - logos_09_idl_digest checks:
+    - every IDL file of the tests gives one image four ways: run again, under `MALLOC_PERTURB_`,
+      from a renamed copy in another directory, and as `logosc --emit-idl`;
+    - Describe's digest equals the pin;
+    - `describe.hpp` equals a fresh `--cxx`;
+    - `descriptions.hpp` compiles on its own with `-Werror`.
+  - writ_exerciser_idl_describe serves the store's description under two of its three names and
+    asks through the generated client over a channel of images:
+    - the names come in order;
+    - the image comes byte for byte;
+    - the digest equals `sha256sum`'s, a second producer of the number;
+    - the third name and an unknown one give none;
+    - a Release sent to Describe gives `no_command`;
+    - a cut image, a document that is no description and a name the image lacks are refused.
+  - Controls, each seen red:
+    - an image that holds an address (ASLR) fails all three comparisons;
+    - a changed pin fails;
+    - a stale header fails;
+    - a Descriptions that appends a name added twice fails the exerciser.
+- **Not here:** a Logos implementation of Describe (a Logos server would need its own images at
+  run time); Writ/Logos keeps none.
 
 ## Open
 

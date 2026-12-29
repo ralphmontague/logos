@@ -132,6 +132,9 @@ target_link_libraries(writ_exerciser_image_check PRIVATE logos_writ)
 # Walks as deep as their data, on a stack in the heap (series writ-heap-stack).
 add_executable(writ_exerciser_deep exerciser_deep.cpp)
 target_link_libraries(writ_exerciser_deep PRIVATE logos_writ)
+# ADR 0064 I10: logos.idl.Describe from C++, server and generated client.
+add_executable(writ_exerciser_idl_describe exerciser_idl_describe.cpp)
+target_link_libraries(writ_exerciser_idl_describe PRIVATE logos_writ)
 
 # Exerciser: Layer 6 (binary codec — encode/decode roundtrip)
 add_executable(writ_exerciser_codec exerciser_codec.cpp)

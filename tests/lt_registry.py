@@ -543,6 +543,13 @@ SINGLETONS = {
         T('logos_09_idl_describe',
           ['{tsrc}/idl_describe_gate.sh', '{logosc}', '{tsrc}/pass', '{tsrc}/idl'],
           'logos;pass;suite_semantic_core;tier_commit', timeout=60, env=LIB),
+        # ADR 0064 I10 — logos.idl.Describe: an IDL file gives the same image every way it is compiled, so its
+        # SHA-256 is the digest a peer checks its kept description by; Describe's own is pinned, its C++
+        # (include/logos/idl/describe.hpp) fresh, and a Descriptions answers the generated client.
+        T('logos_09_idl_digest',
+          ['{tsrc}/idl_digest_gate.sh', '{logosc}', '{tsrc}', '{src}/include',
+           '{build}/src/writ/writ_exerciser_idl_describe'],
+          'logos;pass;suite_semantic_core;tier_commit', timeout=300, env=LIB),
         # ADR 0064 I4 — THE C++ BACKEND, END TO END: logos-idl --cxx writes a header that compiles on its
         # own; a C++ client over it round-trips every command against the Logos server of the same IDL file.
         T('logos_09_idl_cxx',
