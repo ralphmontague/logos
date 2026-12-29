@@ -3,9 +3,10 @@
 // Writ's walks as deep as their data (series writ-heap-stack): below their first
 // levels they go on a stack in the heap (logos/core/heap_stack.hpp), so a document
 // 100,000 deep is copied on a thread of 64 KiB of stack; a limit in bytes
-// (stack_limit) or of depth (max_depth) refuses it as too_deep. Equality, order, hash
-// and check keep the depth of Writ/Logos (4096, where a cycle ends), their walks in
-// the heap below their first levels too. check_image's are in writ_exerciser_image_check.
+// (stack_limit) or of depth (max_depth) refuses it as too_deep. Equality, order, hash,
+// check and the binary codec keep the depth of Writ/Logos (4096, where a cycle ends),
+// their walks in the heap below their first levels too. check_image's are in writ_exerciser_image_check.
+#include <logos/writ/binary_codec.hpp>
 #include <logos/writ/clone.hpp>
 #include <logos/writ/document.hpp>
 #include <logos/writ/image_check.hpp>
@@ -97,6 +98,22 @@ int main() {
         expect(ord, "writ_order of 4000 levels: 0 with its copy");
         expect(ha == hb, "writ_hash of 4000 levels: its copy's");
         expect(chk && !past, "writ_check of 4000 levels: sound; 5000 past its depth, as Writ/Logos");
+    }
+    {   // the binary codec, 4096 levels on 64 KiB of stack; a stream of 100,000 refused
+        const auto a = chain(4096);
+        bool round = false, past = false, refused = false;
+        on_small_stack([&] {
+            auto e = binary_encode(a);
+            auto d = e ? binary_decode(e->data(), e->size()) : logos::expected<WritCtr>(std::unexpected(logos::err(ErrCode::parse_error)));
+            round = d && writ_equal(a.root(), d->root());
+            past = !binary_encode(chain(4097)).has_value();
+            std::vector<uint8_t> s;
+            for (int i = 0; i < 100000; ++i) { s.push_back(2); s.push_back(uint8_t(tc::ARRAY)); s.push_back(1); }
+            s.push_back(0);
+            refused = !binary_decode(s.data(), s.size()).has_value();
+        });
+        expect(round, "binary_encode and binary_decode of 4096 levels on 64 KiB of stack: the same value");
+        expect(past && refused, "4097 levels are not encoded, a stream of 100,000 is not decoded, as Writ/Logos");
     }
     {   // an array that holds itself: the copy holds itself
         auto d = WritCtr::make(4096).value();
