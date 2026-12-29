@@ -174,7 +174,7 @@ SINGLETONS = {
           ['{build}/src/writ/writ_exerciser_producer'],
           'writ;cpp;tier_full'),
     ],
-    'src/hrpc': [  # src/hrpc/CMakeLists.txt — fixed localhost ports, disjoint per exerciser (session 57000+, streaming 57010+, v2 57020+)
+    'src/hrpc': [  # src/hrpc/CMakeLists.txt — localhost ports the kernel picks (src/reactor/exerciser_ports.hpp)
         # ADR 0065 W6: SESSION_START schema exchange over the writ_xparity corpus's schema documents.
         T('hrpc_exerciser_session',
           ['{build}/src/hrpc/hrpc_exerciser_session', '{src}/tests/writ_xparity/cxx_images.hex'],
@@ -185,7 +185,7 @@ SINGLETONS = {
         T('hrpc_exerciser_streaming',
           ['{build}/src/hrpc/hrpc_exerciser_streaming'],
           'hrpc;cpp;tier_full'),
-        # Memoria's protocol version 2 against a raw peer (ports 57020+).
+        # Memoria's protocol version 2 against a raw peer.
         T('hrpc_exerciser_v2',
           ['{build}/src/hrpc/hrpc_exerciser_v2'],
           'hrpc;cpp;tier_full'),

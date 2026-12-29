@@ -43,6 +43,7 @@
 #include <logos/writ/clone.hpp>
 #include <logos/reactor/reactor.hpp>
 #include <logos/reactor/scheduler.hpp>
+#include "../reactor/exerciser_ports.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -52,9 +53,11 @@
 
 using namespace logos::hrpc;
 using namespace logos::reactor;
+using namespace logos::reactor::exerciser_ports;
 using logos::writ::WritCtr;
 
-static constexpr uint16_t kBasePort = 57020;
+// Listener ids (exerciser_ports.hpp), not ports: the kernel picks the ports.
+static constexpr uint16_t kBasePort = 0;
 
 #define CHECK(cond, what) do { if (!(cond)) { std::printf("FAIL %s: %s (line %d)\n", (what), #cond, __LINE__); std::exit(1); } } while (0)
 
@@ -165,7 +168,7 @@ static void test_start() {
     Reactor reactor;
     bool done = false;
     reactor.spawn([&] {
-        auto l = TcpSocket::listen_on("127.0.0.1", port).value();
+        auto l = listen_at(port).value();
         Session session(l.accept().value(), SessionSide::Server);
         session.set_channel_buffer_size(4096);
         session.set_max_concurrent_calls(7);
@@ -174,7 +177,7 @@ static void test_start() {
         CHECK(session.peer_max_concurrent_calls() == 0, "start: the raw client sent no limit");
     }, "server");
     reactor.spawn([&] {
-        auto s = TcpSocket::connect_to("127.0.0.1", port).value();
+        auto s = connect_at(port).value();
         raw_send(s, raw_start(2, 1000));
         std::vector<uint8_t> m;
         CHECK(raw_read(s, m), "start: the server's start");
@@ -211,18 +214,18 @@ static void test_start() {
 // default 64 KiB against it is 64 KiB, 4 MiB is 1 MiB.
 // ---------------------------------------------------------------------------
 static void test_defaults() {
-    const uint16_t port = kBasePort + 11;   // malformed takes +8..+10
+    const uint16_t port = kBasePort + 11;   // malformed takes ids +8..+10
     for (int variant = 0; variant < 2; ++variant) {
         Reactor reactor;
         uint64_t window = 0;
         reactor.spawn([&] {
-            auto l = TcpSocket::listen_on("127.0.0.1", uint16_t(port + variant)).value();
+            auto l = listen_at(uint16_t(port + variant)).value();
             Session session(l.accept().value(), SessionSide::Server);
             session.run();
             window = session.channel_window();
         }, "server");
         reactor.spawn([&] {
-            auto s = TcpSocket::connect_to("127.0.0.1", uint16_t(port + variant)).value();
+            auto s = connect_at(uint16_t(port + variant)).value();
             auto meta = int_record({{1, variant ? 4 << 20 : 64 << 10}, {2, 0}});
             raw_send(s, raw_frame(0, 2, 0, nullptr, nullptr, &meta));
             std::vector<uint8_t> m;
@@ -248,13 +251,13 @@ static void test_version() {
         Reactor reactor;
         std::optional<logos::hrpc::ErrCode> why;
         reactor.spawn([&] {
-            auto l = TcpSocket::listen_on("127.0.0.1", port).value();
+            auto l = listen_at(port).value();
             Session session(l.accept().value(), SessionSide::Server);
             session.run();
             why = session.failure();
         }, "server");
         reactor.spawn([&] {
-            auto s = TcpSocket::connect_to("127.0.0.1", port).value();
+            auto s = connect_at(port).value();
             raw_send(s, raw_start(1, 65536));
             std::vector<uint8_t> m;
             CHECK(raw_read(s, m), "version: the server answers with its start");
@@ -268,7 +271,7 @@ static void test_version() {
         Reactor reactor;
         bool refused = false;
         reactor.spawn([&] {
-            auto l = TcpSocket::listen_on("127.0.0.1", port + 100).value();
+            auto l = listen_at(port + 100).value();
             auto s = l.accept().value();
             std::vector<uint8_t> m;
             CHECK(raw_read(s, m) && m_type(m) == 0 && m_call(m) == 2, "version: the client's start, version 2");
@@ -276,7 +279,7 @@ static void test_version() {
             (void)raw_read(s, m);
         }, "raw-server");
         reactor.spawn([&] {
-            Session session(TcpSocket::connect_to("127.0.0.1", port + 100).value(), SessionSide::Client);
+            Session session(connect_at(port + 100).value(), SessionSide::Client);
             Scheduler::current()->spawn([&session] { session.run(); }, "reader");
             auto r = session.start();
             refused = !r && session.failure() == logos::hrpc::ErrCode::unsupported;
@@ -299,7 +302,7 @@ static void test_window() {
     uint64_t max_in_flight = 0, max_msg = 0;
     int received = 0, pushed = 0, waits = 0;
     reactor.spawn([&] {
-        auto l = TcpSocket::listen_on("127.0.0.1", port).value();
+        auto l = listen_at(port).value();
         auto s = l.accept().value();
         std::vector<uint8_t> m;
         CHECK(raw_read(s, m) && m_type(m) == 0, "window: the client's start");
@@ -330,7 +333,7 @@ static void test_window() {
         (void)raw_read(s, m);
     }, "raw-server");
     reactor.spawn([&] {
-        Session session(TcpSocket::connect_to("127.0.0.1", port).value(), SessionSide::Client);
+        Session session(connect_at(port).value(), SessionSide::Client);
         Scheduler::current()->spawn([&session] { session.run(); }, "reader");
         session.start().value();
         auto c = session.call_async(kEcho, Request::make().value(), 1, 0).value();
@@ -359,7 +362,7 @@ static void test_credit() {
     Reactor reactor;
     int popped = 0, credits = 0;
     reactor.spawn([&] {
-        auto l = TcpSocket::listen_on("127.0.0.1", port).value();
+        auto l = listen_at(port).value();
         auto s = l.accept().value();
         std::vector<uint8_t> m;
         CHECK(raw_read(s, m) && m_type(m) == 0, "credit: the client's start");
@@ -395,7 +398,7 @@ static void test_credit() {
         }
     }, "raw-server");
     reactor.spawn([&] {
-        Session session(TcpSocket::connect_to("127.0.0.1", port).value(), SessionSide::Client);
+        Session session(connect_at(port).value(), SessionSide::Client);
         Scheduler::current()->spawn([&session] { session.run(); }, "reader");
         session.start().value();
         auto c = session.call_async(kEcho, Request::make().value(), 0, 1).value();
@@ -420,7 +423,7 @@ static void test_overrun_badcredit() {
         std::optional<logos::hrpc::ErrCode> why;
         bool answered_error = false;
         reactor.spawn([&] {
-            auto l = TcpSocket::listen_on("127.0.0.1", uint16_t(port + variant)).value();
+            auto l = listen_at(uint16_t(port + variant)).value();
             auto s = l.accept().value();
             std::vector<uint8_t> m;
             CHECK(raw_read(s, m) && m_type(m) == 0, "overrun: the client's start");
@@ -441,7 +444,7 @@ static void test_overrun_badcredit() {
             while (raw_read(s, m)) {}
         }, "raw-server");
         reactor.spawn([&] {
-            Session session(TcpSocket::connect_to("127.0.0.1", uint16_t(port + variant)).value(), SessionSide::Client);
+            Session session(connect_at(uint16_t(port + variant)).value(), SessionSide::Client);
             Scheduler::current()->spawn([&session] { session.run(); }, "reader");
             session.start().value();
             auto c = session.call_async(kEcho, Request::make().value(), 1, 1).value();
@@ -467,7 +470,7 @@ static void test_limit() {
         int running = 0, max_running = 0, answered = 0;
         uint64_t max_in_flight = 0;
         reactor.spawn([&] {
-            auto l = TcpSocket::listen_on("127.0.0.1", uint16_t(port + raw_client)).value();
+            auto l = listen_at(uint16_t(port + raw_client)).value();
             Session session(l.accept().value(), SessionSide::Server);
             session.set_max_concurrent_calls(4);
             session.endpoints().add(kEcho, [&](Context&) noexcept -> Response {
@@ -482,7 +485,7 @@ static void test_limit() {
         reactor.spawn([&] {
             if (raw_client) {
                 // A peer that ignores the limit: 40 CALLs at once.
-                auto s = TcpSocket::connect_to("127.0.0.1", uint16_t(port + raw_client)).value();
+                auto s = connect_at(uint16_t(port + raw_client)).value();
                 raw_send(s, raw_start(2, 65536));
                 std::vector<uint8_t> m;
                 CHECK(raw_read(s, m) && m_type(m) == 0, "limit: the server's start");
@@ -495,7 +498,7 @@ static void test_limit() {
                 while (answered < N && raw_read(s, m)) if (m_type(m) == 3) ++answered;
                 raw_send(s, raw_frame(1, 0, 0, nullptr, nullptr, nullptr));
             } else {
-                Session session(TcpSocket::connect_to("127.0.0.1", uint16_t(port + raw_client)).value(), SessionSide::Client);
+                Session session(connect_at(uint16_t(port + raw_client)).value(), SessionSide::Client);
                 Scheduler::current()->spawn([&session] { session.run(); }, "reader");
                 session.start().value();
                 CHECK(session.peer_max_concurrent_calls() == 4, "limit: the client sees the server's limit");
@@ -526,14 +529,14 @@ static void test_malformed() {
         Reactor reactor;
         std::optional<logos::hrpc::ErrCode> why;
         reactor.spawn([&] {
-            auto l = TcpSocket::listen_on("127.0.0.1", uint16_t(port + variant)).value();
+            auto l = listen_at(uint16_t(port + variant)).value();
             Session session(l.accept().value(), SessionSide::Server);
             session.endpoints().add(kEcho, [](Context&) noexcept -> Response { return Response::ok().value(); }).value();
             session.run();
             why = session.failure();
         }, "server");
         reactor.spawn([&] {
-            auto s = TcpSocket::connect_to("127.0.0.1", uint16_t(port + variant)).value();
+            auto s = connect_at(uint16_t(port + variant)).value();
             std::vector<uint8_t> m;
             auto rq = Request::make().value();
             if (variant == 2) {
@@ -576,7 +579,7 @@ static void test_too_deep() {
     bool done = false, deep_call_refused = false, deep_push_refused = false;
     Response deep_rs, after_rs;
     reactor.spawn([&] {
-        auto l = TcpSocket::listen_on("127.0.0.1", port).value();
+        auto l = listen_at(port).value();
         Session session(l.accept().value(), SessionSide::Server);
         session.endpoints().add(kDeep, [](Context&) noexcept -> Response {
             auto rs = Response::ok().value();
@@ -594,7 +597,7 @@ static void test_too_deep() {
         session.run();
     }, "server");
     reactor.spawn([&] {
-        Session session(TcpSocket::connect_to("127.0.0.1", port).value(), SessionSide::Client);
+        Session session(connect_at(port).value(), SessionSide::Client);
         Scheduler::current()->spawn([&session] { session.run(); }, "reader");
         session.start().value();
         deep_rs = session.call(kDeep, Request::make().value()).value();   // a handler's response too deep
@@ -636,7 +639,7 @@ static void test_too_deep() {
     bool answered = false;
     int64_t depth_seen = -1;
     r2.spawn([&] {
-        auto l = TcpSocket::listen_on("127.0.0.1", uint16_t(port + 100)).value();
+        auto l = listen_at(uint16_t(port + 100)).value();
         Session session(l.accept().value(), SessionSide::Server);
         session.endpoints().add(kEcho, [&](Context& ctx) noexcept -> Response {
             logos::writ::Object o(ctx.request().get_param(keys::PARAMETERS), ctx.request().doc.holder());
@@ -648,7 +651,7 @@ static void test_too_deep() {
         session.run();
     }, "server");
     r2.spawn([&] {
-        auto s = TcpSocket::connect_to("127.0.0.1", uint16_t(port + 100)).value();
+        auto s = connect_at(uint16_t(port + 100)).value();
         raw_send(s, raw_start(2, 65536));
         std::vector<uint8_t> m;
         CHECK(raw_read(s, m) && m_type(m) == 0, "too_deep: the server's start");
@@ -682,7 +685,7 @@ static void test_caller() {
         Reactor reactor;
         bool seen = false;
         reactor.spawn([&] {
-            auto l = TcpSocket::listen_on("127.0.0.1", port).value();
+            auto l = listen_at(port).value();
             auto s = l.accept().value();
             std::vector<uint8_t> m;
             CHECK(raw_read(s, m) && m_type(m) == 0, "caller: the client's start");
@@ -705,7 +708,7 @@ static void test_caller() {
             while (raw_read(s, m)) {}
         }, "raw-server");
         reactor.spawn([&] {
-            Session session(TcpSocket::connect_to("127.0.0.1", port).value(), SessionSide::Client);
+            Session session(connect_at(port).value(), SessionSide::Client);
             Scheduler::current()->spawn([&session] { session.run(); }, "reader");
             session.start().value();
             auto rq = Request::make().value();
@@ -722,7 +725,7 @@ static void test_caller() {
         Reactor reactor;
         CallerInfo got, none;
         reactor.spawn([&] {
-            auto l = TcpSocket::listen_on("127.0.0.1", uint16_t(port + 1)).value();
+            auto l = listen_at(uint16_t(port + 1)).value();
             Session session(l.accept().value(), SessionSide::Server);
             session.endpoints().add(kEcho, [&](Context& ctx) noexcept -> Response {
                 auto ci = CallerInfo::of(ctx.request());
@@ -733,7 +736,7 @@ static void test_caller() {
             session.run();
         }, "server");
         reactor.spawn([&] {
-            Session session(TcpSocket::connect_to("127.0.0.1", uint16_t(port + 1)).value(), SessionSide::Client);
+            Session session(connect_at(uint16_t(port + 1)).value(), SessionSide::Client);
             Scheduler::current()->spawn([&session] { session.run(); }, "reader");
             session.start().value();
             auto rq = Request::make().value();

@@ -178,6 +178,14 @@ public:
     bool valid() const noexcept { return fd_ >= 0; }
     int  fd()    const noexcept { return fd_; }
 
+    // The port the socket is bound to (0 if it cannot be read): after listen_on(host, 0),
+    // the one the kernel chose.
+    uint16_t local_port() const noexcept {
+        sockaddr_in a{}; socklen_t len = sizeof(a);
+        if (fd_ < 0 || ::getsockname(fd_, reinterpret_cast<sockaddr*>(&a), &len) < 0) return 0;
+        return ntohs(a.sin_port);
+    }
+
 private:
     explicit TcpSocket(int fd) : fd_(fd) {}
     int fd_ = -1;

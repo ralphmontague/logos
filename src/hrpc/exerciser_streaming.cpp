@@ -6,13 +6,16 @@
 #include <logos/reactor/reactor.hpp>
 #include <logos/reactor/scheduler.hpp>
 #include <logos/verification/assert.hpp>
+#include "../reactor/exerciser_ports.hpp"
 
 #include <print>
 
 using namespace logos::hrpc;
 using namespace logos::reactor;
+using namespace logos::reactor::exerciser_ports;
 
-static constexpr uint16_t kBasePort = 57010;
+// Listener ids (exerciser_ports.hpp), not ports: the kernel picks the ports.
+static constexpr uint16_t kBasePort = 0;
 
 static const EndpointID kSumEndpoint = [] {
     EndpointID id{};
@@ -40,7 +43,7 @@ static void test_input_stream() {
     Reactor reactor;
 
     reactor.spawn([&]() {
-        auto listener = TcpSocket::listen_on("127.0.0.1", port).get();
+        auto listener = listen_at(port).get();
         auto conn     = listener.accept().get();
 
         Session session(std::move(conn), SessionSide::Server);
@@ -62,7 +65,7 @@ static void test_input_stream() {
     }, "server");
 
     reactor.spawn([&]() {
-        Session session(TcpSocket::connect_to("127.0.0.1", port).get(), SessionSide::Client);
+        Session session(connect_at(port).get(), SessionSide::Client);
         Scheduler::current()->spawn([&session]() { session.run(); }, "reader");
         session.start().get();
 
@@ -106,7 +109,7 @@ static void test_output_stream() {
     Reactor reactor;
 
     reactor.spawn([&]() {
-        auto listener = TcpSocket::listen_on("127.0.0.1", port).get();
+        auto listener = listen_at(port).get();
         auto conn     = listener.accept().get();
 
         Session session(std::move(conn), SessionSide::Server);
@@ -127,7 +130,7 @@ static void test_output_stream() {
     }, "server");
 
     reactor.spawn([&]() {
-        Session session(TcpSocket::connect_to("127.0.0.1", port).get(), SessionSide::Client);
+        Session session(connect_at(port).get(), SessionSide::Client);
         Scheduler::current()->spawn([&session]() { session.run(); }, "reader");
         session.start().get();
 
