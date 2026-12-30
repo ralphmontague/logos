@@ -273,8 +273,9 @@ template <> struct Wire<std::span<const uint8_t>> {
         return a->size() == 0 ? std::span<const uint8_t>{} : std::span<const uint8_t>(a->slot(0), a->size());
     }
     static logos::expected<AnyVal> make(MemHolder* h, std::span<const uint8_t> x) noexcept {
-        LOGOS_TRY(auto* a, logos::writ::ArrayU8::create(detail::arena(h), x.empty() ? 1 : x.size()));
-        for (uint8_t b : x) { LOGOS_TRY_VOID(a->push_back(b, detail::arena(h))); }
+        // One copy of the bytes, not a push_back a byte (Memoria: 1 MiB took 17.9 M
+        // instructions that way, 0.1 M this way).
+        LOGOS_TRY(auto* a, logos::writ::ArrayU8::create_from(detail::arena(h), x.data(), x.size()));
         AnyVal r; r.set_ref(a); return r;
     }
 };
