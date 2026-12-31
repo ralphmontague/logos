@@ -1,6 +1,6 @@
 # ADR 0055. Unsized pointees and places: rustc's model
 
-Status: ACCEPTED (User: «да, принимаем ADR, начинай с R0»). R0 is this text, the generator `logos_31_box_exhaustive`, the lint `logos_00_fat_kind_lint`, the squeue rows of shapes outside the generator, and the `==` fix of §R0. Open questions resolve as rustc 1.98.1 does, under the standing ruling of. The ABI may break (minor bump and `abi/logos.abi` regenerated in the same commit).
+Status: ACCEPTED (User accepted the ADR, starting with R0). R0 is this text, the generator `logos_31_box_exhaustive`, the lint `logos_00_fat_kind_lint`, the squeue rows of shapes outside the generator, and the `==` fix of §R0. Open questions resolve as rustc 1.98.1 does, under the standing ruling of. The ABI may break (minor bump and `abi/logos.abi` regenerated in the same commit).
 
 Amended (User approved adopting `ptr_metadata` and `derive(CoercePointee)` ): D7 and row R5m, the stdlib face of D2 (§Amendment: `ptr_metadata`); D5 amended (coercion by `CoerceUnsized` impl), D8 and row R4p (§Amendment: `derive(CoercePointee)`). PROPOSED; the landed rows are unchanged.
 

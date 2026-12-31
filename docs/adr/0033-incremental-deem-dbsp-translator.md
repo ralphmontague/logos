@@ -1,6 +1,6 @@
 # ADR 0033. Incremental Deem: DBSP as a translator over DPlan
 
-Status: IMPLEMENTED in every row, I0–I9 (checked; I5, the last, landed). Proposed for pair review; each row's open decision was taken by User as the row reached it. Part of the set under [0032](0032-logos-core-composition.md). Supersedes the engine design of [0013](0013-incremental-dataflow-dbsp.md) (its §3 operator table and §9 oracle equality are kept). Parent: [0031](0031-deem-core-layer.md) §3.4 ("evaluation strategy is a translator family"). User,: «сделали не то, что собирались. Инкрементность нужно продумывать заново.»
+Status: IMPLEMENTED in every row, I0–I9 (checked; I5, the last, landed). Proposed for pair review; each row's open decision was taken by User as the row reached it. Part of the set under [0032](0032-logos-core-composition.md). Supersedes the engine design of [0013](0013-incremental-dataflow-dbsp.md) (its §3 operator table and §9 oracle equality are kept). Parent: [0031](0031-deem-core-layer.md) §3.4 ("evaluation strategy is a translator family"). User found that what was built is not what was intended, and that incrementality has to be rethought from scratch.
 
 ## Problem
 

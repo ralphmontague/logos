@@ -1,16 +1,16 @@
 # ADR 0048: Memoria as data-structure algebra, Canon as inference over it
 
-Status: DRAFT. User confirmed the basis the same day («да, верна в этом приближении») and chose the first acceptance structures (OQ6). IMPLEMENTED through R25 (checked): every row R1–R25 is accepted and landed (R1–R4 … R25, each with an "as landed" section below). Open, each waiting for a use or recorded not to do: OQ42, OQ47 (DView half), OQ52, OQ55, OQ60 (`between` on the other ordered families); OQ48 falls under the float rule; `EQ_NLT` waits for a container that calls it. First committed as ADR 0047 (deem 39391d3e3, 205e23d7b); renumbered 0048 because main's 0047 is trait objects. It extends ADR 0020 §C (measures are monoids; find, rank, select, range and seek are one predicate descent) and does not restate it.
+Status: DRAFT. User confirmed the same day that the basis is right to this approximation, and chose the first acceptance structures (OQ6). IMPLEMENTED through R25 (checked): every row R1–R25 is accepted and landed (R1–R4 … R25, each with an "as landed" section below). Open, each waiting for a use or recorded not to do: OQ42, OQ47 (DView half), OQ52, OQ55, OQ60 (`between` on the other ordered families); OQ48 falls under the float rule; `EQ_NLT` waits for a container that calls it. First committed as ADR 0047 (deem 39391d3e3, 205e23d7b); renumbered 0048 because main's 0047 is trait objects. It extends ADR 0020 §C (measures are monoids; find, rank, select, range and seek are one predicate descent) and does not restate it.
 
 ## Problem
 
-User:
+User set out the roles and the goal:
 
-> Мемория — математика структур данных в Logos, упакованная в фреймворк языка. Если язык надо расширить для этого, расширяем.
-> Canon — система метапрограммирования над базовым математическим фреймворком Мемории в Logos. Строит контейнеры по их декларативным описаниям.
-> Deem — пользователь Мемории в Logos.
+- Memoria is the mathematics of data structures in Logos, packaged into the language's framework. If the language has to be extended for this, it is extended.
+- Canon is the metaprogramming system over Memoria's basic mathematical framework in Logos. It builds containers from their declarative descriptions.
+- Deem is a user of Memoria in Logos.
 
-> Нам нужно определить нашу алгебру, которая бы позволяла выражать SOTA продвинутых структур данных. И научить Canon делать в этой алгебре нормальный вывод контейнеров по заданным свойствам. У Canon, соответственно, появляется LIR, MIR и HIR. […] Мы взяли Memoria/C++ за основу, но копировать её не надо. […] В Logos мы Меморию сделаем уже совсем по другому, пойдем _явным_ образом «от математики».
+The project needs its own algebra, one that can express the state of the art in advanced data structures, and Canon has to learn proper inference of containers in this algebra from given properties. Canon accordingly gets a LIR, a MIR and a HIR. Memoria/C++ was taken as the basis, but it is not to be copied. In Logos, Memoria is built quite differently, going _explicitly_ from the mathematics.
 
 Today the algebra is implicit. Canon admits a hard-coded list of types and families:
 - **Admission lists.** The by-value column list (`canon.logos` `mode_value`), the `str` VLE tag, `ty_is_unit`, the signed-key verdict read off the first letter of the type name, `sum_key`/`ord_u64_key`/`ord_row_key`: about ten places in Canon.
@@ -117,14 +117,14 @@ A **data object** is what a container holds: a key, a value, or an element.
 - **Encoding traits.** How the type lies in a column: fixed width with its cell form, or variable width with its bytes, and an order-preserving form when the order must survive bytewise comparison.
 
   Today's six traits become instances of these two families, and the admission lists in Canon go.
-- **Full monomorphization, except Writ data** (User: «Пока что делаем полную мономорфизацию за исключением Writ-данных. Там tag dispatch уже из коробки, поэтому стирание типов сделать легко. Остальные случаи проработаем позже.»). Erasure for non-Writ types is later.
+- **Full monomorphization, except Writ data** (User decided on full monomorphization for now, except for Writ data, which has tag dispatch out of the box, so type erasure there is easy; the other cases are to be worked out later). Erasure for non-Writ types is later.
 - **Writ data is native.**
   - **As a key:** a total order across Writ tags gives `max`, compared on the zone representation without re-encoding to bytes.
   - **As a measure:** numeric tags give `sum`.
   - **As a value:** a zone lies in the leaf as VLE and is read without copy or parse.
   - **Mixed tags:** one container holds objects of different tags, with dispatch by tag (today's DView map holds one type).
   - **Deem** reads fields of Writ objects in place.
-- **Writ is not a container** (User: «Writ физически не является контейнером Мемории. Но он может быть объектом данных в таком контейнере.»). Writ derives from the same framework (D2: an ordered labelled tree; D4: its chosen encoding) and was taken from Hermes in applied form. Its type system (tags, `DView`, order, arithmetic) is a layer over that form and is re-derived here, not copied from Hermes.
+- **Writ is not a container** (User ruled that Writ is physically not a Memoria container, but a Writ value can be a data object in such a container). Writ derives from the same framework (D2: an ordered labelled tree; D4: its chosen encoding) and was taken from Hermes in applied form. Its type system (tags, `DView`, order, arithmetic) is a layer over that form and is re-derived here, not copied from Hermes.
 
 ## Instances: the check that the frame covers what exists
 
@@ -151,12 +151,12 @@ A structure that does not fit this table is a gap in the frame, to be fixed in t
 
 ## Open questions
 
-- **OQ1. Products or separate declarations. RESOLVED ** (User: «согласен»): one PRODUCT monoid. Heterogeneous measures are the componentwise product (D3); `count^σ` and BTFL's streams are products. This closes ADR 0020's open question 1.
-- **OQ2. Sum. RESOLVED ** (User: «согласен»): two INDEPENDENT traits, declared separately. `Group` (an inverse: gaps, range differences, O(1) summary updates) and `OrderedMonoid` (`x ≤ x ⊕ y`: single-path search). A count is both; a signed sum is a group only. The lattice side (max: idempotent and commutative; pruning over a partial order) is separate from the additive side, as D3's table has it.
+- **OQ1. Products or separate declarations. RESOLVED ** (User agreed): one PRODUCT monoid. Heterogeneous measures are the componentwise product (D3); `count^σ` and BTFL's streams are products. This closes ADR 0020's open question 1.
+- **OQ2. Sum. RESOLVED ** (User agreed): two INDEPENDENT traits, declared separately. `Group` (an inverse: gaps, range differences, O(1) summary updates) and `OrderedMonoid` (`x ≤ x ⊕ y`: single-path search). A count is both; a signed sum is a group only. The lattice side (max: idempotent and commutative; pruning over a partial order) is separate from the additive side, as D3's table has it.
 - **OQ3. The total order across Writ tags.** Which order between tags; numbers across integer and float tags; strings; arrays and maps (lexicographic?); null. The float order and NaN fall under the standing rule for floats: recorded for User, not decided here.
 - **OQ4. Pruning search.** In scope for the first rows, or after the single-path classes?
 - **OQ5. HIR vocabulary.** Which properties are first-class words, and what a property that no rule can satisfy reports.
-- **OQ6. Reference structures. RESOLVED ** (User: «на первом этапе нужно взять searchable symbol sequence и LOUDS»). The first acceptance cases are:
+- **OQ6. Reference structures. RESOLVED ** (User chose the searchable symbol sequence and LOUDS for the first stage). The first acceptance cases are:
   - the searchable symbol sequence (`count^σ`, rank/select/access);
   - LOUDS, an ordered tree encoded as a bit sequence whose navigation is rank/select on it.
 
@@ -273,7 +273,7 @@ As landed:
 - **Price.** Compile CPU time (user+sys), interleaved, minimum of 5 runs, with and without the two hooks: `memoria_ctr_writ_unbounded` 4.64/4.63 s, `memoria_row_index_deem` 22.07/22.79 s, `deem_dml_multimap` 5.09/5.05 s, `memoria_set` 8.13/8.20 s. That is within noise.
 - **Size.** 589 lines in `canon/mir.logos` against a budget of 450; 121 lines in `container_item.logos` (MIR error reporting, the CFG printer and the check) against a budget of 30, because the factory-side reconstruction was not foreseen; a 46-line fixture (its expectations are 79 lines) and one fail twin. No compiler or emitter change.
 
-## R3 detail (ACCEPTED, «согласен, начинай R3»; LANDED)
+## R3 detail (ACCEPTED, User agreed to start R3; LANDED)
 
 Today Canon decides little that is physical: the leaf split policy, CoW on/off, and tree assembly. Everything else is decided inside the emitters by comparing type names:
 - value or key VLE: `str_eq(ty, "str")`;
@@ -360,7 +360,7 @@ Open questions:
 - `pass/canon_lir_runtime_schema` covers four BTFL shapes: an OrdU64 map, a sum-keyed map, an OrdRow map and the u64 multimap. For each, it builds the LIR, creates the tree the way the generated family does (key code from LIR), inserts a key, and prints the LIR schema beside the live leaf's. All four agree. The expectations were written from `btfl_leaf_schema` before the run; a changed expectation fails.
 - BTSS (the bounded map and `kind node`) has no schema read-back: its leaf is formatted by the alg kernels generated from `lir_kernel_spec` itself, so the two cannot disagree. Adding a BTSS reader would test the kernel generator, not LIR.
 
-## R4 detail (DONE; accepted «согласен, начинай R4»: OQ11 and OQ12 as proposed)
+## R4 detail (DONE; accepted, User agreed to start R4: OQ11 and OQ12 as proposed)
 
 Today MIR is built by hand: `mir_of` reads the spec line and decides the family, the form, the implicit count, the searches and the column encodings in Logos code. Canon's Datalog rules (`canon.logos`) decide only the split policy, the shape plan and the stream layouts. Two more copies of one decision sit beside them: the fixed-primitive list in `canon.logos:mode_value`, `mir.logos:fixed_width` and LIR's order table. R4 moves the MIR decisions into rules over properties. Each decision then has one copy, and it is a rule.
 
@@ -471,7 +471,7 @@ Open questions:
   - `pass/memoria_row_read_in_place` compares each in-place read with the owned read: 40 rows of a bounded clustered table plus a miss and a scan, 10 rows of an unbounded one (one of them 9000 bytes), and 5 rows of a heap table over a bounded map. The expectations were written first and matched on the first run that compiled (the first draft built the heap table over an i64-keyed map, which a heap table cannot take). Control: viewing the row at the cell start instead of after its tag gives 0 of 40 equal; reverted.
   - Scope: a Deem query over a table still yields `TableRow`, and the caller reads fields through `read()` or `row()`. Field access inside the query (`e.val.qty`) is a Deem feature, not part of this row.
 
-## R6 detail (ACCEPTED, «согласен, начинай R6»: OQ17–OQ20 as proposed)
+## R6 detail (ACCEPTED, User agreed to start R6: OQ17–OQ20 as proposed)
 
 What exists (read from the code, deem e60d0cb54):
 - **Leaf:** `PkdSsrle` (`mem/bt/pkd/ssrle.logos`, `sseq.logos`), the packed SSRLE sequence at 1..8 bits per symbol: `access`, `rank_eq`/`rank_op`, `select_fw_eq`/`select_fw_op`, `plan_insert`/`plan_remove`. It is the C++ `ssrle` port.
@@ -487,7 +487,7 @@ Proposed rows, each a commit with its fixtures:
 - **Fixtures.** The first is a differential against a naive `Vec<u8>`: random inserts, removes, ranks and selects for σ ∈ {2, 4, 256}, across leaf splits and merges, under every op type. Then a `check` that the branch sums are the leaves' `Counts`, and the R6.1 refusals. As with R5, the expectations are written first.
 
 R6.1 as landed:
-- **Compiler (User, option 1, «вариант 1, делай на deem»).** The grammar has `IDENT INTEGER ;` as a container clause (the number under `INDEX`). Sema records `alphabet N` as written and appends `|alphabet=N` to the spec line only when declared, so every other spec line is byte-identical. Sema no longer judges which kinds and measures exist or a measure's arity; it records shape only, as it already did for `ops` and `value`. Canon's `cv_vocab` gives those verdicts: `unknown_kind`, `unknown_measure`, `measure_arity`. Three fail fixtures changed their text to Canon's, and one (`container_item_count_arg_fail`) now imports the handler.
+- **Compiler (User chose option 1, to be done by deem).** The grammar has `IDENT INTEGER ;` as a container clause (the number under `INDEX`). Sema records `alphabet N` as written and appends `|alphabet=N` to the spec line only when declared, so every other spec line is byte-identical. Sema no longer judges which kinds and measures exist or a measure's arity; it records shape only, as it already did for `ops` and `value`. Canon's `cv_vocab` gives those verdicts: `unknown_kind`, `unknown_measure`, `measure_arity`. Three fail fixtures changed their text to Canon's, and one (`container_item_count_arg_fail`) now imports the handler.
 - **HIR.** `kind sequence` desugars to `positional` and `alphabet(sym, σ)`; σ rides the props row. The rule: `counts(c)` is implicit and the plain count is not; the searches are `seek`, `rank` and `select` over `counts(c)`, where seek-by-position replaces positional's count searches; the symbol column encodes as `ssrle`, and `fse` excludes it. `access` is the seek; no `op(...)` words were needed.
 - **MIR/LIR.** The family is `sequence`, the column role is `symbol`, the measure instance is `Counts`, and the CFG is `{"kind":"sequence","alphabet":"σ"}`. LIR assembles as `ssrle_seq` with no key. The leaf is one SSRLE slot over σ, kernel `ssrle<σ>` (the kernel spelling carries σ; bps = ⌈log2 σ⌉ is derived by `ssrle_bps_for_alphabet`). The branch is `cnt<σ>` and `child`. Both split as BTFL.
 - **Refusals,** each a code and a fail fixture: `sequence_no_alphabet`; `alphabet_range` (σ < 2, σ > 256, or not a plain decimal; fixtures for 1 and 257); `sequence_value_column`; plus `sequence_symbol` (the symbol column is an unsigned integer) and `alphabet_kind` (`alphabet` on another kind), both added here.
@@ -523,7 +523,7 @@ Open questions:
 
 R6b (LOUDS, the staging row) follows on R6's surface: the tree is a bit sequence (σ = 2), and navigation is rank/select on it.
 
-## R6b detail (ACCEPTED, «согласен, начинай R6b»: OQ21–OQ25 as proposed)
+## R6b detail (ACCEPTED, User agreed to start R6b: OQ21–OQ25 as proposed)
 
 What exists (read from the code, deem 85bc9d2db):
 - **The inner sequence.** `logos.mem.bt.symseq` at σ = 2 has `access`, `rank`, `select`, `insert`, `remove`, `append` and `check`, each one descent. The sequence family's handle exposes the same operations.
@@ -603,7 +603,7 @@ R6b.3 as landed, the family:
   The expected text was computed by hand before the family compiled, and the first run matched it.
 - **Budget.** About +225 lines in the emitter, against 200 declared, within 1.5×. ABI preserving. R6b is complete: R6b.1–R6b.3.
 
-## R7 detail (ACCEPTED, «согласен на раздел R7 detail»; OQ26–OQ29 as proposed)
+## R7 detail (ACCEPTED, User agreed to the R7 detail section; OQ26–OQ29 as proposed)
 
 What exists (read from the code and runs, deem e09bc5ddb):
 - **Bounded families (BTSS) and a tuple key.** `container S { kind ordered_map; entry { key: (u32, i64), val: () } measure max(key); }` compiles, and the family it gets is wrong.
@@ -754,7 +754,7 @@ The `node_ncols` defect R8.2 recorded, fixed after R8.3:
 - **Fixture: `memoria_node_ncols`.** Nodes with 1 to 6 columns print their column count and metadata slots, expected by hand. The old formula gives 3 for 2 columns at `META_SLOTS` = 4 (6 slots, padded to 7). This is arithmetic; the fixture was not run against the old build.
 - **ABI.** The node header and the metadata slot positions change, so the version goes to 0.126.0. A store written before this does not open. `abi-analyze` sees one added record (`node_ncols_of_pkd`). Compiler 0. Budget: about 40 lines declared; +29/−22 in `mem/bt`.
 
-## R9 detail (ACCEPTED, «согласен, пиши R9 в ADR»; OQ34 by User, OQ35/OQ36 as proposed; LANDED, R9.1–R9.3b.2): a Deem source over a sequence (OQ20)
+## R9 detail (ACCEPTED, User agreed to writing R9 into the ADR; OQ34 by User, OQ35/OQ36 as proposed; LANDED, R9.1–R9.3b.2): a Deem source over a sequence (OQ20)
 
 What exists (read from the code, deem fb23326df):
 - **Hub traits** (`mem/core/wql/source.logos`). A Deem query binds a container class, and its columns come from the hub trait the generated family implements, not from the declaration:
@@ -820,7 +820,7 @@ R9.2 as landed:
 - **Budget.** +89 in the emitter against about 80, plus the gate (+35 lines of test script). ABI preserving. Compiler 0.
 
 R9.3a as landed (the sequence; the vector and the descent gate are R9.3b):
-- **Split with main** (User: «делаем (а), но договоритесь с main, кто что делает»). Main wrote the compiler side (4c071bd61, kSemaVersion 10). It covers `agg <rel>.<col> count = <fn> [exact];` → natspec `` `<col> count <fn>%<ret-ty> `` last before `;`, and `op <rel>.(<c1>, <c2>) eq = <fn>;` → op column `c1+c2`, along with the collect-time refusals. Deem wrote the reader, the planner and the emitter.
+- **Split with main** (User chose (a), with the split of work to be agreed with main). Main wrote the compiler side (4c071bd61, kSemaVersion 10). It covers `agg <rel>.<col> count = <fn> [exact];` → natspec `` `<col> count <fn>%<ret-ty> `` last before `;`, and `op <rel>.(<c1>, <c2>) eq = <fn>;` → op column `c1+c2`, along with the collect-time refusals. Deem wrote the reader, the planner and the emitter.
 - **Reader** (`plan_walker.logos`, `register_native_rels`). Every section ends at the backtick. Before this, a `size`'s `%<ret-ty>` swallowed the agg section, so it compiled silently and never registered. Each agg section registers on the rel and is traced as `count reporter on <col>   (<fn>)`. `logos_09_source_agg_natspec` now asserts that the plan line appears both with and without a `size`.
 - **Planner.**
   - `plan_agg_reporter` takes a grouped query when all of these hold: one source, a literal key, `count()` alone with no argument and no `having`, one `==` on the agg column, and at most one lower and one upper bound on the order column (`<` and `>` are made inclusive).
@@ -861,7 +861,7 @@ R9.3b.2 as landed (the keyless count; R9 closes):
   - `logos_09_seq_access_path` counts the plans: vector keyless 4, sequence keyless 2, keyed 1, the value filter folded 1.
 - **Budget.** `wql` +5 lines of code, the emitter +22. Compiler 0 on deem's side. ABI additive.
 
-## R10 detail (ACCEPTED, «согласен, начинай R10»; OQ37–OQ40 as proposed): a Deem source over a tree (OQ25)
+## R10 detail (ACCEPTED, User agreed to start R10; OQ37–OQ40 as proposed): a Deem source over a tree (OQ25)
 
 What exists (read from the code, deem e8c8b9496):
 - **The tree** (`mem/bt/louds.logos`, R6b). LOUDS over `symseq` at σ = 2: `B = 1 0`, then `1^d 0` per node in BFS order. Node v is the v-th 1, and its block starts at `select0(v) + 1`.
@@ -970,7 +970,7 @@ R10.2 as landed (R10 closes):
   - Its parts in this ADR are R6b (LOUDS), R8 (labels) and R10 (a Deem source over a tree).
   - It becomes a row after R10, when there is a use.
 
-## R11 detail (ACCEPTED, «согласен, начинай R11»; OQ42–OQ45 as proposed): a multiscale count tree as the planner's filter statistic (OQ41)
+## R11 detail (ACCEPTED, User agreed to start R11; OQ42–OQ45 as proposed): a multiscale count tree as the planner's filter statistic (OQ41)
 
 What exists (read from the code, deem 2c636adf4):
 - **The join cost model** (`wql/join_cost.logos`, ADR 0024 S4k). It counts row events over a left-deep nest (SCAN 2, BUILD 4, PROBE 1, RESCAN 2, PIN 1 per row).
@@ -1108,7 +1108,7 @@ R11.3 as landed:
 - **Found and fixed on the way (its own commit).** `order by` was an O(n²) insertion sort in the generated code: the fixture's two 60000-row answers took 17 s each. It is now a bottom-up merge sort of a permutation, with the same total comparison, so the result is the same; `join_order_gate.sh`'s sensor was re-aimed.
 - **Budget.** `wql` 128 lines of code against about 120. Emitter +73 for the source forms and the reporter fns. Compiler: main's 40028876e. ABI preserving.
 
-## R12 detail (ACCEPTED, User «согласен, пиши R12: статистика для ordered_map», «согласен, начинай R12»): the R11 statistic on an ordered map
+## R12 detail (ACCEPTED, User agreed to writing R12, the statistic for ordered_map, then to starting R12): the R11 statistic on an ordered map
 
 What exists after R11:
 - The statistic: `statistics (c…)` is judged by Canon (`cv_vocab`), rides the facts, the MIR and the CFG document, and is emitted by `emit_btvec_statistics`. The vector family only; Canon refuses it on any other kind (`statistics_kind`).
@@ -1177,7 +1177,7 @@ R12.2 as landed (emitter, +83 −18 against about 120):
   - A `parse_expr` of a comma list (`"a, b"`) yields an empty blob. The enclosing `quote_item!` was then dropped without an error: the only trace was the log line `blob[0] empty`, and the build stayed green until a caller looked for the dropped methods. Since 7830f6913 a failed parse or splice is a compile error.
 
 
-## R13 detail (User «согласен, пиши R13: OQ49»; «согласен, начинай R13»; LANDED): an exact key-range count on the ordered map
+## R13 detail (User agreed to writing R13 for OQ49, then to starting R13; LANDED): an exact key-range count on the ordered map
 
 What exists:
 - The fixed-width map's b+tree already carries subtree counts. `seek(i)` lands by ordinal, and `rank_of(key)` is one descent that returns the number of entries before `key` (`bt_descend_rank`). So OQ49 needs **no new measure**: the count of keys in [lo, hi] is `rank_of(hi + 1) − rank_of(lo)`, two descents with no rows. At hi = the key type's maximum, the upper term is `size()`.
@@ -1234,7 +1234,7 @@ R13.2 as landed (emitter +56 against about 30, past 1.5×, reported before the c
   - a changed expectation (`u64 eq max: 2`) fails the run.
 - No existing expectation moved. ABI unchanged (generated families and private wql fns only).
 
-## R14 detail (PROPOSED, User «согласен» after R13): an exact key-range count on the multimap
+## R14 detail (PROPOSED, User agreed after R13): an exact key-range count on the multimap
 
 What exists:
 - The BTFL multimap (`kind multimap`, two streams, u64 key and u64 value) projects `rel entry(key, val)`, one row per (key, value) pair. Its source declares `op entry.key eq/ge/le … exact` and `size entry`. It declares no `order` and no `agg`.
@@ -1310,7 +1310,7 @@ R15.1 as landed (wql +3 −1 against about 5; fixture 47 lines against about 60;
 - Controls: with the fallback restored, both the fixture and the gate fail (compile error); a changed expectation (`all: 999`) fails the run.
 - Census: the fixture is in the glob half (`deem_` name). The plan-ground census re-derived +2 on each of query output, `already a buffer`, group frame, accumulator, refused door and the `aggregate` first reason, and 304 → 305 fixtures. No door.
 
-## R16 detail (ACCEPTED, User «согласен, начинай R16»; OQ55 as proposed): the R11 statistic on the multimap (OQ53)
+## R16 detail (ACCEPTED, User agreed to start R16; OQ55 as proposed): the R11 statistic on the multimap (OQ53)
 
 What exists after R14/R15:
 - The multimap's source is `entry(key, val)`. It has two u64 columns and `order entry = key`, and its exact key-range reporter is R14's `agg entry count`. A `count()` and a join position filtered on `key` alone are priced exactly.
@@ -1380,7 +1380,7 @@ Open questions:
 - Found on the way: a hazard that is not a defect of this row. `Ident::new(s)` keeps `s`'s pointer and has no lifetime, so `Ident::new(bf_name(..).as_str())` compiles and dangles. My first draft did that, and the planner printed the estimate member as `D4}   t_Hs…`. Fixed by binding the String. A grep of stdlib for `Ident::new(<call>(..).as_str())` finds no other site.
 - **OQ56** (recorded, not decided): the multimap handle now has an inherent `size()` that counts rows (`count(1)`), while its `Ctr::size()` (the uniform plane, `&dyn Ctr`) counts keys (`count(0)`). An ordered map's two agree. Proposed: make `Ctr::size` count rows too, in a row of its own, after a census of its `dyn Ctr` callers (one today, `memoria_example_multimap`'s `report`). Superseded by R17, which checks the C++ floor and proposes the opposite.
 
-## R17 detail (ACCEPTED, User «согласен»; LANDED): one meaning for the multimap's `size()` (OQ56)
+## R17 detail (ACCEPTED, User agreed; LANDED): one meaning for the multimap's `size()` (OQ56)
 
 **Defect.** R16.2 put an inherent `size()` that counts rows (`count(1)`) on the multimap handle, but only when a `statistics` clause is declared, because `emit_ctr_statistics` calls `self.size()` for the population size before `analyze()` (`zh_est`). Without the clause, `h.size()` resolves to `Ctr::size`, which counts keys (`count(0)`). So the same call on the same family returns keys or rows depending on a clause about planner statistics. OQ56 recorded the split as a mismatch between two surfaces. It is worse than that: one surface, and its meaning depends on an unrelated declaration.
 
@@ -1416,7 +1416,7 @@ Open questions:
 - **OQ42, OQ52, OQ55** wait for a use; **OQ43, OQ45** are answered no.
 - **`EQ_NLT`** (C++ `SeqOpType`): `select_fw_eq_nlt` returns the earlier of the rank-th `== s` and the rank-th `< s`. In `~/cxx/memoria` it is called only inside `core/packed` (the SSRLE sequence and the datatype buffer); no container calls it. Logos's `SeqOp` stays without it until a container needs it.
 
-## R18 detail (ACCEPTED, User «согласен на OQ46, согласуй правку разбора с main»): a tuple key's components as statistic columns (OQ46); LANDED
+## R18 detail (ACCEPTED, User agreed to OQ46, with the parser change to be agreed with main): a tuple key's components as statistic columns (OQ46); LANDED
 
 **Today.** A tuple-keyed ordered map (`key: (A, B)`, R7) is the `{N}Raw` byte-key map plus a typed wrapper (`emit_rowkey_surface`) and its source (`emit_rowkey_source`: rel `entry(key, val)`, `key` one column of the tuple type, `order entry = key`, `unique entry = key`, no `estimate`, no `agg count`). Canon refuses `statistics (key)` on it (`ERR_STATISTICS_TYPE`: a statistic column is an integer; fixture `container_statistics_tuple_key_fail`). The rowkey path passes `""` as statistics and returns before the `emit_ctr_statistics` call.
 
@@ -1456,7 +1456,7 @@ Open questions:
   - Tk's `key_1_at` reading component 0: the estimates go wrong ("BAD" on two boxes) and so do the quantiles (fixture red).
 - ABI: `git diff abi/` empty. Store ledger mem.bt 2778 → 2791 (the fixtures' calls).
 
-## R19 detail (User «согласен, пиши OQ57»): the leading component of a tuple key as an access path (OQ57)
+## R19 detail (User agreed to writing OQ57): the leading component of a tuple key as an access path (OQ57)
 
 **Today.** A tuple-keyed ordered map's source (`emit_rowkey_source`) declares `op entry.key eq/ge/le` on the whole key only. A filter on a component (`x.key.0 == a`) is priced by the R18 statistic, but the plan scans: `plan_narrow_rel` reads the column with `pw_field_col`, which for `x.key.0` gives the name `0`, no column of the rel, so the rule is `AR_SCAN_FOREIGN`.
 
@@ -1493,7 +1493,7 @@ Open questions:
   - `row_prefix_end` without the increment: the fixture goes red.
 - Store ledger mem.bt 2791 → 2797 (the fixture's calls).
 
-## R20 detail (User «согласен, пиши OQ58»): a compound prefix of a tuple key as an access path (OQ58)
+## R20 detail (User agreed to writing OQ58): a compound prefix of a tuple key as an access path (OQ58)
 
 **Today.** R19 narrows `x.key.0 <cmp> a`. In `key.0 == a && key.1 >= b` the planner tries each conjunct alone (ADR 0026 F1), lands on R19's `key.0 eq` and keeps `key.1 >= b` as a filter over every row of `a`. The pair op of R9.3 (`op <rel>.(c1, c2) eq`, carried as `c1+c2`, taken by `plan_pair_op`) takes only two plain columns and only `eq`.
 
@@ -1528,7 +1528,7 @@ An empty `succ` (all-`FF` prefix) means the end of the map, as in R19.
   - `ge` built as `[p01, succ(p01))`: the fixture goes red.
 - Store ledger mem.bt 2797 → 2803. ABI unchanged (no new symbol).
 
-## R21 detail (User «согласен, пиши OQ59»): a two-ended range as an access path (OQ59)
+## R21 detail (User agreed to writing OQ59): a two-ended range as an access path (OQ59)
 
 **Today.** An op answers one bound: `eq`, `ge` or `le` (`gt`/`lt` through `ge`/`le` and a kept filter). In `lo <= key <= hi` the planner (ADR 0026 F1, `plan_narrow_rel`) narrows by one conjunct and keeps the other as a filter, so `key >= lo` walks from `lo` to the end of the map and filters every row after `hi`. The same holds for `key.0` (R19) and for `key.1` under `key.0 == a` (R20, "Not in this row"). R13's count reporter already takes both ends; a walk does not.
 
@@ -1568,9 +1568,9 @@ An empty `succ` (all-`FF` prefix) means the end of the map, as in R19.
 
 ## After R21: `between` on the other ordered families
 
-- **OQ60** (recorded, User «запиши как OQ60 и не делай»; waits for a use): `op … between` on the families R21 left out: the u64 multimap (`emit_btfl_family`: `[seek_key(lo).rank, e(hi))`, the rows from R14's `mmbefore`), the bytes-keyed BTFL map, the str-keyed cow map, the sequences' `row.pos` (symseq, btvec). Each needs only a wrapper and its op lines; `plan_pair_op` takes `between` on any declared column. Today `lo <= c <= hi` there walks from one bound to the end of the container and filters the rest: the right rows, priced by the tail instead of the range. No query in the corpus reaches that cost, and C++ Memoria offers no `between` either (a seek and a hand-written stop), so the floor holds. Not taken now: no consumer, results unchanged.
+- **OQ60** (recorded, User asked to record it as OQ60 and not to do it; waits for a use): `op … between` on the families R21 left out: the u64 multimap (`emit_btfl_family`: `[seek_key(lo).rank, e(hi))`, the rows from R14's `mmbefore`), the bytes-keyed BTFL map, the str-keyed cow map, the sequences' `row.pos` (symseq, btvec). Each needs only a wrapper and its op lines; `plan_pair_op` takes `between` on any declared column. Today `lo <= c <= hi` there walks from one bound to the end of the container and filters the rest: the right rows, priced by the tail instead of the range. No query in the corpus reaches that cost, and C++ Memoria offers no `between` either (a seek and a hand-written stop), so the floor holds. Not taken now: no consumer, results unchanged.
 
-## R22 detail (User «делать»): a user type as a key (OQ27)
+## R22 detail (User decided to do it): a user type as a key (OQ27)
 
 **Today (run,, logosc 0.144.0+deem-g75b128af).** A tuple key with a struct component is refused (`key_order`, R7). A bare struct key is not: `container S { kind ordered_map; entry { key: Foo, val: u64 } … }` compiles, Canon takes the non-scalar column as variable width and builds a `&str`-keyed map, and the errors appear in emitted code (`expected &str, got Foo`; `no field a on type &str`). Over-acceptance with the error in the wrong place.
 
@@ -1601,7 +1601,7 @@ An empty `succ` (all-`FF` prefix) means the end of the map, as in R19.
 - **Budget: 120, landed +219 −38 in stdlib plus the 107-line derive (2.7×).** Over by three things the detail did not foresee: the facts must be asked in the handler, not in Canon (the spec plumbing, ~40); the family lives in `logos.gen`, so the key is named from its package through the CFG document and the MIR check (~45); the tuple-only component ops had to be split from the whole-key ones in the rowkey source (~40). Reported to User.
 - Store ledger mem.bt 2810 → 2818 (the fixture's store). ABI +1 symbol, no break.
 
-## R23 detail (option A, User «(A). И по остальным пунктам -- делать»): a float key as data
+## R23 detail (option A; User chose (A) and decided to do the remaining items too): a float key as data
 
 What exists:
 - `F64Data`/`F32Data` (`logos.lang.num.float`): `Ord` by `f64_data_key`/`f32_data_key` (PostgreSQL data semantics: all NaNs one value and last, −0.0 == +0.0), `Eq`/`Hash` by `*_canon_bits`. No `RowKey`.
@@ -1648,7 +1648,7 @@ Rows, each a commit with its fixtures:
 - Control: the zhist key switched to the raw bits makes the first range's estimate miss (`BAD`).
 - Budget: about 40, landed +71 −13 (1.45×). The non-tuple estimate wiring was not in the detail. R23 in all: about 110 planned, about 111 landed. ABI +2 symbols, no break. Store ledger mem.bt 2825 → 2831.
 
-## R24 detail (OQ36, User «по остальным пунктам — делать»): the sequence and the vector as Deem DML targets
+## R24 detail (OQ36, one of the remaining items User decided to do): the sequence and the vector as Deem DML targets
 
 What exists:
 - A DML statement is a query plus a write (`logos.std.wql.dml`). The handler (`wql.logos`, `deem_dml`) picks the write by the target's natspec. A unique `key` gives `DmlMap` (insert/upsert/delete/update by key). Otherwise it is `DmlBag` (by (key, val) pair). `crewrite::core_desugar_dml` sets the query's head: delete → `e.key` or `(e.key, e.val)`; update → old and new key and value.
@@ -1696,7 +1696,7 @@ Fixtures:
 - Controls (both red): `dml_fits` always true makes the over-σ insert abort; a set that inserts one position too far moves the stdout.
 - Budget: R24 about 185 planned, landed +225 −6 in stdlib (R24a +198 −6, R24b +27), 1.2×. ABI unchanged. Store ledger mem.bt 2836 → 2841.
 
-## R25 detail (OQ39, User «по остальным пунктам — делать»): the tree as a Deem DML target
+## R25 detail (OQ39, one of the remaining items User decided to do): the tree as a Deem DML target
 
 What exists:
 - The tree's source is `rel edge(parent, child)`, and the labelled tree's is `rel edge(parent, child, label)`, both `order edge = child` (R10). A node id is its BFS rank (OQ22). The root is no child, so it has no row (OQ37).

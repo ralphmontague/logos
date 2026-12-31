@@ -220,8 +220,8 @@ topic.)
   green over memoria store (existing ADR-0017 gate tests as the suite).
 - ~~M5 — SWMR lite (`lite_raw` → mapped)~~ — NOT NOW (user, 2026-07-10): when
   SWMR lands it is built DIRECTLY ON FIBERS, without mmap (io_uring-era file
-  I/O per the concurrency model). Current goal ends at M4: базовая Мемория +
-  полная интеграция с инкрементным Deem.
+  I/O per the concurrency model). Current goal ends at M4: basic Memoria +
+  full integration with incremental Deem.
 
 ### 2.4 No compilation firewall (user, 2026-07-10)
 
@@ -254,7 +254,7 @@ module boundary itself. Everything else is direct, monomorphized calls.
    BOTH u64 (lite/everyday) AND UID256 profiles will exist. Profile =
    WritStatic config value; the same container source instantiates per
    profile (the mbt cross-product becomes a metaprog loop).
-3. **NO byte compatibility with C++ Memoria — «ломаем всё»**. The C++ side is
+3. **NO byte compatibility with C++ Memoria — breaking everything is allowed**. The C++ side is
    a semantics reference only; formats, layouts, hashes are free to diverge.
 4. **Threads only for now** (mutex-based, ThreadsMemoryStore analog); the
    fibers variant comes when the pinned-fiber runtime matures.

@@ -1,6 +1,6 @@
 # ADR 0032. Logos Core: Rust-core, Deem, Writ and Hest as one language
 
-Status: PROPOSED for pair review (2026-10-10). Umbrella ADR of the set 0032-0038. Nothing here is implemented. Direction set by Victor, 2026-10-10: «Logos Core = Rust + Deem + Writ + Hest (+ Conan + Memoria, но это уже не такая органическая часть ядра). Основное направление сейчас -- это инкрементность в Deem и полная притирка компонентов Core друг к другу. Нужно будет добавить object capabilities и effects. Подтянуть или сделать выгрузку в z3/ccv5/etc. Сделать интеграцию с Lean.» ("Conan" = Canon, "ccv5" = cvc5.)
+Status: PROPOSED for pair review (2026-10-10). Umbrella ADR of the set 0032-0038. Nothing here is implemented. Direction set by Victor, 2026-10-10: Logos Core is Rust + Deem + Writ + Hest, plus Canon and Memoria, which are a less organic part of the core. The main direction now is incrementality in Deem and making the Core components fit each other fully. Object capabilities and effects are to be added; export to z3, cvc5 and the like is to be brought in or built; Lean is to be integrated.
 
 ## Context
 

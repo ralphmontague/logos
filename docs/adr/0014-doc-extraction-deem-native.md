@@ -10,7 +10,7 @@
 
 ## 0. Context
 
-We want a documentation-extraction tool of the javadoc/rustdoc class — "но помощнее". The thesis of "помощнее" is concrete and is the whole reason this is an ADR and not a script: **API documentation is a relational, incrementally-maintained dataset, not a tree-walk over one file.** javadoc/rustdoc hardcode every cross-reference (implementors, used-by, trait-method resolution, reachability of the public surface) as ad-hoc renderer passes. We already own the two subsystems that turn those passes into declarative one-liners: **Deem** (Datalog, ADR 0012) and the **incremental engine** (DBSP, ADR 0013). So the tool is: **extract → Writ facts (EDB) → Deem cross-reference relations (IDB) → serialize a resolved doc model (`docs.json`)**. Rendering is out of scope — `logos-site` consumes `docs.json`.
+We want a documentation-extraction tool of the javadoc/rustdoc class, but a more powerful one. The thesis of "more powerful" is concrete and is the whole reason this is an ADR and not a script: **API documentation is a relational, incrementally-maintained dataset, not a tree-walk over one file.** javadoc/rustdoc hardcode every cross-reference (implementors, used-by, trait-method resolution, reachability of the public surface) as ad-hoc renderer passes. We already own the two subsystems that turn those passes into declarative one-liners: **Deem** (Datalog, ADR 0012) and the **incremental engine** (DBSP, ADR 0013). So the tool is: **extract → Writ facts (EDB) → Deem cross-reference relations (IDB) → serialize a resolved doc model (`docs.json`)**. Rendering is out of scope — `logos-site` consumes `docs.json`.
 
 ### 0.1 What is ALREADY built (do not rebuild)
 
@@ -89,7 +89,7 @@ Container layout: one root map with arrays `items`, `impls`, `sig_mentions`. `--
 
 ---
 
-## 3. Cross-references as Deem rules (IDB — this is the "помощнее")
+## 3. Cross-references as Deem rules (IDB — this is the "more powerful" part)
 
 Sketch (Deem/WQL surface; final syntax per ADR 0012). Each is a relation the serializer queries to enrich items; none is renderer code.
 
@@ -175,7 +175,7 @@ Output: a single `docs.json`. Everything downstream (HTML, sidebar, search, styl
 
 ## 6. Incremental rebuild (DBSP tie-in — deferred capability, designed-for now)
 
-Because the EDB is per-file Writ fact tables and the cross-refs are Deem relations, an edit to one source file is a **±delta batch** over `DocItem`/`DocImpl`/`DocSigMention` for that file only. Feed it to the ADR 0013 incremental engine → it re-derives only the affected `implementors`/`used_by`/`reachable_pub` rows → `docs.json` regenerates from the maintained relations without a full re-walk. `logosc --version` stamp already forces full rebuild on toolchain change (`cmd.logos:104`). The first slice runs the **batch** Deem regime (queue-2 interpreter); the incremental regime is a drop-in third execution mode (ADR 0013 §1.6) once mature — no schema or rule change required. [2026-10-11: the shipped slices use no Deem — `tools/docgen/docgen.logos` folds `implementors`/`undocumented` in plain Logos; the queue-2 interpreter and the ADR 0013 engine were deleted at P5 (e1dd0ac5e).] **This is the headline "помощнее": doc rebuilds are O(delta), which rustdoc cannot do.**
+Because the EDB is per-file Writ fact tables and the cross-refs are Deem relations, an edit to one source file is a **±delta batch** over `DocItem`/`DocImpl`/`DocSigMention` for that file only. Feed it to the ADR 0013 incremental engine → it re-derives only the affected `implementors`/`used_by`/`reachable_pub` rows → `docs.json` regenerates from the maintained relations without a full re-walk. `logosc --version` stamp already forces full rebuild on toolchain change (`cmd.logos:104`). The first slice runs the **batch** Deem regime (queue-2 interpreter); the incremental regime is a drop-in third execution mode (ADR 0013 §1.6) once mature — no schema or rule change required. [2026-10-11: the shipped slices use no Deem — `tools/docgen/docgen.logos` folds `implementors`/`undocumented` in plain Logos; the queue-2 interpreter and the ADR 0013 engine were deleted at P5 (e1dd0ac5e).] **This is the headline "more powerful" claim: doc rebuilds are O(delta), which rustdoc cannot do.**
 
 ---
 
@@ -239,7 +239,7 @@ Non-obvious findings (worth keeping — they cost iterations):
 
 Known slice-1 gaps (fast-follows, not blockers): struct/enum/trait/field/variant items have empty `src_file` (only FunctionView exposes `source_file()`); function `src_file` is an absolute path (normalise to repo-relative in the `lforge doc`/json step); trait per-method items not yet emitted (the `implementors` edge is — via `impls`); generic type-parameter lists are not yet rendered in signatures (`enum Option`, not `enum Option<T>`).
 
-**Amendment 2026-07-06 — `kind: "macro"`.** The original emitter skipped `is_macro_hook()` fns entirely, which made the highest-leverage user surface — `deem!{}`/`trama!{}`/`schema_catalog!{}` — invisible in docs.json ("непонятно, какая функция отвечает за trama! и deem!"). Fixed: macro-hook fns now emit as `kind:"macro"` items (`signature: "macro <name>!"`), and they bypass the wql-internal package filter (the macro is the only consumer surface of those packages; everything else there stays excluded). Additive per the spec's §4 rule — no `schema_version` bump.
+**Amendment 2026-07-06 — `kind: "macro"`.** The original emitter skipped `is_macro_hook()` fns entirely, which made the highest-leverage user surface — `deem!{}`/`trama!{}`/`schema_catalog!{}` — invisible in docs.json (there was no way to tell which function implements trama! and deem!). Fixed: macro-hook fns now emit as `kind:"macro"` items (`signature: "macro <name>!"`), and they bypass the wql-internal package filter (the macro is the only consumer surface of those packages; everything else there stays excluded). Additive per the spec's §4 rule — no `schema_version` bump.
 
 ---
 

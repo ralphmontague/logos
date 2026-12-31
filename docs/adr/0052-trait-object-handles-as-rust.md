@@ -1,6 +1,6 @@
 # ADR 0052. Trait-object handles: Rust's representation everywhere
 
-Status: ACCEPTED (proposed the same day; GO for R1–R4 the same day, Q1 and Q2 decided by User the same day, see §Open questions). R0 is this text. User: «Сделай всё, как в Rust» — trait-object handles get Rust's representation everywhere. Open questions resolve as rustc 1.98.1 (`--edition 2024`) does, under the standing ruling of. The two questions in §Open questions were scope questions, not "what does Rust do"; both are decided.
+Status: ACCEPTED (proposed the same day; GO for R1–R4 the same day, Q1 and Q2 decided by User the same day, see §Open questions). R0 is this text. User asked for everything to be as in Rust: trait-object handles get Rust's representation everywhere. Open questions resolve as rustc 1.98.1 (`--edition 2024`) does, under the standing ruling of. The two questions in §Open questions were scope questions, not "what does Rust do"; both are decided.
 
 The language does not change for a program that rustc accepts. Layouts change (D3, D5, D8), and so do the run results of the programs that are wrong today (§Problem).
 
@@ -141,7 +141,7 @@ Each step lands as its own commit (or one commit per named cause), gated per com
 | R1 | – (facts) | – | the generator's axes gain the population of §Problem; the failing set is measured and written to `failures.ledger`. A W-row's hand fixture lands with the step that closes it (a red fixture in the tree would make every gate red), its sign checked with that step's fix reverted |
 | R2 | D2 | W1 | the align-16 rows of R1 agree; `pass/a52_*_align16` green and valgrind-clean |
 | R3 | D4 | W2, W3, W4, W12, W13 | the fixtures of those rows agree; generator raw-pointer and Weak rows close |
-| R3b | D4 (nested tail) | – (`Rc<S<dyn Tr>>`, User «как в Rust») | `Rc`/`Arc`/`Weak`/`Box` of a struct whose tail is a `dyn`-tail struct, at depth 1 and 2, agree with rustc; valgrind-clean |
+| R3b | D4 (nested tail) | – (`Rc<S<dyn Tr>>`, as in Rust per User) | `Rc`/`Arc`/`Weak`/`Box` of a struct whose tail is a `dyn`-tail struct, at depth 1 and 2, agree with rustc; valgrind-clean |
 | R4 | D3 | – (layout) | `size`/offset fixture equal to rustc (`val_off 16`); dead Rc/Arc arms deleted; ABI regen + minor bump |
 | R5a | D5 (traits) | – | `ops.logos` declares `Fn: FnMut: FnOnce` with `Output` on `FnOnce` only, as `core::ops`; the 10 test files that implement an Fn-family trait by hand implement the whole chain, each checked against rustc with `#![feature(unboxed_closures, fn_traits)]` (its twin spelled `Fn<(A,)>` and `extern "rust-call"`) and keeping its own expectation; no other program changes verdict (generator unchanged) |
 | R5d | D7 | – | the spelling is refused with the hint (a fail fixture, its control the build before R5d); the 32 test files rewritten, each still passing (or failing) with its own expectation |

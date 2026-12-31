@@ -3,7 +3,7 @@
 Status: ACCEPTED as a RISK REGISTER entry (user, 2026-07-11). The feature ships
 and stays (DIVERGENCES.md §A14); this ADR records the hazard it carries into
 stabilization, the mitigations to evaluate, and the rollback shape if none
-suffice. «Пока же, живем с тем, что сделали.» Date: 2026-07-11.
+suffice. For now, the project lives with what was built. Date: 2026-07-11.
 
 ## 1. Context
 
@@ -58,7 +58,7 @@ the moment two compilations can disagree about the impl set:
 
 Memoria itself is the benign case that motivated the feature: there,
 "implementing the FSE contract densifies your arrays" is the DESIRED
-semantics, everything is in-tree, and the pre-release rule («ломаем всё»)
+semantics, everything is in-tree, and the pre-release rule (breaking anything is allowed)
 holds. The hazard activates at stabilization: external clients, binary
 modules with N−1 compatibility windows, and per-slot installs (ADR versioning
 scheme) all assume a type's identity pins its layout.

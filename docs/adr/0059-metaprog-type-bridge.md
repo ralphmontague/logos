@@ -1,6 +1,6 @@
 # ADR 0059. Metaprog type bridge: metaprograms see the program's types, not their spellings
 
-Status: ACCEPTED (User). PROPOSED (deem, v3: rationales reframed on C++26 P2996 / Zig comptime per User), compiler-side review: main, folded in (handles as intern indices, PARAM kind, raw visibility, `type_of_node` on type nodes only, `#ty` as tokens, `has_impl` folded into `has_trait`, budgets, census row); for User. User: «метапрограммы имеют доступ ко всей информации о программе, включая типы; если не имеют — это недоработка»; (a)+(b) approved, high priority. Split agreed with main: compiler rows are main's, stdlib migration rows are deem's. The ABI may break: a minor bump, with `abi/logos.abi` regenerated in the implementing row's commit.
+Status: ACCEPTED (User). PROPOSED (deem, v3: rationales reframed on C++26 P2996 / Zig comptime per User), compiler-side review: main, folded in (handles as intern indices, PARAM kind, raw visibility, `type_of_node` on type nodes only, `#ty` as tokens, `has_impl` folded into `has_trait`, budgets, census row); for User. User ruled that metaprograms have access to all information about the program, types included, and that any lack of it is a defect; (a)+(b) approved, high priority. Split agreed with main: compiler rows are main's, stdlib migration rows are deem's. The ABI may break: a minor bump, with `abi/logos.abi` regenerated in the implementing row's commit.
 
 ## Problem
 

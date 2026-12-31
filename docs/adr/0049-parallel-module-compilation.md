@@ -1,6 +1,6 @@
 # ADR 0049: parallel compilation of a module
 
-Status: ACCEPTED. User: «Компиляцию модулей нужно распараллеливать», then «Да, делай ADR, начинай с ThinLTO». R0 is this text. R1 (codegen units with ThinLTO) DONE. The language does not change. Run results stay the same, and only the object layout of an archive changes (R1). Open questions resolve as rustc does.
+Status: ACCEPTED. User asked for module compilation to be parallelized, then for this ADR, starting with ThinLTO. R0 is this text. R1 (codegen units with ThinLTO) DONE. The language does not change. Run results stay the same, and only the object layout of an archive changes (R1). Open questions resolve as rustc does.
 
 ## Problem
 
@@ -135,7 +135,7 @@ Mono and sema stay serial until a measurement says otherwise. Each step records 
     - symlink `build/lib/logos/liblstdlib*.a` into `build-tsan/lib/logos/`, or the dispatch JIT misses the runtime symbols;
     - run each layer's `ninja -t commands` line with `build-tsan/bin/logosc`, `LOGOS_EMIT_WORKERS=8` and `TSAN_OPTIONS="halt_on_error=0 suppressions=<f> log_path=<dir>/x"`. The suppression file holds one line, `race:getAttrNameToKindMapping`: MLIR copies a function-local static whose init guard is in uninstrumented LLVM. TSan exits 66 on any report.
   - **Diff:** src +86 / −32 (net +54, against a budget of net +100 declared before the code); gate +120, registry +4, census pin +4.
-- **R5.** D4(c): parallel parse. **Dropped ** (User: «внутренности самой компиляции распараллеливать не надо»). Parallelism stays between modules (ADR 0051) and in the codegen units (R1).
+- **R5.** D4(c): parallel parse. **Dropped ** (User decided the internals of compilation itself are not to be parallelized). Parallelism stays between modules (ADR 0051) and in the codegen units (R1).
 - **Rn.** A gate on the serial fraction. A wall-time number is not deterministic, so the gate checks structure instead:
   - units == N in each archive;
   - every unit's object is non-empty;

@@ -38,8 +38,8 @@ not a ledger.
 1. **No intermediate materialization inside Deem.**
 2. **Full integration of the query algebra with batch + cursor.**
 3. **ARC/RC only where needed; in ALL hot data-access paths BC alone carries
-   memory safety.** «Если для этого нужно будет переписать всю Меморию и весь
-   Deem — переписываем.»
+   memory safety.** If that takes rewriting all of Memoria and all of
+   Deem, they get rewritten.
 
 The verbatim intent is the subject; the operational definitions below are this
 tree's reading of it, and each is falsifiable. Where a reading is narrower than
