@@ -5450,6 +5450,7 @@ private:
         }
         return m;
     }
+    bool labeling_ret_ = false;   // labels() of a call's result (relate_call)
     void labels(TypeRef decl, TypeRef actual, std::vector<std::string>& out, int depth = 0) {
         if (!actual || depth > 16) return;
         size_t n = 0;
@@ -5472,7 +5473,15 @@ private:
         // Labelled as a type parameter instead, the result took its regions from
         // whichever argument mentions `DT` — `Buffer::get(&self) -> DT::View<'static>`
         // tied a `'static` view to the buffer's borrow.
-        if (dk == LogosType::Kind::AssocType && !decl.lifetime_args().empty()) {
+        // A plain projection (`M::Out`) resolved at mono to a type whose every
+        // region is `'static` (`<&mut S as Make>::Out = &'static str`) holds no
+        // argument's data: rustc normalizes it before relating anything. As a
+        // type parameter it took the regions of whichever argument mentions `M`.
+        // A RESULT only (`labeling_ret_`): a parameter so labelled would demand
+        // 'static of its argument, and the writ field reads hand out `C::Key =
+        // &'static str` values borrowed from their view
+        // (pass/schema_assoc_type_field).
+        if (dk == LogosType::Kind::AssocType && (labeling_ret_ || !decl.lifetime_args().empty())) {
             auto norm = [](std::string l) { return (!l.empty() && l[0] != '\'') ? "'" + l : l; };
             std::set<std::string> args;
             bool arg_elided = false;
@@ -5796,12 +5805,14 @@ private:
             arg_off = 1;
         }
         std::vector<std::string> lret;
+        labeling_ret_ = true;
         labels(rdecl, ract, lret);
+        labeling_ret_ = false;
         // A GENERIC callee's result at this call: the destination's type lays its
         // regions out (`In::new(c, h) -> In<'a, C>` into an `In<'a, &'b T>`: C's
         // regions are `&'b T`'s), as an argument's own type does below.
         if (lret.size() != dst.os.size() && !indirect && has_type_var_(ract) && t.dest.valid() && t.dest.proj.empty())
-            if (TypeRef dt = b_.locals[t.dest.local].type) { lret.clear(); labels(rdecl, dt, lret); }
+            if (TypeRef dt = b_.locals[t.dest.local].type) { lret.clear(); labeling_ret_ = true; labels(rdecl, dt, lret); labeling_ret_ = false; }
         if (lret.size() != dst.os.size()) {
             if (std::getenv("LOGOS_BIR_LABELS"))
                 std::fprintf(stderr, "[labels-miss] %s lret=%zu dst=%zu ret=%s decl=%s dest=%s\n",
@@ -6238,7 +6249,13 @@ private:
                 } else if (unrelated_tp) {
                     from = false;
                 } else if (unsourced_tp) {
-                    from = sr.label != "'static";
+                    // …but never the receiver's own borrow when the signature elides
+                    // it (`fn get(&mut self) -> T`, `-> Self::Out`): that region is the
+                    // method's, fresh at the call, and a bound can name it only by a
+                    // written lifetime (a label of its own). What the receiver's TYPE
+                    // holds (a closure's captures, `H<'a>`'s 'a) still flows.
+                    from = sr.label != "'static" &&
+                           !(sr.outer_self && (sr.label.empty() || sr.label.starts_with("'%")));
                 } else {
                     // Or what a type parameter brought in, where the callee
                     // bounds it by this region: `erase<'a, T: X + 'a>(v: T) ->

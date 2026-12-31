@@ -1,0 +1,24 @@
+// An inherent impl whose target pattern wraps its parameter (`impl<T> W<&mut T>`,
+// `impl<T> W<B<T>>`) called at a receiver that nests the same wrapper again: T is
+// the receiver's argument less ONE layer (`&mut i32` at `W<&mut &mut i32>`). The
+// inferred values were matched against the pattern a second time and T lost a
+// second layer, so the call's types no longer agreed with its receiver.
+package generic_impl_ref_pattern_infer;
+use logos.std.fmt;
+struct W<P> { p: P }
+struct B<T> { t: T }
+impl<T> W<&mut T> { fn get(self) -> &mut T { self.p } }
+impl<T> W<B<T>> { fn inner(self) -> T { self.p.t } }
+fn main() {
+    let mut x: i32 = 5;
+    let mut r2: &mut i32 = &mut x;
+    let w: W<&mut &mut i32> = W { p: &mut r2 };
+    let b: &mut &mut i32 = W::get(w);
+    **b = 9;
+    let v: B<i32> = W { p: B { t: B { t: 3 } } }.inner();
+    let mut y: i32 = 1;
+    let mut ry: &mut i32 = &mut y;
+    let c: &mut &mut i32 = W { p: &mut ry }.get();
+    **c += 40;
+    println!("{} {} {}", x, v.t, y);
+}

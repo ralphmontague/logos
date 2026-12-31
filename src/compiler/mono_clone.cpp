@@ -4896,6 +4896,9 @@ const obl::ImplTable& Mono::obl_table_now_() {
             tp.each_bound([&](lir_view::FnTraitBoundView b) {
                 std::string id(b.identity_trait().empty() ? b.trait_name() : b.identity_trait());
                 f.bounds.push_back({std::string(tp.name()), std::move(id), obl_bound_args(b, pool)});
+                // `F: FnMut() -> T`: `Output = T`, which fixes T at the callable (obl by_impls).
+                if (TypeRef r = b.is_fn_family() ? b.fn_ret(pool) : TypeRef{})
+                    f.bounds.back().assoc_eqs.emplace_back("Output", r);
             });
         });
         f.negative = impl.is_negative();
@@ -5139,6 +5142,28 @@ void Mono::complete_impl_subst_(lir_view::FunctionView m, SubstMap& s, bool asso
             if (sit == s.end() || !sit->second || contains_typevar(sit->second)) continue;
             TypeRef self = sit->second;
             itp.each_bound([&](lir_view::FnTraitBoundView b) {
+                // `F: FnMut(A) -> R` at a callable: its signature is the bound's
+                // (`<F as FnOnce<(A,)>>::Output = R`), so the parameters R and A
+                // name are fixed by it (`impl<T, F: FnMut() -> T> Get for W<F>`).
+                if (b.is_fn_family()) {
+                    const auto sk = self.kind();
+                    if (sk == LogosType::Kind::Closure || sk == LogosType::Kind::FnPtr ||
+                        sk == LogosType::Kind::FnItem) {
+                        SubstMap add;
+                        bool ok = true;
+                        auto ps = b.fn_params(pool);
+                        auto cps = self.closure_params();
+                        if (ps.size() == cps.size())
+                            for (size_t k = 0; ok && k < ps.size(); ++k)
+                                if (ps[k] && cps[k]) ok = unify_impl_target(cps[k], ps[k], add);
+                        if (TypeRef r = b.fn_ret(pool); ok && r && self.closure_ret())
+                            ok = unify_impl_target(self.closure_ret(), r, add);
+                        if (ok)
+                            for (auto& [k, v] : add)
+                                if (!s.count(k) && v && !contains_typevar(v)) { s[k] = v; grew = true; }
+                    }
+                    return;
+                }
                 const std::string id(b.identity_trait());
                 std::vector<TypeRef> targs;
                 for (auto a : b.type_args(pool)) targs.push_back(a ? subst_type(a, s) : a);

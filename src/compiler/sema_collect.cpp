@@ -1988,6 +1988,10 @@ void SemaChecker::obl_add_fact_(const SemaImplInfo& info, DefId trait_def, OblPe
         for (auto& b : tp.bounds) {
             if (b.is_relaxed) continue;
             f.bounds.push_back({tp.name, bound_identity_(b), b.is_fn_family && b.type_args.empty() ? b.fn_params : b.type_args, b.assoc_eqs, {}});   // `F: FnMut(char)`: its arguments (mono_impl.hpp obl_bound_args)
+            // `F: FnMut() -> T`: `Output = T`, which fixes T at the callable (obl by_impls).
+            if (b.is_fn_family && b.fn_ret &&
+                std::none_of(b.assoc_eqs.begin(), b.assoc_eqs.end(), [](auto& e) { return e.first == "Output"; }))
+                f.bounds.back().assoc_eqs.emplace_back("Output", b.fn_ret);
             for (auto& [an, inner] : b.assoc_bounds)
                 for (auto& ib : inner)
                     if (!ib.is_relaxed && !ib.is_fn_family)

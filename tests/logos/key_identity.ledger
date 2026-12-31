@@ -869,7 +869,11 @@ sema_impl.hpp	current_type_bounds_	D	2	std::string(TypeRef(t).type_var_name())
 #, ADR 0052 R5b: emplace_back 0 -> 1, `dyn_binds.emplace_back("Output", ..)` in resolve_type: the
 # `dyn Fn(A) -> R` sugar's binding of the ASSOCIATED TYPE `Output` (as `dyn Fn<A, Output = R>` binds it), only after
 # `trait_key_is_lang_item` proved the trait the lang Fn family; no entity is resolved by the string.
-#ARGSCAN emplace_back 1 29c2c02a
+#, series async-core: emplace_back 1 -> 3, `assoc_eqs.emplace_back("Output", ..)` in the impl facts of C-OBL
+# (sema_collect.cpp, mono_clone.cpp): a Fn-family bound `F: FnMut(A) -> R` written as `Output = R`, the
+# ASSOCIATED TYPE it binds, so an impl parameter only R names is fixed at the callable; no entity is
+# resolved by the string.
+#ARGSCAN emplace_back 3 93844819
 # 2026-09-26: count() 9 -> 10: lower_impl_block's default-method loop saves `current_type_params_.count("Self")` to
 #   restore it after each default — `Self` is the type-parameter slot's own name, the same key the struct-method
 #   save/restore in the same file already reads; no entity is resolved by it.

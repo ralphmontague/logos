@@ -8890,6 +8890,31 @@ lir::LExprPtr SemaChecker::finish_generic_call(std::string_view callee_sv,
     // A `_` NESTED in a type argument (`W<i32, _>`) is a partial hole: the
     // argument is inferred, then its written parts are kept.
     auto has_nested_hole = [&](TypeRef t) { return t && !is_infer_hole(t) && type_has_inferred(t); };
+    // Whether `type_args` holds the PARAMETERS' values (inference filled it,
+    // indexed as fi.type_params) rather than the receiver type's arguments a
+    // path wrote (indexed as the impl target's): the impl-target pattern below
+    // applies to the latter only. Applied to the former it peels a layer:
+    // `impl<T> W<&mut T>` at `W<&mut &mut i32>` infers T = `&mut i32`, and
+    // matching `&mut T` against that again gave T = `i32`.
+    bool targs_are_params = false;
+    // A method's caller may also pass the parameters' values: then they are
+    // not the receiver's arguments (W<&mut &mut i32> has `&mut &mut i32`,
+    // T is `&mut i32`). The receiver decides.
+    if (fi.is_method && fi.impl_target_pattern && !arg_exprs.empty() && arg_exprs[0] && !type_args.empty()) {
+        TypeRef self_t = expr_type(arg_exprs[0]);
+        while (self_t && is_ref_like(TypeRef(self_t).kind()) && TypeRef(self_t).pointee())
+            self_t = TypeRef(self_t).pointee();
+        TypeRef pat = TypeRef(fi.impl_target_pattern);
+        if (self_t && (TypeRef(self_t).kind() == LogosType::Kind::Struct ||
+                       TypeRef(self_t).kind() == LogosType::Kind::ZonedStruct) &&
+            TypeRef(self_t).struct_name() == pat.struct_name()) {
+            auto sa = TypeRef(self_t).type_args();
+            const size_t pn = std::min({sa.size(), type_args.size(), pat.type_args().size()});
+            for (size_t i = 0; i < pn; ++i)
+                if (sa[i] && type_args[i] && type_is_concrete(sa[i]) && type_is_concrete(type_args[i]) &&
+                    !types_equal(sa[i], type_args[i])) { targs_are_params = true; break; }
+        }
+    }
     if (!fi.type_params.empty()) {
         bool has_infer_hole = false;
         for (auto t : type_args) if (is_infer_hole(t) || has_nested_hole(t)) { has_infer_hole = true; break; }
@@ -8912,7 +8937,7 @@ lir::LExprPtr SemaChecker::finish_generic_call(std::string_view callee_sv,
             // arg-driven inference (the existing unify loop).
             bool used_impl_pattern_head = false;
             size_t impl_head_n = 0;
-            if (fi.impl_target_pattern) {
+            if (fi.impl_target_pattern && !targs_are_params) {
                 auto pat_h = TypeRef(fi.impl_target_pattern);
                 auto pa_h = pat_h.type_args();
                 // A path may omit the target's defaulted trailing arguments (`Box::<[i64]>`).
@@ -8932,6 +8957,7 @@ lir::LExprPtr SemaChecker::finish_generic_call(std::string_view callee_sv,
                     }
                 }
             }
+            targs_are_params = targs_are_params || !used_impl_pattern_head;
             for (size_t i = used_impl_pattern_head ? impl_head_n : 0;
                  i < type_args.size(); ++i)
                 if (!is_infer_hole(type_args[i]) && !has_nested_hole(type_args[i]))  // `_` holes: infer below
@@ -9032,7 +9058,7 @@ lir::LExprPtr SemaChecker::finish_generic_call(std::string_view callee_sv,
     StrMap<TypeRef> subst;
     size_t impl_level_n = 0;
     bool used_impl_pattern = false;
-    if (fi.impl_target_pattern) {
+    if (fi.impl_target_pattern && !targs_are_params) {
         auto pat = TypeRef(fi.impl_target_pattern);
         auto pa = pat.type_args();
         const size_t pn = std::min(pa.size(), type_args.size());   // defaulted trailing arguments omitted
