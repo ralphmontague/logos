@@ -1,0 +1,21 @@
+// An impl parameter that only a Fn bound's result names (`impl<T, F: FnMut() -> T>
+// Get for W<F>`): the callable fixes it, as `<F as FnOnce<()>>::Output = T`. Mono
+// found no impl for the bound's method and left T unbound in the instance, and the
+// projection `<W<F> as Get>::Out` stayed `T`. `mk`'s T is used by F's bound: no
+// "unused type parameter" warning.
+package impl_param_fn_bound_output;
+use logos.std.fmt;
+trait Get { type Out; fn get(&mut self) -> Self::Out; }
+struct W<F> { f: F }
+impl<T, F: FnMut() -> T> Get for W<F> { type Out = T; fn get(&mut self) -> T { (self.f)() } }
+fn run<G: Get>(mut g: G) -> G::Out { g.get() }
+fn direct<T, F: FnMut() -> T>(mut g: W<F>) -> T { g.get() }
+fn mk<T, F: FnMut() -> T>(f: F) -> W<F> { W { f: f } }
+fn main() {
+    let k: i32 = 6;
+    let mut n: i64 = 0;
+    println!("{}", run(W { f: || k * 7 }));
+    println!("{}", direct(W { f: || { n += 1; n } }));
+    let s: &str = run(mk(|| "str"));
+    println!("{}", s);
+}

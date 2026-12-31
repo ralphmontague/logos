@@ -75,17 +75,27 @@ inline bool is_unsafe_cell(TypeRef t) noexcept {
 // its OWN (a `Drop` impl); each consumer asks its own drop facts.
 template <class HasDrop>
 bool is_const_value(lir_view::ExprRef e, const TypePoolImpl* pool,
-                    const HasDrop& has_drop, int depth = 0) noexcept {
+                    const HasDrop& has_drop, int depth = 0, bool static_init = false) noexcept {
     using EC = lir_schema::expr::Code;
     if (!e || depth > 16) return false;
     if (is_const_scalar(e, pool)) return true;
     bool all = true;
     auto each = [&](lir_view::ExprRef el) {
-        if (all && !is_const_value(el, pool, has_drop, depth + 1)) all = false;
+        if (all && !is_const_value(el, pool, has_drop, depth + 1, static_init)) all = false;
     };
     switch (e.kind()) {
         case EC::LitStr:     // a `&str` value: `{ptr, len}` over its own global
             return true;
+        // `&STATIC` (sema's `__static_addr:<sym>`): the static's address, fixed at
+        // link time whatever its contents (rustc: a static may refer to a static).
+        // In a static's initializer only (`static_init`, the data a static is
+        // emitted as): rvalue promotion does not take a borrow of a static
+        // (rustc: `&&G` is a temporary, not `&'static &'static G`).
+        case EC::VarRef: {
+            TypeRef t = e.type(pool);
+            return static_init && t && (t.kind() == LogosType::Kind::Ref || t.kind() == LogosType::Kind::Ptr) &&
+                   lir_view::EVarRefView{e}.name().starts_with("__static_addr:");
+        }
         // A literal widened to its slot's type (`(&8, 2)`: the leaves are
         // `8 as i64`): an integer literal under an integer type of at most 64
         // bits, a float literal under a float type.
@@ -101,13 +111,17 @@ bool is_const_value(lir_view::ExprRef e, const TypePoolImpl* pool,
             case K::F32: case K::F64:
                 return op.kind() == EC::LitFloat;
             // `seven as fn() -> i64`: a non-generic fn item's address, a link-time constant (rustc promotes it).
+            // An integer literal as a raw pointer (`0 as *const u8`): an address
+            // constant, in a static's initializer only (`static_init`).
+            case K::Ptr:
+                return static_init && op.kind() == EC::LitInt;
             case K::FnPtr: {
                 TypeRef ot = op.type(pool);
                 return op.kind() == EC::VarRef && ot && ot.kind() == K::FnItem && ot.type_args().empty();
             }
             // `&5i64` under `&dyn Tr`: a `{data, vtable}` pair over the promoted referent.
             case K::Ref:
-                return dyn_pointee_of(t) && op.kind() == EC::AddrOfTemp && is_const_value(op, pool, has_drop, depth + 1);
+                return dyn_pointee_of(t) && op.kind() == EC::AddrOfTemp && is_const_value(op, pool, has_drop, depth + 1, static_init);
             default:
                 return false;
             }
@@ -116,7 +130,7 @@ bool is_const_value(lir_view::ExprRef e, const TypePoolImpl* pool,
         // the referent's own global (`const R: &i64 = &7;`, `&&9`, `[&1, &2]`).
         case EC::AddrOfTemp: {
             lir_view::EAddrOfTempView v{e};
-            return !v.is_mut() && is_const_value(v.inner(), pool, has_drop, depth + 1);
+            return !v.is_mut() && is_const_value(v.inner(), pool, has_drop, depth + 1, static_init);
         }
         // `&[1, 2]` under `&[i64]`: `{ptr, len}` over a promoted array.
         case EC::SliceLit: {
@@ -125,7 +139,7 @@ bool is_const_value(lir_view::ExprRef e, const TypePoolImpl* pool,
             auto b = v.base(), n = v.len();
             return t && t.kind() == LogosType::Kind::Ref && slice_pointee_of(t) &&
                    v.dst_field().empty() && b && b.kind() == EC::AddrOfTemp && n &&
-                   n.kind() == EC::LitInt && is_const_value(b, pool, has_drop, depth + 1);
+                   n.kind() == EC::LitInt && is_const_value(b, pool, has_drop, depth + 1, static_init);
         }
         // A closure literal that captures nothing, as a fn pointer (`&[|x| x + 1]` under
         // `&[fn(i64) -> i64]`): its function's address, a link-time constant (rustc promotes it).

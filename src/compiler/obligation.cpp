@@ -494,9 +494,17 @@ struct Solver {
             if (!sized_ok) continue;
             if (f.negative) { neg = &f; continue; }
             bool nested = true;
-            for (auto& b : f.bounds) {
+            // A bound on a parameter Self does not fix waits for one that does
+            // (`impl<T, F: FnMut() -> T>`: F's `Output = T` fixes T), then is checked.
+            std::vector<const Bound*> order, waiting;
+            for (auto& b : f.bounds) order.push_back(&b);
+            for (size_t bi = 0; bi < order.size(); ++bi) {
+                const Bound& b = *order[bi];
                 auto it = s.find(b.param);
-                if (it == s.end()) continue;   // a generic Self does not fix: the call site does
+                if (it == s.end()) {   // a generic Self does not fix: the call site does
+                    if (std::find(waiting.begin(), waiting.end(), &b) == waiting.end()) waiting.push_back(&b);
+                    continue;
+                }
                 std::vector<TypeRef> bargs;
                 for (auto a : b.args) bargs.push_back(env.subst ? env.subst(a, s) : a);
                 if (b.param == f.pack && it->second.kind() == K::Tuple) {
@@ -508,12 +516,23 @@ struct Solver {
                 if (!select(b.trait, it->second, bargs).holds()) { nested = false; break; }
                 // `T: Iterator<Item = u32>`: the projection of the selected impl.
                 // A type variable's own projection is the call site's to decide.
+                // An impl parameter only the equality names (`I: Iterator<Item = A>`,
+                // `F: FnMut() -> T`) is bound by it.
+                const size_t bound_before = s.size();
                 for (auto& [n, want] : b.assoc_eqs) {
                     if (!want || it->second.kind() == K::TypeVar) continue;
                     auto got = project(b.trait, it->second, bargs, n);
-                    if (!got || !same_type(*got, env.subst ? env.subst(want, s) : want)) { nested = false; break; }
+                    if (!got) { nested = false; break; }
+                    TypeRef w = env.subst ? env.subst(want, s) : want;
+                    if (same_type(*got, w)) continue;
+                    if (!unify(*got, w, f.generics, s, f.pack)) { nested = false; break; }
                 }
                 if (!nested) break;
+                if (s.size() != bound_before)
+                    for (auto* wb : waiting)
+                        if (s.count(wb->param) &&
+                            std::find(order.begin() + bi + 1, order.end(), wb) == order.end())
+                            order.push_back(wb);
                 // `where T::Item: Debug`: the selected impl's item must meet it. An item this
                 // table cannot project (an open one, a GAT's) is the instantiation's to decide.
                 for (auto& ab : b.assoc_bounds) {

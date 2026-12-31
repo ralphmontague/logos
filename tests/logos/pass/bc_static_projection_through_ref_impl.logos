@@ -1,0 +1,24 @@
+// A result typed by a projection (`-> M::Out`) through `impl<M: Make> Make for &mut M`:
+// the instance `go::<&mut S>` tied it to `m`'s autoref and refused the body ("'m' does
+// not live long enough", "cannot return reference to local"). Neither a projection
+// resolved to a type whose every region is 'static (`&'static str`) nor one borrowing
+// what the receiver's type holds (`H<'a>`'s 'a) holds the method's own `&mut self`.
+package bc_static_projection_through_ref_impl;
+use logos.std.fmt;
+use logos.mem.string.String;
+trait Make { type Out; fn make(&mut self) -> Self::Out; }
+struct S;
+impl Make for S { type Out = &'static str; fn make(&mut self) -> &'static str { "hi" } }
+struct H<'a> { s: &'a str }
+impl<'a> Make for H<'a> { type Out = &'a str; fn make(&mut self) -> &'a str { self.s } }
+impl<M: Make> Make for &mut M { type Out = M::Out; fn make(&mut self) -> M::Out { (**self).make() } }
+fn go<M: Make>(mut m: M) -> M::Out { let v: M::Out = m.make(); v }
+fn main() {
+    let mut s: S = S;
+    println!("{}", go(&mut s));
+    println!("{}", go(&mut &mut s));
+    let st: String = String::from("borrowed");
+    let mut h: H = H { s: st.as_str() };
+    let r: &str = go(&mut h);
+    println!("{}", r);
+}

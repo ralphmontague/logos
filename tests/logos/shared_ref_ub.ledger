@@ -168,6 +168,7 @@ stdlib/lang/writ/objdata.logos	WritImage	-
 stdlib/lang/writ/objdata.logos	WritObjectData	-
 stdlib/lang/writ/row.logos	RowBuf	-
 stdlib/lcm/canon/idl.logos	Served	-
+stdlib/lcm/rt/fiber/get.logos	FiberWake	-
 stdlib/mem/bt/memstore.logos	CtrInstance	-
 stdlib/mem/bt/memstore.logos	MemorySnapshot	-
 stdlib/mem/bt/memstore.logos	SnapDesc	-
@@ -179,6 +180,20 @@ stdlib/mem/core/writ/datatype.logos	Datatype	-
 stdlib/mem/wql/deem/tpl.logos	Tpl	-
 stdlib/mem/wql/params.logos	MacroParams	-
 stdlib/std/io/bytes/bytes.logos	BytesInner	-
+stdlib/std/rt/fiber/thread.logos	SpscRing	-
+stdlib/std/rt/fiber/thread.logos	Thread	-
+#
+# — `FiberWake` (logos.lcm.fiber, ADR 0069 R1) APPEARS here. REVIEWED and intended.
+# The shared wake state of a fiber blocked in `get()`: a waker on any thread bumps
+# its reference count and sets `notified` through a shared pointer, so its atomic
+# fields are written through shared access by design. Only ever reached through
+# `*mut FiberWake`; no `&FiberWake` parameter exists. No axis.
+#
+# — `SpscRing`, `Thread` (std.rt.fiber.thread) APPEAR here (series async-core).
+# REVIEWED and intended. The inbox indices and the worker's `sleeping` flag became
+# atomics: two threads write them (the producer `tail`, the consumer `head`, the
+# worker and its wakers `sleeping`), and as plain fields the cross-thread wake was
+# lost (a Dekker pair without ordering). Reached through raw pointers only. No axis.
 #
 # — `Served<H>` (logos.lcm.canon.idl, ADR 0064 I5) APPEARS here.
 # REVIEWED and intended. It is the object a container handle is served as: an

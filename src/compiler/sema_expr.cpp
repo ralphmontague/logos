@@ -8890,6 +8890,49 @@ lir::LExprPtr SemaChecker::finish_generic_call(std::string_view callee_sv,
     // A `_` NESTED in a type argument (`W<i32, _>`) is a partial hole: the
     // argument is inferred, then its written parts are kept.
     auto has_nested_hole = [&](TypeRef t) { return t && !is_infer_hole(t) && type_has_inferred(t); };
+    // Whether `type_args` holds the PARAMETERS' values (inference filled it,
+    // indexed as fi.type_params) rather than the receiver type's arguments a
+    // path wrote (indexed as the impl target's): the impl-target pattern below
+    // applies to the latter only. Applied to the former it peels a layer:
+    // `impl<T> W<&mut T>` at `W<&mut &mut i32>` infers T = `&mut i32`, and
+    // matching `&mut T` against that again gave T = `i32`.
+    bool targs_are_params = false;
+    // Which reading of `type_args` the call's own arguments agree with: bound
+    // POSITIONALLY (the parameters' values, as most callers pass them after
+    // inferring) or through the impl target PATTERN (the receiver type's
+    // arguments, as a path `W::<..>::f` or an expected type writes them). The
+    // two coincide unless the pattern wraps a parameter (`impl<T> W<&mut T>`):
+    // then `&mut i32` is T itself, or T = i32. Only when the positional reading
+    // fits every comparable argument and the pattern reading misfits one are
+    // they the values; otherwise the pattern reading stands, as before.
+    if (fi.impl_target_pattern && !type_args.empty() && !fi.type_params.empty()) {
+        auto pa = TypeRef(fi.impl_target_pattern).type_args();
+        const size_t n = std::min({pa.size(), type_args.size(), fi.type_params.size()});
+        bool plain = n != 0;
+        for (size_t i = 0; plain && i < n; ++i)
+            plain = type_args[i] && !is_infer_hole(type_args[i]) && !type_has_inferred(type_args[i]);
+        if (plain) {
+            StrMap<TypeRef> by_pos, by_pat;
+            for (size_t i = 0; i < n; ++i) {
+                by_pos[fi.type_params[i].name] = type_args[i];
+                unify_types(pa[i], type_args[i], by_pat);
+            }
+            size_t pos_ok = 0, pos_bad = 0, pat_bad = 0;
+            for (size_t i = 0; i < fi.param_types.size() && i < arg_exprs.size(); ++i) {
+                TypeRef pt = fi.param_types[i];
+                TypeRef at = arg_exprs[i] ? expr_type(arg_exprs[i]) : TypeRef{};
+                if (!pt || !at || type_has_inferred(at)) continue;
+                logos::compiler::StrSet tvs, lts;
+                collect_type_var_uses(pt, tvs, lts);
+                bool covered = !tvs.empty();
+                for (auto& v : tvs) covered = covered && by_pos.count(v) && by_pat.count(v);
+                if (!covered) continue;
+                if (types_equal(subst_type_sema(pt, by_pos), at)) ++pos_ok; else ++pos_bad;
+                if (!types_equal(subst_type_sema(pt, by_pat), at)) ++pat_bad;
+            }
+            targs_are_params = pos_ok != 0 && pos_bad == 0 && pat_bad != 0;
+        }
+    }
     if (!fi.type_params.empty()) {
         bool has_infer_hole = false;
         for (auto t : type_args) if (is_infer_hole(t) || has_nested_hole(t)) { has_infer_hole = true; break; }
@@ -8912,7 +8955,7 @@ lir::LExprPtr SemaChecker::finish_generic_call(std::string_view callee_sv,
             // arg-driven inference (the existing unify loop).
             bool used_impl_pattern_head = false;
             size_t impl_head_n = 0;
-            if (fi.impl_target_pattern) {
+            if (fi.impl_target_pattern && !targs_are_params) {
                 auto pat_h = TypeRef(fi.impl_target_pattern);
                 auto pa_h = pat_h.type_args();
                 // A path may omit the target's defaulted trailing arguments (`Box::<[i64]>`).
@@ -8932,6 +8975,7 @@ lir::LExprPtr SemaChecker::finish_generic_call(std::string_view callee_sv,
                     }
                 }
             }
+            targs_are_params = targs_are_params || !used_impl_pattern_head;
             for (size_t i = used_impl_pattern_head ? impl_head_n : 0;
                  i < type_args.size(); ++i)
                 if (!is_infer_hole(type_args[i]) && !has_nested_hole(type_args[i]))  // `_` holes: infer below
@@ -9032,7 +9076,7 @@ lir::LExprPtr SemaChecker::finish_generic_call(std::string_view callee_sv,
     StrMap<TypeRef> subst;
     size_t impl_level_n = 0;
     bool used_impl_pattern = false;
-    if (fi.impl_target_pattern) {
+    if (fi.impl_target_pattern && !targs_are_params) {
         auto pat = TypeRef(fi.impl_target_pattern);
         auto pa = pat.type_args();
         const size_t pn = std::min(pa.size(), type_args.size());   // defaulted trailing arguments omitted

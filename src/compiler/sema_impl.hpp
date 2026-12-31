@@ -4891,6 +4891,9 @@ private:
                         collect_type_var_uses(ba, tv_uses, lt_uses);
                     for (auto& [_n, ty] : b.assoc_eqs)
                         collect_type_var_uses(ty, tv_uses, lt_uses);
+                    // `F: FnMut(A) -> T`: A and T are used by F's signature.
+                    for (auto fp : b.fn_params) collect_type_var_uses(fp, tv_uses, lt_uses);
+                    if (b.fn_ret) collect_type_var_uses(b.fn_ret, tv_uses, lt_uses);
                 }
             }
             ctx_ = std::format("fn {}", fi.base_name);

@@ -1929,7 +1929,8 @@ mlir::Value MLIRGenImpl::gen_promoted_const(lir_view::ExprRef e, TypeRef t) {
                 e.kind() != ec::Code::LitStr && e.kind() != ec::Code::AddrOfTemp &&
                 e.kind() != ec::Code::SliceLit && e.kind() != ec::Code::Cast &&
                 e.kind() != ec::Code::EnumLit && e.kind() != ec::Code::EnumLitData &&
-                e.kind() != ec::Code::ClosureBox && e.kind() != ec::Code::Call;
+                e.kind() != ec::Code::ClosureBox && e.kind() != ec::Code::Call &&
+                e.kind() != ec::Code::VarRef;   // `&STATIC` inside a static's initializer
     if (e.kind() == ec::Code::ArrLit)
         lir_view::EArrLitView{e}.each_elem([&](lir_view::ExprRef el) {
             if (el.kind() != ec::Code::LitInt && el.kind() != ec::Code::LitFloat &&
@@ -2339,9 +2340,23 @@ mlir::Value MLIRGenImpl::build_promoted_value_(lir_view::ExprRef e, TypeRef t, m
         v = builder_.create<mlir::LLVM::InsertValueOp>(loc_, v, p, llvm::ArrayRef<int64_t>{0});
         return builder_.create<mlir::LLVM::InsertValueOp>(loc_, v, n, llvm::ArrayRef<int64_t>{1});
     }
+    case ec::Code::VarRef: {       // `&STATIC`: the static's address (const_promote)
+        auto name = lir_view::EVarRefView{e}.name();
+        if (!mlir::isa<mlir::LLVM::LLVMPointerType>(lty) || !name.starts_with("__static_addr:")) return nullptr;
+        return gen_var_named(std::string(name), t);
+    }
     case ec::Code::Cast: {         // a widened literal: its value at the slot's type
         auto op = lir_view::ECastView{e}.operand();
         TypeRef ct = e.type(pool_impl());
+        // An integer literal as a raw pointer: null, or the address constant.
+        if (ct && ct.kind() == LogosType::Kind::Ptr && op && op.kind() == ec::Code::LitInt &&
+            mlir::isa<mlir::LLVM::LLVMPointerType>(lty)) {
+            const int64_t a = lir_view::ELitIntView{op}.value();
+            if (a == 0) return builder_.create<mlir::LLVM::ZeroOp>(loc_, lty);
+            auto i64 = builder_.getIntegerType(64);
+            auto c = builder_.create<mlir::LLVM::ConstantOp>(loc_, i64, builder_.getIntegerAttr(i64, a));
+            return builder_.create<mlir::LLVM::IntToPtrOp>(loc_, lty, c.getResult());
+        }
         // `&dyn Tr` over a promoted referent: in memory, the `{data, vtable}` pair.
         if (TypeRef co = ct ? dyn_pointee_of(ct) : TypeRef{}; co && op && op.kind() == ec::Code::AddrOfTemp) {
             auto pty = mlir::dyn_cast<mlir::LLVM::LLVMStructType>(lty);

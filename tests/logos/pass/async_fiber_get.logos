@@ -1,0 +1,130 @@
+// ADR 0069 D3 / R1: a fiber waits for a future with `get()`. On one scheduler:
+//   - a future ready at once, one that wakes itself during each poll, and one
+//     that wakes itself and is ready in the same poll (the resume that wake
+//     queued is consumed before `get()` returns: the fiber's next park waits);
+//   - a future completed by another fiber through the waker it kept: the
+//     consumer parks until the producer wakes it;
+//   - a waker clone kept past `get()` and woken later, while the consumer is
+//     parked for something else (until an unpark): it must not resume it;
+//   - off any fiber, `get()` panics.
+package async_fiber_get;
+use logos.std.fmt;
+use logos.lang.pin;
+use logos.lang.task;
+use logos.lang.future;
+use logos.lang.panic;
+use logos.lang.result;
+use logos.lang.str;
+use logos.lcm.fiber;
+
+struct Countdown { n: u32, polls: u32 }
+impl Future for Countdown {
+    type Output = u32;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u32> {
+        let this: &mut Countdown = self.get_mut();
+        this.polls = this.polls + 1;
+        if this.n == 0 { return Poll::Ready(this.polls); }
+        this.n = this.n - 1;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }
+}
+
+// Wakes itself and is ready in the same poll: the resume that wake queued is
+// consumed inside `get()`, not by the fiber's next park.
+struct WakeReady { }
+impl Future for WakeReady {
+    type Output = i32;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<i32> {
+        cx.waker().wake_by_ref();
+        Poll::Ready(9)
+    }
+}
+
+// Shared between a producer fiber and the future the consumer waits on.
+struct Shared { done: bool, value: u32, waker: Option<Waker>, stale: Option<Waker>, consumer: i64 }
+struct WaitShared { sh: *mut Shared }
+impl Future for WaitShared {
+    type Output = u32;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u32> {
+        let sh: *mut Shared = self.get_mut().sh;
+        if unsafe { sh.done } {
+            // Kept past completion: the producer wakes it later.
+            unsafe { sh.stale = Option::Some(cx.waker().clone()); }
+            return Poll::Ready(unsafe { sh.value });
+        }
+        unsafe { sh.waker = Option::Some(cx.waker().clone()); }
+        Poll::Pending
+    }
+}
+
+static mut LOG: u64 = 0;
+fn note(d: u64) { unsafe { LOG = LOG * 10 + d; } }
+static mut LOG1: u64 = 0;
+fn note1(d: u64) { unsafe { LOG1 = LOG1 * 10 + d; } }
+static mut WARM: i64 = 0;
+
+fn warmup(_arg: i64) {
+    println!("ready {}", ready(5i32).get());
+    println!("countdown polls {}", Countdown { n: 3, polls: 0 }.get());
+    unsafe { WARM = current_fiber(); }
+    spawn(pinger, 0);      // runs while `get()` consumes its own wake's resume
+    let v: i32 = WakeReady { }.get();
+    note1(1);
+    park_fiber();          // until `pinger` unparks it, and not before
+    note1(3);
+    println!("wake_ready {}", v);
+}
+fn pinger(_arg: i64) {
+    note1(2);
+    unpark_fiber(unsafe { WARM });
+}
+
+fn consumer(arg: i64) {
+    let sh: *mut Shared = arg as *mut Shared;
+    note(1);
+    let r: u32 = WaitShared { sh: sh }.get();
+    note(4);
+    println!("consumer got {}", r);
+    // Parked until the producer unparks it; its stale wake must not resume it.
+    unsafe { sh.consumer = current_fiber(); }
+    park_fiber();
+    note(7);
+}
+fn producer(arg: i64) {
+    let sh: *mut Shared = arg as *mut Shared;
+    note(2);
+    yield_fiber();
+    note(3);
+    unsafe {
+        sh.value = 42;
+        sh.done = true;
+        match sh.waker.take() { Option::Some(w) => { w.wake(); } Option::None => {} }
+    }
+    yield_fiber();
+    note(5);
+    unsafe { match sh.stale.take() { Option::Some(w) => { w.wake_by_ref(); } Option::None => {} } }
+    yield_fiber();
+    note(6);
+    unpark_fiber(unsafe { sh.consumer });
+}
+
+fn off_fiber() { let _v: i32 = ready(1i32).get(); }
+
+fn main() {
+    let s: *mut Scheduler = sched_new();
+    unsafe { sched_set_current(s); }
+    spawn(warmup, 0);
+    unsafe { sched_run(s); }
+    println!("warmup order {}", unsafe { LOG1 });
+    let mut sh: Shared = Shared { done: false, value: 0, waker: Option::None, stale: Option::None, consumer: 0 };
+    spawn(consumer, &mut sh as *mut Shared as i64);
+    spawn(producer, &mut sh as *mut Shared as i64);
+    unsafe { sched_run(s); }
+    println!("order {}", unsafe { LOG });
+    let r: Result<(), &str> = catch_unwind(off_fiber);
+    match r {
+        Ok(_) => println!("off fiber: no panic"),
+        Err(m) => println!("off fiber panics: {}", m.starts_with("`get()` on a future off any fiber")),
+    }
+}

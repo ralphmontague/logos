@@ -726,7 +726,7 @@ void MLIRGenImpl::emit_static_globals(mlir::ModuleOp mod, const LProgram& prog) 
         // `writ_new`, which takes the next container id from one) finds it defined.
         if (!c.is_extern() && c.value() &&
             logos::compiler::const_promote::is_const_value(
-                c.value(), pool_impl(), [](TypeRef) { return false; })) {
+                c.value(), pool_impl(), [](TypeRef) { return false; }, 0, /*static_init=*/true)) {
             auto g = builder_.create<mlir::LLVM::GlobalOp>(
                 loc_, llty, /*isConstant=*/!c.is_mut(), mlir::LLVM::Linkage::LinkonceODR,
                 c_sym, mlir::Attribute{}, /*alignment=*/0);

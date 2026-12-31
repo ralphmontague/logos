@@ -1,0 +1,16 @@
+// The counterpart of pass/impl_param_fn_bound_output and
+// pass/bc_static_projection_through_ref_impl: a result typed by an impl parameter or a
+// projection (`-> T`, `-> G::Out`) does not hold the receiver's own borrow, but it
+// does hold what the receiver's TYPE holds — here the closure's capture of `l`.
+package bc_projection_nonstatic_ref_refuse;
+use logos.std.fmt;
+trait Get { type Out; fn get(&mut self) -> Self::Out; }
+struct W<F> { f: F }
+impl<T, F: FnMut() -> T> Get for W<F> { type Out = T; fn get(&mut self) -> T { (self.f)() } }
+fn run<G: Get>(mut g: G) -> G::Out { g.get() }
+fn bad() -> &'static i32 {
+    let l: i32 = 5;
+    let lr: &i32 = &l;
+    run(W { f: move || lr })
+}
+fn main() { println!("{}", bad()); }

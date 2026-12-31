@@ -5,10 +5,10 @@
 // a `&mut T` / by-value T to move it; `unsafe` entry points carry the
 // pin-contract obligation.
 //
-// In Logos the need is narrower than in Rust (see docs/DIVERGENCES.md §A8):
-// fibres are stackful (no self-referential state machines) and `#[pinned]`
-// arena residents have no value form at all. Pin exists for Rust-source
-// ports and for APIs with a genuine movable-then-anchored phase.
+// Futures are polled through `Pin<&mut Self>` (logos.lang.future, ADR 0069):
+// the state machines of `async fn` may refer to themselves across await
+// points. `#[pinned]` arena residents have no value form at all; fibers,
+// being stackful, need no Pin.
 //
 // Unpin is a REAL auto trait here: everything is Unpin unless it stores a
 // `PhantomPinned`, is `#[pinned]`, or has an explicit `impl !Unpin`.
@@ -97,6 +97,15 @@ impl<T> Pin<&mut T> {
     /// Reborrows the pin as a shared `Pin<&T>`.
     pub fn as_ref(self: &Pin<&mut T>) -> Pin<&T> {
         return Pin { pointer: &*self.pointer };
+    }
+    /// Reborrows the pin as a shorter `Pin<&mut T>`: what calling `poll` on a
+    /// pinned future more than once takes.
+    pub fn as_mut(self: &mut Pin<&mut T>) -> Pin<&mut T> {
+        return Pin { pointer: &mut *self.pointer };
+    }
+    /// Replaces the pinned value, dropping the old one in place (it never moved).
+    pub fn set(self: &mut Pin<&mut T>, value: T) {
+        *self.pointer = value;
     }
     /// Returns a mutable reference to the pinned value even for `!Unpin` targets.
     /// Unsafe: the caller promises never to move the value out of it.

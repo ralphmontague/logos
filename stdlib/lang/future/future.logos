@@ -1,0 +1,77 @@
+// logos.lang.future — Future, IntoFuture, ready, pending, poll_fn: core::future (ADR 0069).
+//
+// As Rust's. A future is polled through `Pin<&mut Self>`: once polled it is
+// not moved, so the state machines the compiler lays out for `async fn`
+// may refer to themselves across await points.
+package logos.lang.future;
+use logos.lang.pin;
+use logos.lang.task;
+use logos.lang.marker;     // Unpin, PhantomData
+use logos.lang.option;
+use logos.lang.ops;        // FnMut
+use logos.lang.panic;
+
+/// A value that will be ready later; `poll` makes progress, and on Pending
+/// has arranged for `cx.waker()` to be called when polling again is useful.
+pub trait Future {
+    type Output;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output>;
+}
+
+/// What `.await` takes: anything that turns into a future.
+pub trait IntoFuture {
+    type Output;
+    type IntoFuture: Future<Output = Self::Output>;
+    fn into_future(self) -> Self::IntoFuture;
+}
+
+impl<F: Future> IntoFuture for F {
+    type Output = F::Output;
+    type IntoFuture = F;
+    fn into_future(self) -> F { self }
+}
+
+impl<F: Future + Unpin> Future for &mut F {
+    type Output = F::Output;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        // `&mut F: Unpin` whatever F is, and F: Unpin: neither moves.
+        let inner: &mut &mut F = self.get_mut();
+        Pin::new(&mut **inner).poll(cx)
+    }
+}
+
+/// A future ready at once with `t`.
+pub struct Ready<T> { value: Option<T> }
+impl<T> Unpin for Ready<T> {}
+impl<T> Future for Ready<T> {
+    type Output = T;
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<T> {
+        let this: &mut Ready<T> = unsafe { self.get_unchecked_mut() };
+        match this.value.take() {
+            Option::Some(v) => Poll::Ready(v),
+            Option::None => logos.lang.panic::panic("`Ready` polled after completion"),
+        }
+    }
+}
+pub fn ready<T>(t: T) -> Ready<T> { Ready { value: Option::Some(t) } }
+
+/// A future that is never ready.
+pub struct Pending<T> { _t: PhantomData<T> }
+impl<T> Unpin for Pending<T> {}
+impl<T> Future for Pending<T> {
+    type Output = T;
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<T> { Poll::Pending }
+}
+pub fn pending<T>() -> Pending<T> { Pending { _t: PhantomData } }
+
+/// A future whose poll is the closure `f`.
+pub struct PollFn<F> { f: F }
+impl<F> Unpin for PollFn<F> {}
+impl<T, F: FnMut(&mut Context<'_>) -> Poll<T>> Future for PollFn<F> {
+    type Output = T;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
+        let this: &mut PollFn<F> = unsafe { self.get_unchecked_mut() };
+        (this.f)(cx)
+    }
+}
+pub fn poll_fn<T, F: FnMut(&mut Context<'_>) -> Poll<T>>(f: F) -> PollFn<F> { PollFn { f: f } }
