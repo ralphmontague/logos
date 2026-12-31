@@ -1,0 +1,4 @@
+// ADR 0069 R2: `.await` takes an IntoFuture (rustc E0277 "is not a future").
+package async_await_not_future_refused;
+async fn f() -> i64 { 5.await }
+fn main() {}

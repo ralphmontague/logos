@@ -1,0 +1,24 @@
+// A projection spelled through a subtrait (`Self::Item` in `trait Firsts: Iterator`) on an
+// opaque type: the opaque type's bound on the trait that DECLARES the item answers it, as
+// rustc normalizes `<impl Iterator<Item = i64> as Iterator>::Item`. Before, the bound was
+// matched only by the subtrait's name and the result stayed `impl Iterator@..::Item`.
+package opaque_subtrait_projection;
+use logos.std.fmt;
+
+trait Firsts: Iterator {
+    fn first_or(self, d: Self::Item) -> Self::Item;
+}
+impl<I: Iterator> Firsts for I {
+    fn first_or(mut self, d: I::Item) -> I::Item {
+        match self.next() { Option::Some(v) => v, Option::None => d }
+    }
+}
+
+fn evens() -> impl Iterator<Item = i64> { (1i64..10).filter(|x| x % 2 == 0) }
+fn none() -> impl Iterator<Item = i64> { (1i64..1).filter(|x| x % 2 == 0) }
+
+fn main() {
+    let a: i64 = evens().first_or(-1);
+    let b: i64 = none().first_or(-1);
+    println!("{} {}", a, b + 1);
+}

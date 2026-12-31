@@ -873,7 +873,11 @@ sema_impl.hpp	current_type_bounds_	D	2	std::string(TypeRef(t).type_var_name())
 # (sema_collect.cpp, mono_clone.cpp): a Fn-family bound `F: FnMut(A) -> R` written as `Output = R`, the
 # ASSOCIATED TYPE it binds, so an impl parameter only R names is fixed at the callable; no entity is
 # resolved by the string.
-#ARGSCAN emplace_back 3 93844819
+#, series async-syntax: emplace_back 3 -> 5, `assoc_eqs.emplace_back("Output", ..)` where an `async fn`'s
+# signature and an async block's type are minted as `impl Future<Output = R>` (sema_collect.cpp, sema_expr.cpp): the
+# ASSOCIATED TYPE of the trait `lang_trait_bound_("future_trait")` names by lang-item identity; no entity is resolved
+# by the string.
+#ARGSCAN emplace_back 5 02ac057b
 # 2026-09-26: count() 9 -> 10: lower_impl_block's default-method loop saves `current_type_params_.count("Self")` to
 #   restore it after each default — `Self` is the type-parameter slot's own name, the same key the struct-method
 #   save/restore in the same file already reads; no entity is resolved by it.
@@ -897,7 +901,10 @@ sema_impl.hpp	current_type_bounds_	D	2	std::string(TypeRef(t).type_var_name())
 # 2026-10-06 (ADR 0030 S10 row 1): str() — the `for` desugaring in the HIR names `Option` and its
 #   variants in the `Some(p)` / `None` patterns: a variant pattern resolves within the SCRUTINEE's enum
 #   (Iterator::next's return, the lang item), and `Option` is the prelude's (sema's prelude remap).
-#ARGSCAN str 2 d23978df
+# series async-syntax (ADR 0069 R2): str() 2 -> 5 — the HIR's `.await` lowering names the VARIANTS `Ready` /
+#   `Pending` of the enum its patterns name by lang-item path (`Poll`), and the async block's context parameter is
+#   typed `ResumeTy` with RES = the lang item's path (sema builds the type from RES, not from the name).
+#ARGSCAN str 5 526997d4
 # 2026-10-06 (ADR 0030 S10 row 2): arm() — the `?` desugaring's two arms name the VARIANTS `Continue` /
 #   `Break` of the enum the pattern names by its lang-item path (control_flow); a variant resolves
 #   within that enum, never by a bare name in scope.

@@ -4451,11 +4451,20 @@ TypeRef SemaChecker::normalize_assoc_eq(TypeRef t) const {
     if (bit == current_type_bounds_.end()) return t;
     std::string an(TypeRef(t).assoc_type_name());
     std::string tn(TypeRef(t).trait_name());
+    // The trait that DECLARES the item, when the projection names a subtrait of
+    // it (`Self::Output` in `trait FiberGet: Future`): a bound on that trait binds it.
+    const SemaTraitInfo* declarer = nullptr;
+    if (!tn.empty())
+        if (const SemaTraitInfo* pt = resolve_trait(tn))
+            for (auto& i : const_cast<SemaChecker*>(this)->dyn_assoc_items_(pt, {}))
+                if (i.name == an && i.decl) { declarer = i.decl; break; }
     for (auto& b : bit->second) {
         // Match the trait (when the projection records one) and the assoc name; a
         // subtrait's bound binds its supertraits' items too (`I: DoubleEndedIterator<Item = T>`
-        // answers `I::Item` of Iterator, as in rustc).
-        if (!tn.empty() && !b.trait_name.empty() && b.trait_name != tn) {
+        // answers `I::Item` of Iterator, as in rustc), and a bound on the item's own trait
+        // answers it through a subtrait's spelling.
+        if (!tn.empty() && !b.trait_name.empty() && b.trait_name != tn &&
+            !(declarer && resolve_trait(b.trait_name) == declarer)) {
             const SemaTraitInfo* bt = resolve_trait(b.trait_name);
             auto items = bt ? const_cast<SemaChecker*>(this)->dyn_assoc_items_(bt, {}) : std::vector<DynAssocItem>{};
             if (std::none_of(items.begin(), items.end(), [&](const DynAssocItem& i) {
@@ -6085,6 +6094,9 @@ bool SemaChecker::known_lang_item(std::string_view lang) noexcept {
         "idl_ref", "idl_in", "idl_out",
         // what `asm!` expands to (codegen emits the inline assembly)
         "inline_asm",
+        // what `async` and `.await` lower to (ADR 0069 R2): rustc's names, `into_future` on the
+        // trait here (rustc's is its method)
+        "future_trait", "into_future", "Poll", "ResumeTy", "get_context",
     };
     for (auto n : kNames) if (n == lang) return true;
     return false;

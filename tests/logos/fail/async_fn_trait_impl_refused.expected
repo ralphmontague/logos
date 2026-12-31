@@ -1,0 +1,1 @@
+`async fn` in a trait impl is not supported yet (ADR 0069 R6)

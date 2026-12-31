@@ -1,0 +1,5 @@
+// ADR 0069 R2: an async fn's body is checked against its written return type (`return` completes
+// the future), not against the `impl Future` its callers see.
+package async_fn_return_mismatch;
+async fn g() -> i64 { return true; }
+fn main() {}

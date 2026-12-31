@@ -1,0 +1,11 @@
+// ADR 0069 R2: `?` after `.await` in an async fn returning Result: the awaited Result's Ok value,
+// and the residual converts into the async fn's (written) return type.
+package async_try_after_await_typed;
+async fn parse(ok: bool) -> Result<i64, String> {
+    if ok { Ok(1) } else { Err(String::from("no")) }
+}
+async fn sum() -> Result<i64, String> {
+    let a: bool = parse(true).await?;
+    Ok(1)
+}
+fn main() {}

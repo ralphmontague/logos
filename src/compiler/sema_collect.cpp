@@ -8339,7 +8339,7 @@ DeclBuilder SemaChecker::lower_spec_fn(TinyMapView node) {
     }
 
     if (node.has_key(la::BODY)) {
-        auto body_node = hir_body_(node.get(la::BODY.code), /*fragment=*/false);   // ADR 0030: the core form
+        auto body_node = hir_fn_body_(node);   // ADR 0030: the core form (ADR 0069 R2: an async fn's too)
         // B-fn-06: TAIL_EXPR acts as implicit return inside fn-body lowering
         // and the reachability check.
         bool saved_tail = tail_as_return_;
@@ -8925,10 +8925,37 @@ void SemaChecker::collect_fn(TinyMapView node, std::string_view struct_ctx,
             : void_t();
         rpit_bounds_sink_ = saved_sink;
     }
+    // ADR 0069 R2: `async fn f(..) -> R` is `fn f(..) -> impl Future<Output = R>`, an RPIT
+    // (ADR 0041) whose hidden type is the `async move` block the HIR wraps the body in.
+    const bool is_async_fn = fn_node_is_async_(node);
+    if (is_async_fn) {
+        if (base_name == "main")
+            error("`main` function is not allowed to be `async` (E0752)");
+        else if (!current_impl_trait_name_.empty())
+            error("`async fn` in a trait impl is not supported yet (ADR 0069 R6); "
+                  "return `impl Future<Output = ..>` from a plain fn");
+        else if (!rpit_bounds.empty())
+            error("`async fn` returning `impl Trait` is not supported yet (ADR 0069 R3)");
+        else if (node.has_key(la::BODY)) {
+            TraitBound tb = lang_trait_bound_("future_trait");
+            if (tb.trait_name.empty()) {
+                error("`async fn` needs the lang item `future_trait` (logos.lang.future::Future)");
+            } else {
+                tb.assoc_eqs.emplace_back("Output", info.ret_type ? info.ret_type : void_t());
+                TypeParam tp;
+                tp.bounds.push_back(std::move(tb));
+                rpit_bounds.push_back(std::move(tp));
+                LogosTypeBuilder t;
+                t.kind = LogosType::Kind::ImplTrait;
+                t.struct_name = "Future";
+                info.ret_type = pool_->alloc(std::move(t));
+            }
+        }
+    }
     // logos-core 1.1: precompute "body always diverges" for the
     // Rust-2024 `!`-fallback rule at infer_type_args. Cheap AST walk over
     // the body's last-stmt — see body_always_diverges_simple.
-    if (node.has_key(la::BODY)) {
+    if (node.has_key(la::BODY) && !is_async_fn) {   // an async fn returns its future
         info.body_always_diverges =
             body_always_diverges_simple(map_of(node.get(la::BODY.code)));
     }

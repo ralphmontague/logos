@@ -7887,8 +7887,9 @@ GONE-FILE  stdlib/lcm/deem/facthistory.logos  deleted at P5: FactHistory, the ep
 #                ALL 14787 -> 14788 (+1), NOIMPORTED 10227 -> 10228 (+1) — series asm-aarch64: pass inline_asm_aarch64.
 #                ALL 14788 -> 14792 (+4), NOIMPORTED 10228 -> 10232 (+4) — series async-core: pass generic_impl_ref_pattern_infer, impl_param_fn_bound_output, bc_static_projection_through_ref_impl; fail bc_projection_nonstatic_ref_refuse.
 #                ALL 14792 -> 14796 (+4), NOIMPORTED 10232 -> 10236 (+4) — series async-core: pass async_future_poll, async_fiber_get, async_fiber_get_xthread, static_addr_of_static_data.
-REGISTRY-ALL         14796
-REGISTRY-NOIMPORTED  10236
+#                ALL 14796 -> 14811 (+15), NOIMPORTED 10236 -> 10251 (+15) — series async-syntax: pass ufcs_wrapped_self_receiver, opaque_subtrait_projection; fail async_await_outside_async_refused, async_await_in_closure_refused, async_await_in_nested_fn_refused, async_block_break_refused, async_main_refused, async_closure_refused, async_fn_trait_impl_refused, async_fn_does_not_compile_yet, async_await_output_typed, async_try_after_await_typed, async_fn_return_mismatch, async_fn_get_typed, async_await_not_future_refused.
+REGISTRY-ALL         14811
+REGISTRY-NOIMPORTED  10251
 REGISTRY-TIERCOMMIT  179
 RENAMED-FIXTURE  tests/imported/fail/regions/regions-creating-enums.logos  tests/imported/pass/regions/regions-creating-enums.logos  `&Ast::Num(3i64)` (no Box in the imported shape) is a promoted constant once const promotion takes enum values; rustc 1.98.1 compiles it, exit 0
 RENAMED-FIXTURE  tests/imported/admit/regions/outlives-with-missing.logos  tests/imported/fail/regions/outlives-with-missing.logos  2026-09-13f: the bc_admits row it carried (lifereg.R17) was CLOSED, so the program leaves the admit shelf and becomes an ordinary fail fixture pinning the undeclared where SUBJECT refused as an unknown type

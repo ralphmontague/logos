@@ -1,0 +1,8 @@
+// ADR 0069 R2: `async fn` in a trait (and so in its impls) is R6.
+package async_fn_trait_impl_refused;
+struct S;
+trait T { fn run(&self) -> i64; }
+impl T for S {
+    async fn run(&self) -> i64 { 1 }
+}
+fn main() {}

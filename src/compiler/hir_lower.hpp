@@ -92,6 +92,9 @@ enum class Origin : int64_t {
     Try             = 16,  // `e?` (ADR 0030 S10 row 2)
     Comprehension   = 17,  // `[v for x in it]` / `{k: v for …}` / `@[…]` / `@{…}` (ADR 0030 S10 row 3)
     GuardLet        = 18,  // an `if let` match guard: its chain over `{ GUARD_LET_COMMIT; true }` / `false`
+    AsyncFn         = 19,  // an `async fn`'s body, wrapped as `async move { B }` (ADR 0069 R2)
+    AsyncBlock      = 20,  // `async [move] { B }` (ADR 0069 R2)
+    Await           = 21,  // `e.await` (ADR 0069 R2)
 };
 
 struct Diag {
@@ -105,7 +108,10 @@ public:
 
     // The core form of a body (a BLOCK, or an expression in a const / closure
     // position). `stmt` says whether `node` itself sits in statement position.
-    writ::AnyVal lower_body(writ::AnyVal node, bool stmt = false, bool fragment = false);
+    // `async_fn`: `node` is an `async fn`'s body, lowered as `async move { node }` whose
+    // closure returns `async_ret` (the fn's written return type; null: `()`), ADR 0069 R2.
+    writ::AnyVal lower_body(writ::AnyVal node, bool stmt = false, bool fragment = false,
+                            bool async_fn = false, writ::AnyVal async_ret = {});
 
     // A node code (with its shape) that must not reach sema once its body went
     // through lower_body — the surface-code gate asks this.
@@ -155,6 +161,16 @@ private:
     writ::AnyVal for_loop(writ::TinyMapView n, writ::AnyVal label);
     writ::AnyVal try_expr(writ::TinyMapView n);
     writ::AnyVal comprehension(writ::TinyMapView n);
+    // ADR 0069 R2, as rustc's AST -> HIR lowering:
+    //   async [move] { B }  -> ASYNC_BLOCK { [move] |mut __task_context: ResumeTy| -> R { B } }
+    //   e.await             -> match IntoFuture::into_future(e) { mut aw => loop {
+    //                            let pin = unsafe { Pin::new_unchecked(&mut aw) };
+    //                            let cx = unsafe { get_context(__task_context) };
+    //                            match Future::poll(pin, cx) {
+    //                              Poll::Ready(r) => break r, Poll::Pending => {} }
+    //                            __task_context = AWAIT_YIELD(__task_context); } }
+    writ::AnyVal async_block(writ::TinyMapView n);
+    writ::AnyVal await_expr(writ::TinyMapView n);
     std::string lang_item_path(writ::TinyMapView at, std::string_view l);
 
     // Builders: every node takes `from`'s position and the given origin.
@@ -189,9 +205,12 @@ private:
     // Loop scopes (every enclosing loop / labeled block, innermost last) and
     // the closure / nested-fn barriers over them.
     struct LoopScope { std::string label; bool is_block = false; bool valued = false; };
-    struct Barrier   { size_t depth = 0; bool closure = false; };
+    struct Barrier   { size_t depth = 0; bool closure = false; bool async_block = false; };
     std::vector<LoopScope> loops_;
     std::vector<Barrier>   barriers_;
+    // ADR 0069 R2: whether `.await` may stand here, innermost last: an async
+    // block's body (an async fn's is one) says yes, a closure or an item no.
+    std::vector<bool>      async_;
     // Inside an item of the body (a nested fn, an impl, a trait): its names
     // resolve in its own scope, when sema lowers it as an item of its own
     // (its body passes through here again), not in the enclosing body's.

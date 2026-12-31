@@ -1,0 +1,3 @@
+// ADR 0069 R2: `async fn main` is rustc's E0752 (no executor is started behind the program's back).
+package async_main_refused;
+async fn main() {}

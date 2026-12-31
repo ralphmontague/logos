@@ -1,0 +1,5 @@
+// ADR 0069 R2: `.await` outside an async fn or block is rustc's E0728 (the HIR pass, lexically).
+package async_await_outside_async_refused;
+async fn g() -> i64 { 1 }
+fn f() -> i64 { g().await }
+fn main() {}

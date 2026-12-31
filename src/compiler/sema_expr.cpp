@@ -3244,6 +3244,15 @@ lir::LExprPtr SemaChecker::lower_expr_inner(TinyMapView expr) {
     case la::BLOCK:       return lower_block_expr(expr);
     case la::MATCH:       return lower_match_expr(expr);
     case la::CLOSURE_EXPR: return lower_closure_expr(expr);
+    case la::ASYNC_BLOCK:
+        if (expr.has_key(la::BODY)) { hir_gate_(expr); return error_expr(); }   // the surface form
+        return lower_async_block_(expr);
+    // ADR 0069 R2: an `.await`'s suspension point; its value, the ResumeTy the
+    // body resumes with, is the one it suspended with until R3 gives it its own.
+    case la::AWAIT_YIELD: return lower_expr(map_of(expr.get(la::VALUE.code)));
+    case la::AWAIT_EXPR:   // lowered by the HIR pass
+        hir_gate_(expr);
+        return error_expr();
 
     case la::LABELED_BLOCK:   // a loop by now (the HIR pass)
         hir_gate_(expr);
@@ -21801,7 +21810,9 @@ lir::LExprPtr SemaChecker::lower_static_call(TinyMapView node) {
     // rustc's `$crate::vec::Vec`): pinned to that package, as a lang item is.
     if (lang_pkg.empty() && hir_origin_(node) != hir::Origin::User)
         if (const auto sep = class_name.rfind("::");
-            sep != std::string::npos && find_struct_by_name(class_name.substr(sep + 2)).second) {
+            sep != std::string::npos &&
+            (structs_.count(type_id(class_name.substr(0, sep), class_name.substr(sep + 2))) ||
+             find_struct_by_name(class_name.substr(sep + 2)).second)) {
             lang_pkg = class_name.substr(0, sep);
             class_name = class_name.substr(sep + 2);
             call_pkg_qualifier_ = lang_pkg;
@@ -22090,15 +22101,37 @@ lir::LExprPtr SemaChecker::lower_static_call(TinyMapView node) {
         // trait-UFCS instance dispatch on the first arg's type (G159-2 guard).
         find_datatype_by_name(std::string(class_name)).second == nullptr) {
         TypeRef rt = expr_type(arg_exprs[0]);
+        // A receiver whose type wraps Self (`self: Pin<&mut Self>`, `self: Box<Self>`): Self is
+        // what that type binds against the argument's, as rustc's (`Future::poll(Pin::new(&mut f),
+        // cx)` is `<F as Future>::poll`). The argument's type is not Self less references.
+        TypeRef wrap_self = nullptr;
+        if (const SemaTraitInfo* td0 = rt ? find_trait_iter_scoped(std::string(class_name)) : nullptr)
+            for (auto& tm : td0->methods) {
+                if (tm.name != method_name) continue;
+                if (tm.has_self_receiver && !tm.param_types.empty() && tm.param_types[0]) {
+                    const TypeRef p0 = tm.param_types[0];
+                    const auto pk = p0.kind();
+                    if (pk != LogosType::Kind::TypeVar && pk != LogosType::Kind::Ref &&
+                        pk != LogosType::Kind::MutRef && pk != LogosType::Kind::Ptr && type_mentions_var_(p0, "Self")) {
+                        // unify_types never binds `Self`: it stands as a fresh variable here.
+                        SemaSubst as_var{{"Self", make_typevar("__wrapped_self")}};
+                        logos::compiler::StrMap<TypeRef> b;
+                        unify_types(subst_type_sema(p0, as_var), rt, b);
+                        if (auto it = b.find("__wrapped_self"); it != b.end() && it->second) wrap_self = it->second;
+                    }
+                }
+                break;
+            }
+        const TypeRef self_probe = wrap_self ? wrap_self : rt;
         // `Tr::m(t)` with `t: T` and `T: Tr` in the parameter environment: the
         // bound answers, as rustc prefers a where-clause candidate to any impl
         // (`IntoIterator::into_iter(t)` under `T: IntoIterator` is not the
         // blanket `impl<I: Iterator> IntoIterator for I`). Lowered as the method
         // call through the bound, from arguments that are plain variables (so
         // lowering them again is pure).
-        if (rt && (TypeRef(rt).kind() == LogosType::Kind::TypeVar || is_generic_projection(rt))) {
-            const std::string bkey = TypeRef(rt).kind() == LogosType::Kind::TypeVar
-                ? std::string(TypeRef(rt).type_var_name()) : type_str(rt);
+        if (self_probe && (TypeRef(self_probe).kind() == LogosType::Kind::TypeVar || is_generic_projection(self_probe))) {
+            const std::string bkey = TypeRef(self_probe).kind() == LogosType::Kind::TypeVar
+                ? std::string(TypeRef(self_probe).type_var_name()) : type_str(self_probe);
             const SemaTraitInfo* want = find_trait_iter_scoped(std::string(class_name));
             bool by_bound = false;
             // KEY-IDENTITY: a type parameter's name / a projection's spelling, the
@@ -22267,6 +22300,17 @@ lir::LExprPtr SemaChecker::lower_static_call(TinyMapView node) {
         if (titem && !titem->has_self_receiver && !ufcs_fi && hir_origin_(node) != hir::Origin::Try &&
             std::ranges::none_of(titem->param_types, [](TypeRef p) { return type_mentions_var_(p, "Self"); }))
             rt = nullptr;
+        // A wrapped receiver's Self (above) names the impl; the argument is not peeled.
+        if (!ufcs_fi && wrap_self) {
+            std::string kw;
+            std::vector<TypeRef> tw = node.has_key(la::TYPE_PARAMS) ? collect_type_args(node) : std::vector<TypeRef>{};
+            if ((ufcs_fi = resolve_trait_item_(class_name, wrap_self, method_name, &kw, tw))) {
+                resolved_class = type_str(wrap_self);
+                mangled = kw;
+            }
+            rt = wrap_self;
+            by_value_self = true;
+        }
         // A `&self` method's Self is the argument less ONE reference, as rustc's
         // (`Clone::clone(a)` with `a: &&'a T` is `<&'a T as Clone>::clone`, a
         // `&'a T` — peeling to T called T's clone and returned a T). Only when
@@ -23587,6 +23631,36 @@ namespace {
 struct ClosureLit { const writ::MemHolder* holder; const uint8_t* node; };
 std::vector<ClosureLit>& closure_literals_() { static std::vector<ClosureLit> v; return v; }
 std::mutex& closure_literals_mu_() { static std::mutex m; return m; }
+}
+
+// ADR 0069 R2: `async [move] { B }` — the HIR's ASYNC_BLOCK { VALUE: the closure
+// `[move] |mut __task_context: ResumeTy| -> R { B } }`. The closure is typed as any
+// closure (captures, returns, `?`); the block's type is an opaque
+// `impl Future<Output = R>` keyed per block, so `.await` on it, an async fn's
+// hidden type and a caller's obligations answer from the bound. Its value is
+// the state machine the coroutine transform lays out (R3); until then the block
+// is refused here, after its body type-checked.
+lir::LExprPtr SemaChecker::lower_async_block_(TinyMapView node) {
+    lir::LExprPtr clo = lower_closure_expr(map_of(node.get(la::VALUE.code)));
+    TypeRef ct = expr_type(clo);
+    if (!ct || ct.kind() != LogosType::Kind::Closure || !ct.closure_ret()) return clo;
+    TraitBound tb = lang_trait_bound_("future_trait");
+    if (tb.trait_name.empty()) {
+        error("`async` needs the lang item `future_trait` (logos.lang.future::Future)");
+        return error_expr();
+    }
+    TypeRef out = ct.closure_ret();
+    tb.assoc_eqs.emplace_back("Output", out);
+    const std::string key = std::format("impl#{}::async{}#0", cur_package_, async_block_counter_++);
+    opaque_defs_[key] = OpaqueDef{{}, {std::move(tb)}, "Future", true};
+    TypeRef op = make_opaque_(key, {});
+    if (hir_origin_(node) == hir::Origin::AsyncFn)
+        error("`async fn` does not compile yet: its body type-checks, but the coroutine transform "
+              "that lays out its future is ADR 0069 R3");
+    else
+        error("`async` blocks do not compile yet: the body type-checks, but the coroutine transform "
+              "that lays out the future is ADR 0069 R3");
+    return builder().lit_int(0, op);
 }
 
 lir::LExprPtr SemaChecker::lower_closure_expr(TinyMapView node) {

@@ -1,7 +1,7 @@
 # ADR 0069. async / .await as in Rust, at home on fibers
 
 Status: PROPOSED (User asked for async that works well with fibers, 2026-12-31; Q1-Q3 answered the same
-day, folded into D2, D4 and D5). Nothing here is implemented.
+day, folded into D2, D4 and D5). R1 and R2 are implemented (Progress, below).
 
 ## Problem
 
@@ -125,3 +125,33 @@ kernel writes into freed memory.
   - The thread pool's cross-thread wake lost wakes (std.rt.fiber.thread): the worker's `sleeping` flag
     and the SPSC inbox indices were plain loads and stores on both sides of a Dekker pair. Measured 19
     hangs in 100 runs of a 200-round cross-thread `get()`; 0 in 600 with atomics.
+- R2, series async-syntax (2026-12-31): the front end, as rustc's AST -> HIR lowering.
+  - Grammar: `async fn` (also `pub`, `async unsafe fn`, `async extern "ABI" fn`; the qualifier rides in
+    fn_kw's / unsafe_kw's node), `async { }` / `async move { }`, `.await`, `async |..|` (parsed, refused
+    until R6). `async fn` in a trait declaration does not parse yet (R6).
+  - HIR: an async block is `ASYNC_BLOCK { [move] |mut __task_context: ResumeTy| -> R { B } }` (the closure is
+    the body: its captures are the future's, its `return` and `?` complete it); an `async fn`'s body is
+    wrapped as `async move { B }` with R its written return type; `e.await` is
+    `match IntoFuture::into_future(e) { mut aw => loop { let pin = unsafe { Pin::new_unchecked(&mut aw) };
+    let cx = unsafe { get_context(__task_context) }; match Future::poll(pin, cx) { Poll::Ready(r) => break r,
+    Poll::Pending => {} } __task_context = AWAIT_YIELD(__task_context); } }`, every name by lang item
+    (`future_trait`, `into_future`, `Poll`, `pin`, `ResumeTy`, `get_context`; ResumeTy and get_context are
+    rustc's, in logos.lang.future). AWAIT_YIELD is the suspension point R3 transforms. Refused lexically:
+    `.await` outside an async body, in a closure or a fn item inside one (E0728), `break` / `continue`
+    across an async block (E0267).
+  - Sema: `async fn f(..) -> R` is the RPIT `-> impl Future<Output = R>` (ADR 0041), its hidden type the
+    block's; an async block is an opaque `impl Future<Output = R>` keyed per block. Callers see only the
+    bound (`f().get()` is R). `async fn main` is E0752; `async fn` in a trait impl is refused (R6), as is
+    `async fn` returning `impl Trait` (R3). After type-checking, each async block and async fn body is
+    refused: the coroutine transform that lays out the future is R3.
+  - Sema bugs found on the way, fixed: a trait call `Tr::m(x)` whose receiver wraps Self (`self: Pin<&mut
+    Self>`, `self: Box<Self>`) took Self as the argument less references, so `Future::poll(Pin::new(&mut f),
+    cx)` returned `Poll<_::Output>`; Self is now what the receiver type binds against the argument. A
+    projection spelled through a subtrait (`Self::Output` in `trait FiberGet: Future`) on an opaque or
+    bounded type was not answered by the bound on the trait that declares the item. A compiler expansion's
+    struct path (`logos.lang.pin::Pin`) was looked up in the user's scope, not by identity.
+  - Not fixed (seen on the way): `unsafe { e }.m()` / `{ e }.m()` at the start of a statement does not
+    parse, async or not (rustc continues the expression); a trait call through a bound whose receiver is an
+    rvalue in a `match` scrutinee (`Future::poll(Pin::new(&mut opaque), cx)`) is not lowered through the
+    bound; `.await` on a non-future says `IntoFuture` is not implemented rather than rustc's "is not a
+    future".

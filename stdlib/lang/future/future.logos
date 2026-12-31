@@ -6,19 +6,22 @@
 package logos.lang.future;
 use logos.lang.pin;
 use logos.lang.task;
-use logos.lang.marker;     // Unpin, PhantomData
+use logos.lang.marker;     // Unpin, PhantomData, Copy
+use logos.lang.clone;
 use logos.lang.option;
 use logos.lang.ops;        // FnMut
 use logos.lang.panic;
 
 /// A value that will be ready later; `poll` makes progress, and on Pending
 /// has arranged for `cx.waker()` to be called when polling again is useful.
+#[lang = "future_trait"]
 pub trait Future {
     type Output;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output>;
 }
 
 /// What `.await` takes: anything that turns into a future.
+#[lang = "into_future"]
 pub trait IntoFuture {
     type Output;
     type IntoFuture: Future<Output = Self::Output>;
@@ -38,6 +41,24 @@ impl<F: Future + Unpin> Future for &mut F {
         let inner: &mut &mut F = self.get_mut();
         Pin::new(&mut **inner).poll(cx)
     }
+}
+
+/// The context an `async` body is resumed with, as rustc's `ResumeTy`: a raw
+/// pointer, so the body's state names no lifetime of the poll that resumed it.
+/// The compiler passes it to an `async` body and back from each await point
+/// (ADR 0069 D2); `.await` reads the context through `get_context`.
+#[lang = "ResumeTy"]
+pub struct ResumeTy { cx: *mut Context<'static> }
+impl Clone for ResumeTy {
+    fn clone(&self) -> ResumeTy { *self }
+}
+impl Copy for ResumeTy {}
+
+/// The context behind a `ResumeTy`, for the `poll` an `.await` makes. Unsafe:
+/// valid only during the poll that passed it (rustc's `get_context`).
+#[lang = "get_context"]
+pub unsafe fn get_context<'a, 'b>(cx: ResumeTy) -> &'a mut Context<'b> {
+    &mut *(cx.cx as *mut Context<'b>)
 }
 
 /// A future ready at once with `t`.

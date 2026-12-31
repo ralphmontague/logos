@@ -1,0 +1,1 @@
+`main` function is not allowed to be `async` (E0752)

@@ -11416,7 +11416,9 @@ private:
     // `fragment`: text parsed after the body walk (a macro's arguments, a
     // reparsed tail, include!, a spliced quote) — the loops around it are not
     // the pass's to see (hir_lower.hpp).
-    writ::TinyMapView hir_body_(writ::AnyVal body, bool fragment = true) {
+    // `async_fn` / `async_ret`: an `async fn`'s body and its written return type (ADR 0069 R2).
+    writ::TinyMapView hir_body_(writ::AnyVal body, bool fragment = true, bool async_fn = false,
+                                writ::AnyVal async_ret = {}) {
         hir_.set_file(file_);
         hir_.set_lang_paths([this](std::string_view l) -> std::string {
             const LangItem* li = lang_item(l);
@@ -11460,10 +11462,44 @@ private:
             if (enter) hir_block_scopes_.push_back(std::make_unique<BlockItemScope>(*this, b, std::string(), false, false));
             else hir_block_scopes_.pop_back();
         });
-        writ::AnyVal core = hir_.lower_body(body, /*stmt=*/false, fragment);
+        writ::AnyVal core = hir_.lower_body(body, /*stmt=*/false, fragment, async_fn, async_ret);
         hir_report_();
         return map_of(core);
     }
+    // ADR 0069 R2: `async fn` (fn_kw's node, the FN's ABI) or `async unsafe fn`
+    // (unsafe_kw's node, its FN_QUAL).
+    bool fn_node_is_async_(writ::TinyMapView node) {
+        using namespace sema_detail;
+        for (uint8_t k : {la::ABI.code, la::FN_QUAL.code}) {
+            if (!node.has_key(k)) continue;
+            writ::AnyVal q = node.get(k);
+            if (q.is_null() || !q.is_pointer()) continue;
+            if (map_of(q).has_key(la::IS_ASYNC)) return true;
+        }
+        return false;
+    }
+    // The body of `node` (an FN) through the HIR pass, as an async fn's when it is one.
+    writ::TinyMapView hir_fn_body_(writ::TinyMapView node) {
+        using namespace sema_detail;
+        const bool async_fn = fn_node_is_async_(node);
+        return hir_body_(node.get(la::BODY.code), /*fragment=*/false, async_fn,
+                         async_fn && node.has_key(la::RET_TYPE) ? node.get(la::RET_TYPE.code) : writ::AnyVal{});
+    }
+    // A bound on the lang-item trait `lang` (no arguments), by identity: a user's
+    // homonym in scope does not capture it. Empty trait_name when it is not declared.
+    TraitBound lang_trait_bound_(std::string_view lang) {
+        TraitBound tb;
+        const LangItem* li = lang_item(lang);
+        if (!li || li->target != AttrTarget::Trait) return tb;
+        tb.trait_name = li->package.empty() ? li->name : li->package + "::" + li->name;
+        resolve_bound_trait_(tb);
+        tb.trait_name = li->name;
+        return tb;
+    }
+    // ADR 0069 R2: an async block (the HIR's ASYNC_BLOCK over its closure) typed as an
+    // opaque `impl Future<Output = R>`; refused until the coroutine transform (R3).
+    lir::LExprPtr lower_async_block_(writ::TinyMapView node);
+    uint32_t async_block_counter_ = 0;
     static bool lookup_type_by_name_prim_(std::string_view n) { return is_builtin_type_name(n); }
     // ADR 0030 Q1: the written name of a nominal impl target (`pkg.path.S` →
     // `S`). `denoted`: the item a qualified path or a renamed import names, as
