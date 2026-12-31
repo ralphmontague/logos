@@ -1,6 +1,6 @@
 # ADR 0064. HRPC IDL: a Logos extension for an object graph addressed by command documents
 
-Status: PROPOSED. Direction set by User: «IDL у нас — подмножество (диалект) Logos, ориентированное на модель RPC над объектами», refined: «logos-idl — это только отдельный драйвер. А так, это тот же самый logosc, и IDL — просто расширение Logos»; containers' API becomes command-based over Writ documents; a separate compiler `logos-idl` (sema, mono, metaprog) emits C++ artifacts; answers to Q1–Q4 of the first draft are folded into D3–D6.
+Status: PROPOSED. Direction set by User: the IDL is a subset (dialect) of Logos aimed at an RPC-over-objects model, refined: logos-idl is only a separate driver; otherwise it is the same logosc, and the IDL is just an extension of Logos; containers' API becomes command-based over Writ documents; a separate compiler `logos-idl` (sema, mono, metaprog) emits C++ artifacts; answers to Q1–Q4 of the first draft are folded into D3–D6.
 
 ## Problem
 

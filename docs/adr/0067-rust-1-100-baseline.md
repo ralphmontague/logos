@@ -1,6 +1,6 @@
 # ADR 0067. Rust 1.100.1 is the reference Logos measures against
 
-Status: PROPOSED (User: «Проапгрейдим до 1.100.1», 2026-12-15). Series `rust-1.100`.
+Status: PROPOSED (User decided to upgrade to 1.100.1, 2026-12-15). Series `rust-1.100`.
 
 ## Problem
 

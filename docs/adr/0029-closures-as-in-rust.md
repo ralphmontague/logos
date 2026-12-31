@@ -1,7 +1,7 @@
 # ADR 0029. A closure is a type: per-literal identity, captures in the type, and the body as an L-IR function
 
 Status: IMPLEMENTED (checked). Accepted as direction
-(User,: «делаем как в Rust. Заодно добавим замыкания в L-IR»).
+(User decided to do it as in Rust, and to add closures to L-IR along the way).
 Landed: S0 (82ebecfc9), S1 (e1bb1eb23), S2 (edfede5e4), S5a (decc456cf), S5b
 (6102130f6), S3 (staged, User: S3.1 5d36ceb19 + 0c7e98c8b; S3.2
 layout 57ec5b1ae + a47494cd0, rewrite R0 6e950c9af, R1+R2 0a427edc0 +

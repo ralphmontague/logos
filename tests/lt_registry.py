@@ -578,6 +578,13 @@ SINGLETONS = {
         T('logos_09_idl_interop_demo',
           ['{tsrc}/idl_hrpc_demo_gate.sh', '{src}/examples/idl_interop', '{build}'],
           'logos;pass;suite_semantic_core;tier_commit', timeout=300, env=LIB),
+        # logosc --target (ADR 0068): the programs of android_cross.list compiled for the build's Android
+        # target, linked with the NDK against lib/logos/<triple>/ and run under qemu-aarch64, each as its
+        # .expected says; the object aarch64, a target laid out unlike the host refused. Skipped (77)
+        # without LOGOS_TARGETS/LOGOS_ANDROID_NDK or qemu-aarch64.
+        T('logos_09_android_cross',
+          ['{tsrc}/android_cross_gate.sh', '{logosc}', '{build}', '{tsrc}'],
+          'logos;pass;suite_semantic_core;tier_commit', timeout=600, processors=4, skip_rc=77),
         # ADR 0031 R4.5 — NO WELL-FORMED QUERY READS A NAME AS THE `i64` BASELINE.
         T('logos_09_ty_default',
           ['{tsrc}/ty_default_gate.sh', '{logosc}', '{tsrc}', '{tbin}/facts'],

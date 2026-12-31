@@ -790,7 +790,7 @@ is itself EDB, queryable by Deem; the loop closes.
    Left: composition; placement.
 
    **Composition: a part named by its declaration (detail,;
-   pre-approved row, «одобряю ADR 0020»).** What exists: a
+   pre-approved row, under the approval of ADR 0020).** What exists: a
    container already owns parts — the labelled tree's label vector (ADR 0048
    R8, the root's PARTS slot), the queue's `str -> i64` log (`QueueLog`), the
    multimap's streams — but each is fixed by its kind, and no declaration

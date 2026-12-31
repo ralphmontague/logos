@@ -114,7 +114,7 @@ Gate: the full incremental suite green over the new FactStore + an
 epoch-history test (facts of epoch N readable after N+k).
 
 **P2 — commit history + merge commits + S4 v0 (D2).** Commit HISTORY is
-nearly absent and gets built here (user accent #3, "надо делать всё"), with
+nearly absent and gets built here (user accent #3: all of it gets built), with
 Memoria's MemoryStore as the hint and lightweight as the constraint: named
 branches/heads (a head = a named moving ref to a commit), commit metadata
 (epoch, an optional label), history walking (`log(head)`), and multi-parent

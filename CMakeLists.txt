@@ -311,6 +311,38 @@ foreach(a ${_logos_lib_archives})
     endif()
 endforeach()
 
+# ── Other targets (logosc --target, src/compiler/target.hpp) ───────────────
+#
+# For each triple in LOGOS_TARGETS the stdlib layers and the C runtime are built
+# for it into lib/logos/<triple>/, for the linker only: a program for the target is
+# compiled against the host's stdlib (logosc reads its metadata and runs metaprograms
+# on the host) and linked against these. A triple with `android` in it takes its
+# sysroot from LOGOS_ANDROID_NDK (r27 or later), any other from LOGOS_TARGET_SYSROOT.
+set(LOGOS_TARGETS "" CACHE STRING "Triples to build the stdlib for besides the host, e.g. aarch64-linux-android29")
+set(LOGOS_ANDROID_NDK "" CACHE PATH "Android NDK (r27+) for the *-android* LOGOS_TARGETS")
+set(LOGOS_TARGET_SYSROOT "" CACHE PATH "Sysroot for the LOGOS_TARGETS that are not Android")
+function(logos_target_sysroot out t)
+    if(t MATCHES "android")
+        if(NOT LOGOS_ANDROID_NDK)
+            message(FATAL_ERROR "LOGOS_TARGETS has ${t}: set LOGOS_ANDROID_NDK to an Android NDK (r27 or later)")
+        endif()
+        set(${out} "${LOGOS_ANDROID_NDK}/toolchains/llvm/prebuilt/linux-x86_64/sysroot" PARENT_SCOPE)
+    else()
+        set(${out} "${LOGOS_TARGET_SYSROOT}" PARENT_SCOPE)
+    endif()
+endfunction()
+if(LOGOS_TARGETS)
+    # The C runtime for another target is compiled by the clang of the LLVM logosc uses.
+    find_program(LOGOS_TARGET_CLANG NAMES clang-${LOGOS_LLVM_MAJOR} clang
+                 HINTS /usr/lib/llvm-${LOGOS_LLVM_MAJOR}/bin NO_CACHE REQUIRED)
+    find_program(LOGOS_TARGET_AR NAMES llvm-ar-${LOGOS_LLVM_MAJOR} llvm-ar
+                 HINTS /usr/lib/llvm-${LOGOS_LLVM_MAJOR}/bin NO_CACHE REQUIRED)
+    foreach(t ${LOGOS_TARGETS})
+        file(MAKE_DIRECTORY ${LOGOS_BUILD_LIB_DIR}/${t})
+        message(STATUS "logos: stdlib also for --target=${t} in ${LOGOS_BUILD_LIB_DIR}/${t}")
+    endforeach()
+endif()
+
 # Find dependencies. PkgConfig is used by sub-targets (reactor/hrpc) which
 # re-`find_package` it themselves; the SQLite3 dependency was dropped together
 # with the verification SQLite trace sink.

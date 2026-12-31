@@ -52,7 +52,7 @@ rule_stats(qid, epoch, rule_id, step, firings)
 query_meta(qid, epoch, started_at, budget_kind, budget_val)
 ```
 
-Bound like any source via `QEnv::bind_source` (ADR 0014 §1.2 idiom). Zero semantic risk: no rule can affect these facts within its own run (I1). This alone enables `taking_long(qid) :- step_stats(...), expected_cost(...), …` — the "чёт я долго думаю" predicate; `expected_cost` starts as a static table, later a learned model over accumulated traces.
+Bound like any source via `QEnv::bind_source` (ADR 0014 §1.2 idiom). Zero semantic risk: no rule can affect these facts within its own run (I1). This alone enables `taking_long(qid) :- step_stats(...), expected_cost(...), …` — the taking-too-long predicate; `expected_cost` starts as a static table, later a learned model over accumulated traces.
 
 First-cut deviations (deliberate): `qid`/`stratum`/`rel` collapse (single-rel engine — trace lives per engine instance); `ms` → `ns` (monotonic, finer); `mem_bytes` not sampled — no RSS intrinsic, and the deterministic proxy (`total_rows·ncols`) is *derivable from the trace*, i.e. a deemed fact, not a sensor; `rule_stats` deferred until multi-rule strata exist incrementally. Recompute (build / agg-retraction fallback) is one batch step — inner rounds invisible by design. `IncrJoin`/`Query::run` instrumentation follows when S2 needs it.
 

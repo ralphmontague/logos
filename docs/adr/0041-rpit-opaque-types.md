@@ -97,5 +97,5 @@ Rust desugars it to an associated type per method. Here the trait declaration's 
 
 ## Consequences
 
-- **ABI:** none for stdlib (it has no RPIT); a new sparse LIR decl key `MENTIONS_OPAQUE` ("abi можно ломать", pre-release).
+- **ABI:** none for stdlib (it has no RPIT); a new sparse LIR decl key `MENTIONS_OPAQUE` (the ABI may break, pre-release).
 - **Blast radius:** every sema switch over `Kind` that may meet a call result. R1 makes `Opaque` reach only the sites R2 opts in, so R0's census decides R2's scope.

@@ -20,7 +20,7 @@ their cell types. In Memoria/C++ the equivalent machinery (substream
 dispatchers/accumulators) is TMP and was never finished cleanly. Logos has
 first-class metaprogramming; this code is its prime target — but the ops must
 first be closed into an ALGEBRA so ONE generator implements all of it
-("всё и сразу"), not a forest of one-off metaprograms.
+(everything at once), not a forest of one-off metaprograms.
 
 ## The algebra
 

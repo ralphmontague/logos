@@ -94,6 +94,7 @@ add_executable(logosc
     mlir_gen_dyn.cpp
     mlir_gen_debug.cpp
     compile_pipeline.cpp
+    target.cpp
     jobserver.cpp
     emit_module.cpp
     unit_graph.cpp
@@ -212,8 +213,9 @@ else()
         # MLIR → LLVM IR translation
         MLIRTargetLLVMIRExport MLIRTargetLLVM
         MLIRBuiltinToLLVMIRTranslation MLIRLLVMToLLVMIRTranslation
-        # LLVM backend (x86)
+        # LLVM backends: x86, and AArch64 for --target (target.cpp)
         LLVMX86CodeGen LLVMX86AsmParser LLVMX86Desc LLVMX86Info
+        LLVMAArch64CodeGen LLVMAArch64AsmParser LLVMAArch64Desc LLVMAArch64Info
         # LLVM core
         LLVMCore LLVMSupport LLVMTarget LLVMTargetParser LLVMMC
         LLVMAsmPrinter LLVMCodeGen LLVMAnalysis LLVMTransformUtils
@@ -268,6 +270,11 @@ endif()
 # `<reldir>` (flat build tree), so one binary serves both layouts.
 target_compile_definitions(logosc PRIVATE
     LOGOS_LIB_RELDIR="../${LOGOS_LIB_RELDIR}")
+# --target (target.cpp): another target's ELF objects are written by LLVM's objcopy,
+# which has every backend; GNU objcopy here has the host's only.
+if(EXISTS "${LLVM_TOOLS_BINARY_DIR}/llvm-objcopy")
+    target_compile_definitions(logosc PRIVATE LOGOS_LLVM_OBJCOPY="${LLVM_TOOLS_BINARY_DIR}/llvm-objcopy")
+endif()
 # The version lives in ONE generated source, regenerated at every build (the
 # commit and the working tree change without a reconfigure) and rewritten only
 # when its text changes, so a new version recompiles this file alone.

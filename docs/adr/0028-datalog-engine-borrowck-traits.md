@@ -319,7 +319,7 @@ would be a second rule set, and it would refuse only sound programs.
   position, or `~` for the implicit origin of a loan-carrying type that
   declares no lifetime.
 - The stdlib's reference-yielding iterators carry lifetimes as in Rust
-  (Victor: "делай как в Rust"): `SliceIter<'a, T>`, `VecIter<'a, T>`,
+  (Victor asked for it to be done as in Rust): `SliceIter<'a, T>`, `VecIter<'a, T>`,
   `VecIterMut<'a, T>`, `HashMapIter/Keys/Values<'a, K, V>`,
   `HashSetIter<'a, K>`, `BTreeMapIter<'a, K, V>`, `Chunks<'a, T: 'a>`,
   `Windows<'a, T: 'a>`.

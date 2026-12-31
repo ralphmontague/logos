@@ -13,6 +13,7 @@
 
 #include <deque>
 #include <logos/compiler/probe.hpp>
+#include "target.hpp"
 #include "sema_impl.hpp"
 #include "sema_persist.hpp"
 #include "mono_impl.hpp"        // Mono::enum_instance_name — THE ONE composer
@@ -5939,56 +5940,16 @@ struct CfgLexer {
 
 }  // namespace
 
-// Compile-target metadata. For the current Logos runtime these match the
-// platform the compiler is built for. Eventually a `--target` flag would
-// override; for now we expose host-platform values.
-static const char* k_target_arch =
-#if defined(__x86_64__)
-    "x86_64"
-#elif defined(__aarch64__)
-    "aarch64"
-#elif defined(__i386__)
-    "x86"
-#else
-    "unknown"
-#endif
-    ;
-static const char* k_target_os =
-#if defined(__linux__)
-    "linux"
-#elif defined(__APPLE__)
-    "macos"
-#elif defined(_WIN32)
-    "windows"
-#else
-    "unknown"
-#endif
-    ;
-static const char* k_target_endian =
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    "big"
-#else
-    "little"
-#endif
-    ;
-static const char* k_target_family =
-#if defined(__unix__) || defined(__APPLE__)
-    "unix"
-#elif defined(_WIN32)
-    "windows"
-#else
-    ""
-#endif
-    ;
-static const char* k_target_pointer_width = sizeof(void*) == 8 ? "64" : "32";
-
+// Compile-target metadata: --target's, or the host's (target.hpp), by Rust's names.
 static bool match_cfg_key_value(std::string_view key, std::string_view val,
                                 const logos::compiler::StrSet& features) {
-    if (key == "target_arch")          return val == k_target_arch;
-    if (key == "target_os")            return val == k_target_os;
-    if (key == "target_endian")        return val == k_target_endian;
-    if (key == "target_family")        return val == k_target_family;
-    if (key == "target_pointer_width") return val == k_target_pointer_width;
+    const logos::compiler::TargetCfg& t = logos::compiler::target_cfg();
+    if (key == "target_arch")          return val == t.arch;
+    if (key == "target_os")            return val == t.os;
+    if (key == "target_env")           return val == t.env;
+    if (key == "target_endian")        return val == t.endian;
+    if (key == "target_family")        return val == t.family;
+    if (key == "target_pointer_width") return val == t.pointer_width;
     if (key == "feature")              return features.count(std::string(val)) != 0;
     // Unknown key — match Rust: silently false.
     return false;
@@ -5997,8 +5958,8 @@ static bool match_cfg_key_value(std::string_view key, std::string_view val,
 static bool match_cfg_flag(std::string_view name,
                            const logos::compiler::StrSet& features) {
     // Bare identifiers: `unix`, `windows`, `test`, `debug_assertions`, etc.
-    if (name == "unix")               return std::string_view(k_target_family) == "unix";
-    if (name == "windows")            return std::string_view(k_target_family) == "windows";
+    if (name == "unix")               return logos::compiler::target_cfg().family == "unix";
+    if (name == "windows")            return logos::compiler::target_cfg().family == "windows";
     if (name == "test")               return features.count("test") != 0;
     if (name == "debug_assertions")   return features.count("debug_assertions") != 0;
     // Otherwise treat as a feature-like flag, checked against features set.

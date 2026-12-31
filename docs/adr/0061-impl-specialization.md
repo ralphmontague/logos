@@ -1,6 +1,6 @@
 # ADR 0061. Impl specialization: a more specific impl overrides `default` items
 
-Status: ACCEPTED (User: «возьмись за нее»); R0 DONE; R1, R3 DONE (532f08c3f, 44ae45783); R2 DONE (b9ba3367a, 4e88665df); R4 DONE (3391c21f6, 67a343dac); R5 CLOSED by an amendment of D2 (below): the `fallback` rule is kept; R6 DONE. Proposed (main). Direction set by User: Rust compatibility is not a goal here («совместимость с Rust не является целью. Для нормальной поддержки специализации обобщенных типов мы можем изменить семантику языка»); impls first, specialization of type definitions later («да, сначала impl»).
+Status: ACCEPTED (User asked for it to be taken up); R0 DONE; R1, R3 DONE (532f08c3f, 44ae45783); R2 DONE (b9ba3367a, 4e88665df); R4 DONE (3391c21f6, 67a343dac); R5 CLOSED by an amendment of D2 (below): the `fallback` rule is kept; R6 DONE. Proposed (main). Direction set by User: Rust compatibility is not a goal here (for proper support of specialization of generic types, the semantics of the language may change); impls first, specialization of type definitions later (User confirmed impls come first).
 
 ## Problem
 

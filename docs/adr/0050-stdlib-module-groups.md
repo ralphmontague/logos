@@ -1,6 +1,6 @@
 # ADR 0050: the stdlib layers as groups of modules
 
-Status: ACCEPTED (R0 reviewed by main; D5 changed to sibling roots). User: «Мы можем декомпозицию модуля на сабмодули сделать явной. Нужды в автоматизации этого процесса нет никакой. Ну, придется немного подвигать файлы по каталогам. Однократная задача.», then «Просто у нас получается теперь группа модулей lang, mem, lcm и std» and «да, поддерживаю зависимость от группы». R0 is this text. The language does not change; no package is renamed. Open questions resolve as rustc/cargo does.
+Status: ACCEPTED (R0 reviewed by main; D5 changed to sibling roots). User decided that the split of a module into submodules can be made explicit, with no need to automate it: some files move between directories, once. User then noted that this makes lang, mem, lcm and std a module group, and supported a dependency on a group. R0 is this text. The language does not change; no package is renamed. Open questions resolve as rustc/cargo does.
 
 ## Problem
 
@@ -35,7 +35,7 @@ Member edges (from the graph above): mem-bt → mem-core; mem-wql → mem-core; 
 - A group of several members has a group file, `stdlib/<g>/logos.group`, written by hand: `group logos-<g>` and one `member <name>` line per member. The build installs it next to the archives as `logos-<g>.group`.
 - A member has no implicit dependencies: it lists them, a member (`depends logos-mem-core`) or a whole group (`depends logos-mem`), as std's Cargo.toml lists core and alloc. Implicit tier dependencies stay a user-module convenience, like a crate's implicit std. Otherwise std would depend on all of mem and lcm, and wait for mem-wql and lcm-canon.
 
-**D3. A dependency on a group is a dependency on all its members** (User: «да, поддерживаю зависимость от группы»).
+**D3. A dependency on a group is a dependency on all its members** (User supported a dependency on a group).
 - `depends logos-mem`, `tier_libraries()` and a program's implicit std dependency name groups. A name resolves as a crate does (ADR 0046 R5): its `--extern name=<path>`, else `lib<name>.a` in the `-L` dirs; a name that is a group (`--extern logos-mem=<path>.group`, else `logos-mem.group` in the `-L` dirs) expands to its members, each resolved the same way (its `--extern`, else `lib<member>.a` in the group file's directory). Nothing is scanned: the members are enumerated by the group file.
 - No facade module re-exports anything: packages are not crate-scoped, so `use logos.mem.bt.map` needs only that the archive holding it is a dependency. User sources do not change.
 - cargo has no layered groups; the nearest is a workspace with its member list. The difference is D4.
@@ -192,7 +192,7 @@ Member edges (from the graph above): mem-bt → mem-core; mem-wql → mem-core; 
     - main has 4 modules, so "≤ 2 module edges" holds for most of its run, and its tail is not comparable.
     - The ceiling is the most a jobserver could recover if every core were busy. It is not a promise: the critical path bounds it from below.
     - Every configuration spends more than a third of its wall at 0–4 busy cores. That idle time is ADR 0051's target.
-- **Scheduling:** ADR 0051 (jobserver in lforge; logosc a jobserver client as rustc). User: «ок, тогда сделаем jobserver в lforge. а на уровне logosc повторяем то, что сделано в rustc, с учетом наличия групп модулей у нас.» R4 is its baseline:
+- **Scheduling:** ADR 0051 (jobserver in lforge; logosc a jobserver client as rustc). User decided on a jobserver in lforge, with logosc repeating what rustc does, taking module groups into account. R4 is its baseline:
   - a concurrency profile per configuration: busy cores over time, from `.ninja_log` and each edge's CPU;
   - the idle tail in core-seconds;
   - the ceiling that units under a jobserver could recover.

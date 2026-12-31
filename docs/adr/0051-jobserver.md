@@ -1,10 +1,10 @@
 # ADR 0051: one token pool for the build: lforge a jobserver, logosc its client
 
-Status: DRAFT. User: «ок, тогда сделаем jobserver в lforge. а на уровне logosc повторяем то, что сделано в rustc, с учетом наличия групп модулей у нас.», then «mod у нас нет, опираемся на свои механизмы», then «И, да, сразу добавим соотвествующий функционал (jobserver) в lforge. Хотя я пока что не очень понимаю, как lforge будет взаимодействовать с logosc, если последний будет распараллеливать шарды сам. Разве что ему можно будет передать идентификацию шарда, над которым инстансу logosc нужно будет работать.» R0 is this text. The language, the archives and run results do not change. Open questions resolve as rustc/cargo does. "As rustc" means rustc's scheduling, the jobserver protocol and its token accounting. It does not mean rustc's structures: where rustc leans on `mod`, this ADR names the Logos mechanism it uses instead (D9).
+Status: DRAFT. User decided on a jobserver in lforge, with logosc repeating what rustc does, taking module groups into account; then noted that Logos has no `mod`, so the design rests on its own mechanisms; then asked for the jobserver function in lforge right away, noting that it was not yet clear how lforge would work with logosc if logosc parallelizes shards itself, unless lforge passes a logosc instance the identity of the shard to work on. R0 is this text. The language, the archives and run results do not change. Open questions resolve as rustc/cargo does. "As rustc" means rustc's scheduling, the jobserver protocol and its token accounting. It does not mean rustc's structures: where rustc leans on `mod`, this ADR names the Logos mechanism it uses instead (D9).
 
 ## Problem
 
-User: «распараллеливание по модулям начнет конфликтовать с распараллеливанием по шардам».
+User pointed out that parallelism across modules will start to conflict with parallelism across shards.
 
 Each `logosc --emit-module` sizes its thread pools alone. `emit_workers()` (compile_pipeline.cpp) is half the hardware threads, or `LOGOS_EMIT_WORKERS`. That one number sizes:
 - the codegen units' pool: `lower_codegen_units` and the two `on_pool` rounds of `finish_codegen_units` (ADR 0049 R1);
@@ -175,7 +175,7 @@ lforge never learns about units, shards or borrow-check bodies. It owns a count,
    - the edges get `LOGOS_EMIT_WORKERS = max(1, hw / D)`;
    - the detached children still escape ninja, so this is a bound per edge, not a global one.
 
-   **Decided** (User, «пойдет и FIFO. только имей в виду, что lforge когда-нибудь заработает и на винде»):
+   **Decided** (User accepted a FIFO, noting that lforge will someday run on Windows too):
    - **(A), the default:** (0) with ninja ≥ 1.13 as the fifo client, which gives the full D1 bound.
    - **(B), the fallback:** when the configured ninja is older, (0) with that ninja, where only logosc's threads are bounded. CMake prints one status line saying so.
    - **Build dependency:** ninja ≥ 1.13 is detected, not required and not vendored.
@@ -193,7 +193,7 @@ lforge never learns about units, shards or borrow-check bodies. It owns a count,
 - `release(token)`;
 - the auth string for children.
 
-**Decided** (User, «ладно, делаем как предлагаешь с fifo на posix и семафорами на винде»): the fifo on POSIX (Linux, macOS), and later a named semaphore on Windows, both behind this one interface.
+**Decided** (User agreed to the proposal: a fifo on POSIX and semaphores on Windows): the fifo on POSIX (Linux, macOS), and later a named semaphore on Windows, both behind this one interface.
 - The fifo (and the inherited `R,W` pipe, D2) is the one implementation now.
 - The Windows one is what make and the jobserver crate use: a named semaphore, `--jobserver-auth=<name>`. There is no Windows code.
 
@@ -310,7 +310,7 @@ Each step declares a diff budget before the code. Gates follow the commit/merge 
   - **Diff:** src +59 / −9 (net +50): `emit_module.cpp` +17, `jobserver.{hpp,cpp}` +33. Gate +43 / −4.
 - **R4. Pipelining under lforge** (D5 a). Groups are out (D7, G2; the coordinator decided it). **Done .**
   - **Decision "B" (coordinator):** an lforge lib is one whole-module job, `--emit-module --pipeline <meta> --notify`, as cargo runs one rustc per crate. This is the default. Per-file mode (one `--only-file` job per stale file, the pre-R4 scheme) stays behind `lforge build --per-file` / `LFORGE_PER_FILE=1`.
-  - **User,, on the measurement below:** «одним заданием» (as one job). Whole-module stays the default in release too; per-file stays behind `--per-file`.
+  - **User,, on the measurement below:** decided on one job. Whole-module stays the default in release too; per-file stays behind `--per-file`.
   - **Build:**
     - logosc `--notify` (D5 a): no fork; after the metadata archive is written, logosc prints `logosc: artifact metadata <meta>` on stdout and finishes the archive in-process. No pipeline lock is taken: there is no child to wait for.
     - `std.process`: `Child::stdout_fd`, the read end of a piped stdout, for a poll (one `abi/logos.abi` row, additive).
@@ -456,7 +456,7 @@ Each step declares a diff budget before the code. Gates follow the commit/merge 
     | P | 14.3 s / 52.9 s / 0.63 GB | 9.1 s / 9.0 s |
 
     The cost follows the unit count (16 → 4 halves user time and cuts RSS by 0.3 GB), so the hypothesis holds for user time and RSS. N = 1 loses on wall time.
-  - **Decision (User):** «число физических ядер на архитектуре. делаем и переменную окружения, и ключ командной строки, который имеет приоритет».
+  - **Decision (User):** the number of physical cores of the architecture; both an environment variable and a command-line option are provided, and the option takes priority.
     - At -O1+, the default N is the number of physical cores (`physical_cores()`, compile_pipeline.cpp). On Linux this is the unique (physical_package_id, core_id) pairs in sysfs; elsewhere, or if sysfs gives nothing, it is `hardware_concurrency()`. macOS and Windows have a hook only.
     - `-C codegen-units=N` (or `--codegen-units=N`) beats `LOGOS_EMIT_SHARDS`, which beats the default. N < 1 is an error. -O0 stays at one unit unless N is given. `--only-file` stays at one unit.
     - N depends on the machine and the options, never on the token count (D4). lforge and CMake pass nothing new.

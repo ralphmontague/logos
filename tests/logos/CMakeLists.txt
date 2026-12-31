@@ -114,6 +114,37 @@ endforeach()
 add_custom_target(stdlib_layers ALL DEPENDS
     ${LOGOS_STDLIB_ARCHIVES})
 
+# The stdlib for each of LOGOS_TARGETS (CMakeLists.txt, logosc --target), in
+# lib/logos/<triple>/: built from the host's metadata archives (the externs), so its
+# metadata is the host's and its code the target's. One edge a layer, no pipeline:
+# no dependent compiles against these, only the linker reads them.
+foreach(t ${LOGOS_TARGETS})
+    set(t_archives "")
+    foreach(m ${LOGOS_STDLIB_MODULES})
+        string(REPLACE "-" "/" dir ${m})
+        set(manifest ${CMAKE_SOURCE_DIR}/stdlib/${dir}/logos.module)
+        file(GLOB_RECURSE sources ${CMAKE_SOURCE_DIR}/stdlib/${dir}/*.logos)
+        file(STRINGS ${manifest} deps REGEX "^depends logos-")
+        set(externs "")
+        set(metas "")
+        foreach(d ${deps})
+            string(REGEX REPLACE "^depends logos-" "" d "${d}")
+            logos_stdlib_externs(e mm ${d})
+            list(APPEND externs ${e})
+            list(APPEND metas ${mm})
+        endforeach()
+        set(out ${STDLIB_BIN_DIR}/${t}/liblogos-${m}.a)
+        add_custom_command(
+            OUTPUT  ${out}
+            COMMAND $<TARGET_FILE:logosc> ${LOGOS_LIB_OPT} --target=${t} --emit-module ${manifest} ${externs} -o ${out}
+            DEPENDS $<TARGET_FILE:logosc> ${manifest} ${sources} ${metas}
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+            COMMENT "Building stdlib module for ${t}: liblogos-${m}.a")
+        list(APPEND t_archives ${out})
+    endforeach()
+    add_custom_target(stdlib_${t} ALL DEPENDS ${t_archives})
+endforeach()
+
 # The monolith `stdlib_binary` target is gone (folded into the std layer);
 # keep the name as an alias to the layer set so existing
 # `add_dependencies(... stdlib_binary)` / DEPENDS sites still resolve.

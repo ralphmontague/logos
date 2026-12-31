@@ -76,7 +76,7 @@ trait BatchStream {
 // Some(b), b.len() == 0 = legal: empty leaf, empty epoch, no-progress tick
 ```
 
-**The batch is a GAT (User,: «где есть вопросы, делай как в rust»).**
+**The batch is a GAT (User ruled that open questions go the way Rust does).**
 Until the trait was `BatchStream<B>` with `next(&mut self) -> Option<B>`.
 `Buffer<R>` and `WritWalk` hand out a slice of their own storage, so their `B`
 borrowed `&mut self`, which `-> Option<B>` cannot say: a generic `S: BatchStream<B>`
@@ -120,7 +120,7 @@ batch over a pinned leaf (§7) may resolve payload pointers ONCE and cache —
 the leaf is immutable (committed snapshot) or BC-stable (no `&mut` possible
 while the batch lives). Two modes of one wrapper, not two types.
 
-Layout genericity "без фанатизма": the emitter is a metaprogram — it reads the
+Layout genericity within reason: the emitter is a metaprogram — it reads the
 batch layout from the source's declaration (the natspec rel entry gains a
 layout marker next to `%<ret-ty>`) and spells access accordingly
 (`b.row(i).k` / `b.col_k().at(i)`) in ONE emitter function. A third layout is
@@ -917,7 +917,7 @@ enforces.
 alias past BC — the same limit view.logos declares intra-node. Backstop is a
 store-level check, not the type system.
 
-## 7b. The dyn boundary (Victor, 2026-08-10: "предусмотри это сразу")
+## 7b. The dyn boundary (Victor asked on 2026-08-10 to provide for it from the start)
 
 The store-facing surfaces are generalized NOW, not at store #2:
 

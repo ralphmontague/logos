@@ -85,7 +85,7 @@ One emitter per DPlan kind: one scan (all landings, both layouts), one probe, on
 
 ## 4. Rows (each leaves the tree green; the old path is DELETED in the row that replaces it, after a census of every corpus)
 
-**Order revised 2026-10-06 (Victor: «переставь порядок, R5/R6 вперёд»).** A Core → Core rewrite (magic sets, liveness, typing) has no consumer while the walker and the emitters read the surface: it would have to be raised back into the surface or done twice. So the plan IR and the emitters move onto Core first, and the rewrites follow onto a core that something already reads.
+**Order revised 2026-10-06 (Victor asked to change the order and move R5/R6 ahead).** A Core → Core rewrite (magic sets, liveness, typing) has no consumer while the walker and the emitters read the surface: it would have to be raised back into the surface or done twice. So the plan IR and the emitters move onto Core first, and the rewrites follow onto a core that something already reads.
 
 | Row | Content | Acceptance |
 |---|---|---|
@@ -131,7 +131,7 @@ The pipeline today (`wql.logos`): mapping fusion (renames on the parse tree) →
 | R3.4 | graph paths lowered straight into the core (no surface desugar) | same |
 | R3.5 | mapping fusion on the core | same |
 
-### 4.3 R4 broken down (2026-10-08; Victor: «бери R4 как в Rust»)
+### 4.3 R4 broken down (2026-10-08; Victor asked to take R4 as in Rust)
 
 What R4.0 left: atoms are typed on Core, expressions are not. The expression checks (`codegen::check_calls` and its family) run inside the emitters, per emitted clause (22 call sites), and report without a position; a column type is admitted by membership in the EL lattice and the select-against-column check compares four-value CLASSES (an unknown name is "INT"). Measured on the R4 start: a `u64` rel column was refused ("the EL computes in another type"), a user type with `Eq + Hash` was refused ("outside the lattice"), and `where r.name == 5` reached the host compiler (`<metaprog-blob-subst>:1: operator '==': type mismatch (&[u8] vs i64)`). Rust is the reference for every rule below.
 

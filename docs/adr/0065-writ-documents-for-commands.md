@@ -1,6 +1,6 @@
 # ADR 0065. Writ documents v2: schemas for commands
 
-Status: PROPOSED; W1, W2 implemented; W3, W4, W5. Row order set by User («оформляй ADR 0065 в этом порядке»); more than 52 fields is out of scope for now («больше 52 полей не надо, пока что»). The layer under ADR 0064 D2: commands and results are native documents.
+Status: PROPOSED; W1, W2 implemented; W3, W4, W5. Row order set by User; more than 52 fields is out of scope for now, as User decided. The layer under ADR 0064 D2: commands and results are native documents.
 
 ## Problem
 

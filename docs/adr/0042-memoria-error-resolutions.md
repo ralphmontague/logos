@@ -1,32 +1,32 @@
 # ADR 0042. Memoria errors carry their resolution
 
-Status: ACCEPTED (User). IMPLEMENTED: every staging row, E1 through E7, is done (E1, E2, E2b, E3 ; E4 ; E4b, E5, E6, E7 ). The model is User's (quoted below). Both questions of §6 are decided: a container that existed in the parent reverts to the parent's root, and the write operations become fallible (an ABI break, «ломай ABI»).
+Status: ACCEPTED (User). IMPLEMENTED: every staging row, E1 through E7, is done (E1, E2, E2b, E3 ; E4 ; E4b, E5, E6, E7 ). The model is User's (set out below). Both questions of §6 are decided: a container that existed in the parent reverts to the parent's root, and the write operations become fallible (an ABI break, which User allowed).
 
 ## Problem
 
 A Memoria write that fails has, today, two outcomes. A refusal that checks before it writes (`DmlError::KeyPresent`, `InsertError::FrameLimit`) leaves the container untouched. Anything else is an `assert`: a write into a committed snapshot (`MemorySnapshot::assert_writable`), a leaf that does not fit after a split, a directory slot that is not there. The caller cannot tell "try again with other data" from "this container is now half-written" from "the snapshot is no longer sound", because only the first one is a value.
 
-The streaming `insert into` (ADR 0020 §4.3) makes the second outcome ordinary. A statement that pulls its query in chunks may refuse chunk k after chunks 1..k-1 are in the tree. User: «откат пусть сам пользователь делает. например, скидывает и повторяет всю транзакцию.»
+The streaming `insert into` (ADR 0020 §4.3) makes the second outcome ordinary. A statement that pulls its query in chunks may refuse chunk k after chunks 1..k-1 are in the tree. User decided that rollback is the client's job: for example, the client drops the whole transaction and repeats it.
 
 ## The model (User)
 
-> Сами контейнеры Мемории обеспечивают только т.н. базовую корректность: если произошла ошибка записи, то транзакция может быть откачена без утечки памяти. Не все ошибки должны приводить к необходимости отката, поэтому они ранжируются по серьезности и резолюцию возвращают в виде поля: можно ли продолжить работу со всем снэпшотом (достаточно удалить только поврежденный контейнер) или нужно просто повторить операцию с новыми данными (контейнер не поврежден). Под удалением контейнера понимается удаление всех обновлений для него в текущем снэпшоте, а не удаление его вообще.
+Memoria's containers themselves provide only so-called basic correctness: if a write error happens, the transaction can be rolled back without leaking memory. Not every error must force a rollback, so errors are ranked by severity and return their resolution as a field: either work with the whole snapshot can continue (deleting only the damaged container is enough), or the operation just has to be repeated with new data (the container is not damaged). Deleting a container means deleting all its updates in the current snapshot, not deleting the container altogether.
 
-> Так что проверять диапазон при вставке на упорядоченность в самом контейнере не нужно, хотя можно это сделать на уровне Deem. Да, это может привести к тому, что ошибки не будут обнаружены сразу и приведут к созданию нечитаемых контейнеров. Если в будущем это станет проблемой, то введем строгие проверки корректности, которые можно будет отключать ради скорости.
+So the container itself need not check on insert that a range is ordered, although Deem may check it. This can mean that errors are not detected at once and produce unreadable containers. If that becomes a problem in the future, strict correctness checks will be introduced that can be switched off for speed.
 
-> Каждый лист должен иметь ID снэпшота, в котором он был создан. Удаление обновлений контейнера в снэпшоте -- это проход по дереву и удаление всех узлов с ID текущего снэпшота. Потом можно создать пустой лист и сделать его корнем с сохранением ID всего контейнера.
+Every leaf carries the ID of the snapshot in which it was created. Deleting a container's updates in a snapshot is a walk over the tree that deletes every node with the current snapshot's ID. Then an empty leaf can be created and made the root, keeping the ID of the whole container.
 
-> ... курсоры могут держать листья, которые удаляются. И тут для контейнеров нужно обеспечить режим, что количество открытых курсоров учитывается, и операции обновления запрещены, если есть читающие курсоры (как в borrow checker). Так что откат контейнера должен происходить не автоматически, а вручную клиентским кодом. Если произошла такая ошибка, то пользователь может либо сам откатить весь снэпшот, либо откатить только контейнер.
+Cursors may hold leaves that are being deleted. So containers need a mode in which open cursors are counted, and update operations are forbidden while reading cursors exist (as in the borrow checker). So a container rollback happens not automatically but by hand, in client code. If such an error happens, the client can either roll back the whole snapshot or roll back only the container.
 
-> В некоторых случаях ошибок (повреждена директория снэпшота, еще какие-то внутренние структуры данных) откат снэпшота должен быть обязательным, а сам снэпшот переводится в режим read only, при котором любые операции обновления возвращают статус rollback only.
+In some error cases (a damaged snapshot directory, or some other damaged internal data structure) rolling back the snapshot is mandatory, and the snapshot itself goes into read-only mode, in which every update operation returns the status rollback only.
 
 A container created in the current snapshot reverts to its empty created state, not to absence (User).
 
 On the base guarantees (User):
 
-> 1. Операции проектируются так, что обновление контейнера, для которого нарушены инварианты (например по упорядоченности ключей), не приводит к краху системы. Ну, выполнение каких-то операций чтения нарушится (поиск по ключу), но другие базовые операции будут работать.
-> 2. Если вдруг нарушены базовые инварианты структуры данных и продолжение операций обновления может привести к краху системы, то остается только удаление снэпшота. По идее, такая ситуация должна возникать редко и она означает, что есть какие-то недоработки в алгоритмике самой Мемории, которые надо расследовать и устранить.
-> 3. Контейнеры сами должны поддерживать check(), выполняющий проверку всех инвариантов (два режима: полная проверка и проверка только текущего снэпшота) и возвращающих подробную диагностику того, что нарушено. В Мемории это есть (полный режим). Клиентский код может дергать проверку снэпшота, если хочет, и откатывать снэпшот, если проверка провалится.
+1. Operations are designed so that updating a container whose invariants are broken (for example, key order) does not crash the system. Some read operations will misbehave (search by key), but the other basic operations keep working.
+2. If the basic invariants of the data structure are broken and further updates could crash the system, the only option left is deleting the snapshot. Such a situation should be rare, and it means there are flaws in Memoria's own algorithms that have to be investigated and fixed.
+3. Containers themselves support check(), which verifies every invariant (two modes: a full check, and a check of the current snapshot only) and returns detailed diagnostics of what is broken. Memoria has this (the full mode). Client code may call the snapshot check if it wants, and roll back the snapshot if the check fails.
 
 ## Decision
 

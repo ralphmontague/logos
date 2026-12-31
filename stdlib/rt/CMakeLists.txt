@@ -71,3 +71,32 @@ else()
     add_custom_target(stdlib_uring ALL)
     set(LOGOS_BUNDLE_URING_STATIC OFF CACHE INTERNAL "static liburing.a bundled")
 endif()
+
+# ── The C runtime for each of LOGOS_TARGETS (CMakeLists.txt, logosc --target) ──
+# lib/logos/<triple>/liblstdlib_rt.a: the C files that need nothing of the host.
+# Not yet: atomic_ops.S and fiber_ctx.S are x86-64 assembly, and thread_uring.c
+# needs liburing (Android has no io_uring for applications).
+set(LOGOS_RT_PORTABLE env metaprog_stubs fs_meta fmt_native test_recovery fiber_stack clock bitops rtti)
+foreach(t ${LOGOS_TARGETS})
+    logos_target_sysroot(sysroot ${t})
+    set(objs "")
+    foreach(src ${LOGOS_RT_PORTABLE})
+        set(obj ${CMAKE_CURRENT_BINARY_DIR}/${t}/${src}.o)
+        add_custom_command(
+            OUTPUT  ${obj}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/${t}
+            COMMAND ${LOGOS_TARGET_CLANG} --target=${t} --sysroot=${sysroot} -O2 -fPIC
+                    -c ${CMAKE_CURRENT_SOURCE_DIR}/${src}.c -o ${obj}
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${src}.c
+            COMMENT "C runtime for ${t}: ${src}.c")
+        list(APPEND objs ${obj})
+    endforeach()
+    set(out ${STDLIB_BIN_DIR}/${t}/liblstdlib_rt.a)
+    add_custom_command(
+        OUTPUT  ${out}
+        COMMAND ${CMAKE_COMMAND} -E rm -f ${out}
+        COMMAND ${LOGOS_TARGET_AR} rcs ${out} ${objs}
+        DEPENDS ${objs}
+        COMMENT "C runtime for ${t}: liblstdlib_rt.a")
+    add_custom_target(logos_rt_${t} ALL DEPENDS ${out})
+endforeach()

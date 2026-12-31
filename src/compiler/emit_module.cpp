@@ -16,6 +16,7 @@
 #include "sema_persist.hpp"
 #include <logos/writ/arena_publish.hpp>
 #include "compile_pipeline.hpp"
+#include "target.hpp"
 #include "jobserver.hpp"
 #include "line_reader.hpp"
 #include "metaprog_dispatch.hpp"
@@ -712,7 +713,9 @@ static std::string objcopy_binary_cmd(const std::string& section, const std::str
     std::string dir = ip.has_parent_path() ? ip.parent_path().string() : std::string(".");
     // The loader reads the member's bytes, never these symbols: local, so an
     // archive exports none outside the ADR 0044 D6 encoding.
-    return "cd '" + dir + "' && objcopy -I binary -O elf64-x86-64 --rename-section .data=" +
+    // The target's ELF (target.hpp): an aarch64 archive's members are aarch64 objects.
+    return "cd '" + dir + "' && " + std::string(target_objcopy()) + " -I binary -O " + target_objcopy_bfd() +
+           " --rename-section .data=" +
            section + " --wildcard --localize-symbol='_binary_*' '" + ip.filename().string() + "' '" +
            op.string() + "'";
 }
