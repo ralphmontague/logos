@@ -7884,8 +7884,9 @@ GONE-FILE  stdlib/lcm/deem/facthistory.logos  deleted at P5: FactHistory, the ep
 #                ALL 14783 -> 14785 (+2), NOIMPORTED 10223 -> 10225 (+2), TIERCOMMIT 176 -> 177 (+1) — series idl-describe: pass idl_describe_logos, logos_09_idl_digest.
 #                ALL 14785 -> 14786 (+1), NOIMPORTED 10225 -> 10226 (+1), TIERCOMMIT 177 -> 178 (+1) — series idl-interop: logos_09_idl_interop_demo.
 #                ALL 14786 -> 14787 (+1), NOIMPORTED 10226 -> 10227 (+1), TIERCOMMIT 178 -> 179 (+1) — series android-target: logos_09_android_cross.
-REGISTRY-ALL         14787
-REGISTRY-NOIMPORTED  10227
+#                ALL 14787 -> 14788 (+1), NOIMPORTED 10227 -> 10228 (+1) — series asm-aarch64: pass inline_asm_aarch64.
+REGISTRY-ALL         14788
+REGISTRY-NOIMPORTED  10228
 REGISTRY-TIERCOMMIT  179
 RENAMED-FIXTURE  tests/imported/fail/regions/regions-creating-enums.logos  tests/imported/pass/regions/regions-creating-enums.logos  `&Ast::Num(3i64)` (no Box in the imported shape) is a promoted constant once const promotion takes enum values; rustc 1.98.1 compiles it, exit 0
 RENAMED-FIXTURE  tests/imported/admit/regions/outlives-with-missing.logos  tests/imported/fail/regions/outlives-with-missing.logos  2026-09-13f: the bc_admits row it carried (lifereg.R17) was CLOSED, so the program leaves the admit shelf and becomes an ordinary fail fixture pinning the undeclared where SUBJECT refused as an unknown type

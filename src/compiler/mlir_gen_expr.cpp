@@ -3465,6 +3465,75 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::ECallView v, TypeRef ret_logos_
                 res_tys.push_back(tt);
             }
         }
+        // An explicit AArch64 vector register comes as `{qN}`; LLVM wants the
+        // name of the operand's width (`{dN}` for an f64, as rustc writes it).
+        std::string cons_fixed = cons;
+        if (cons.find("{q") != std::string::npos) {
+            std::vector<std::string> parts;
+            for (size_t b = 0; b <= cons.size(); ) {
+                size_t e = cons.find(',', b);
+                if (e == std::string::npos) e = cons.size();
+                parts.push_back(cons.substr(b, e - b));
+                b = e + 1;
+            }
+            auto width_letter = [](mlir::Type t) -> char {
+                unsigned bits = t.isIntOrFloat() ? t.getIntOrFloatBitWidth() : 64;
+                return bits <= 8 ? 'b' : bits <= 16 ? 'h' : bits <= 32 ? 's' : bits <= 64 ? 'd' : 'q';
+            };
+            size_t oi = 0, ii = 0;
+            for (auto& c : parts) {
+                if (c.starts_with("~")) continue;
+                const bool out = c.starts_with("=");
+                mlir::Type t = out ? (oi < res_tys.size() ? res_tys[oi] : mlir::Type{})
+                                   : (ii < ins.size() ? ins[ii].getType() : mlir::Type{});
+                if (out) ++oi; else ++ii;
+                size_t q = c.find("{q");
+                if (q != std::string::npos && t) c[q + 1] = width_letter(t);
+            }
+            cons_fixed.clear();
+            for (size_t k = 0; k < parts.size(); ++k) { if (k) cons_fixed.push_back(','); cons_fixed += parts[k]; }
+        }
+        // AArch64: LLVM takes no scalar in `x` (vreg_low16) and no i8 in `w`
+        // (vreg). As rustc does (rustc_codegen_llvm asm.rs llvm_fixup_*), such
+        // an operand goes in as lane 0 of a 128-bit vector and comes out of it.
+        std::vector<bool> out_vec(res_tys.size(), false);
+        if (cons_fixed.find('x') != std::string::npos || cons_fixed.find('w') != std::string::npos) {
+            auto vec_of = [](mlir::Type t) {
+                return mlir::VectorType::get({int64_t(128 / t.getIntOrFloatBitWidth())}, t);
+            };
+            auto needs = [](std::string_view c, mlir::Type t) {
+                if (!t || !t.isIntOrFloat()) return false;
+                while (!c.empty() && (c[0] == '=' || c[0] == '&')) c.remove_prefix(1);
+                return c == "x" || (c == "w" && t.getIntOrFloatBitWidth() == 8);
+            };
+            size_t oi = 0, ii = 0;
+            for (size_t b = 0; b <= cons_fixed.size(); ) {
+                size_t e = cons_fixed.find(',', b);
+                if (e == std::string::npos) e = cons_fixed.size();
+                std::string c = cons_fixed.substr(b, e - b);
+                b = e + 1;
+                if (c.starts_with("~")) continue;
+                if (c.starts_with("=")) {
+                    if (oi < res_tys.size() && needs(c, res_tys[oi])) {
+                        out_vec[oi] = true;
+                        res_tys[oi] = vec_of(res_tys[oi]);
+                    }
+                    ++oi;
+                    continue;
+                }
+                if (ii >= ins.size()) break;
+                mlir::Type t = ins[ii].getType();
+                const bool tied = !c.empty() && std::all_of(c.begin(), c.end(), [](char d) { return d >= '0' && d <= '9'; });
+                if (tied ? (std::stoul(c) < out_vec.size() && out_vec[std::stoul(c)]) : needs(c, t)) {
+                    mlir::Type vt = vec_of(t);
+                    mlir::Value undef = builder_.create<mlir::LLVM::UndefOp>(loc_, vt);
+                    mlir::Value zero = builder_.create<mlir::LLVM::ConstantOp>(loc_, builder_.getI32Type(),
+                                                                               builder_.getI32IntegerAttr(0));
+                    ins[ii] = builder_.create<mlir::LLVM::InsertElementOp>(loc_, vt, undef, ins[ii], zero);
+                }
+                ++ii;
+            }
+        }
         auto* ctx = builder_.getContext();
         mlir::Type res = res_tys.empty() ? mlir::Type{}
                        : res_tys.size() == 1 ? res_tys[0]
@@ -3472,7 +3541,7 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::ECallView v, TypeRef ret_logos_
         auto dialect = mlir::LLVM::AsmDialectAttr::get(
             ctx, (flags & 64) ? mlir::LLVM::AsmDialect::AD_ATT : mlir::LLVM::AsmDialect::AD_Intel);
         // flags: 1 pure (no side effects), 32 nostack (no stack realignment), 16 noreturn
-        auto op = builder_.create<mlir::LLVM::InlineAsmOp>(loc_, res, mlir::ValueRange(ins), tpl, cons,
+        auto op = builder_.create<mlir::LLVM::InlineAsmOp>(loc_, res, mlir::ValueRange(ins), tpl, cons_fixed,
                                                            !(flags & 1), !(flags & 32),
                                                            mlir::LLVM::tailcallkind::TailCallKind::None,
                                                            dialect, mlir::ArrayAttr{});
@@ -3484,9 +3553,16 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::ECallView v, TypeRef ret_logos_
             return nullptr;
         }
         auto result_of = [&](size_t i) -> mlir::Value {
-            if (res_tys.size() == 1) return op.getResult(0);
-            return builder_.create<mlir::LLVM::ExtractValueOp>(loc_, op.getResult(0),
-                                                               llvm::ArrayRef<int64_t>{int64_t(i)}).getResult();
+            mlir::Value v = res_tys.size() == 1
+                ? op.getResult(0)
+                : builder_.create<mlir::LLVM::ExtractValueOp>(loc_, op.getResult(0),
+                                                              llvm::ArrayRef<int64_t>{int64_t(i)}).getResult();
+            if (i < out_vec.size() && out_vec[i]) {
+                mlir::Value zero = builder_.create<mlir::LLVM::ConstantOp>(loc_, builder_.getI32Type(),
+                                                                           builder_.getI32IntegerAttr(0));
+                v = builder_.create<mlir::LLVM::ExtractElementOp>(loc_, v, zero);
+            }
+            return v;
         };
         if (n_place == 0) return nullptr;
         if (n_place == 1) {

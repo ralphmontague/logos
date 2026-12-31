@@ -6,6 +6,7 @@
 
 #include "logos_parser.hpp"
 #include "sema_fmt.hpp"
+#include "target.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -1381,6 +1382,47 @@ std::string asm_str_lit(std::string_view t) {
     }
     return out + "\"";
 }
+// An explicit AArch64 register's LLVM constraint name ("x3", "q7"), and
+// whether it is a vector register; "" with `err` set where rustc refuses the
+// name (rustc_target asm/aarch64.rs).
+std::string asm_explicit_reg_aarch64(std::string_view r, bool& vec, std::string& err) {
+    vec = false;
+    auto num = [&](std::string_view d, int& out) {
+        if (d.empty() || d.size() > 2) return false;
+        out = 0;
+        for (char c : d) { if (c < '0' || c > '9') return false; out = out * 10 + (c - '0'); }
+        return true;
+    };
+    int k = -1;
+    if (r.size() >= 2 && (r[0] == 'x' || r[0] == 'w') && num(r.substr(1), k) && k <= 30) {
+        const std::string& os = target_cfg().os;
+        if (k == 18 && (os == "android" || os == "macos" || os == "ios" || os == "windows" || os == "fuchsia"))
+            err = std::format("invalid register `{}`: x18 is a reserved register on this target", r);
+        else if (k == 19)
+            err = std::format("invalid register `{}`: x19 is used internally by LLVM and cannot be used as an operand for inline asm", r);
+        else if (k == 29)
+            err = std::format("invalid register `{}`: the frame pointer cannot be used as an operand for inline asm", r);
+        else if (k == 30)
+            err = std::format("invalid register `{}`: the link register cannot be used as an operand for inline asm", r);
+        else return std::format("x{}", k);
+        return {};
+    }
+    if (r.size() >= 2 && std::string_view("vbhsdq").find(r[0]) != std::string_view::npos && num(r.substr(1), k) && k <= 31) {
+        vec = true;
+        return std::format("q{}", k);
+    }
+    if (r == "fp") err = std::format("invalid register `{}`: the frame pointer cannot be used as an operand for inline asm", r);
+    else if (r == "lr") err = std::format("invalid register `{}`: the link register cannot be used as an operand for inline asm", r);
+    else if (r == "sp" || r == "wsp")
+        err = std::format("invalid register `{}`: the stack pointer cannot be used as an operand for inline asm", r);
+    else if (r == "xzr" || r == "wzr")
+        err = std::format("invalid register `{}`: the zero register cannot be used as an operand for inline asm", r);
+    else if (r.size() >= 2 && (r[0] == 'p' || r[0] == 'z') && num(r.substr(1), k))
+        err = std::format("register `{}`: only general-purpose and vector registers are supported", r);
+    else err = std::format("invalid register `{}`: unknown register", r);
+    return {};
+}
+
 // An explicit x86_64 register's LLVM name (and whether it is a byte
 // register); "" with `err` set where rustc refuses the name.
 std::string asm_explicit_reg(std::string_view r, bool& byte, std::string& err) {
@@ -1458,7 +1500,7 @@ AnyVal Lowering::asm_expansion(TinyMapView n) {
                       NoStack = 32, AttSyntax = 64, Raw = 128 };
     struct Op {
         enum Kind { In, Out, InOut, Const } kind = In;
-        bool late = false, explicit_reg = false, byte = false, discard = false, split = false;
+        bool late = false, explicit_reg = false, byte = false, vec = false, discard = false, split = false;
         std::string cls, name, const_text;
         size_t in_b = 0, in_e = 0, out_b = 0, out_e = 0;
     };
@@ -1467,6 +1509,7 @@ AnyVal Lowering::asm_expansion(TinyMapView n) {
     std::map<std::string, size_t, std::less<>> named;
     bool seen_named_or_explicit = false;
     uint32_t flags = 0;
+    const bool aarch64 = target_cfg().arch == "aarch64";
 
     std::vector<size_t> commas = asm_top_level(raw, ",");
     std::vector<std::pair<size_t, size_t>> pieces;
@@ -1557,10 +1600,17 @@ AnyVal Lowering::asm_expansion(TinyMapView n) {
             if (asm_is_str_lit(reg)) {
                 std::string rn, err;
                 if (!asm_decode_lit(reg, rn)) return fail(std::format("invalid register `{}`", reg));
-                std::string llvm = asm_explicit_reg(rn, op.byte, err);
+                std::string llvm = aarch64 ? asm_explicit_reg_aarch64(rn, op.vec, err) : asm_explicit_reg(rn, op.byte, err);
                 if (llvm.empty()) return fail(err);
                 op.cls = "{" + llvm + "}";
                 op.explicit_reg = true;
+            } else if (aarch64) {
+                if (reg == "reg") op.cls = "r";
+                else if (reg == "vreg") { op.cls = "w"; op.vec = true; }
+                else if (reg == "vreg_low16") { op.cls = "x"; op.vec = true; }
+                else if (reg == "preg")
+                    return fail(std::format("register class `{}` is not supported: only `reg`, `vreg` and `vreg_low16` are", reg));
+                else return fail(std::format("invalid register class `{}`: unknown register class", reg));
             } else if (reg == "reg") op.cls = "r";
             else if (reg == "reg_abcd") op.cls = "Q";
             else if (reg == "reg_byte") { op.cls = "q"; op.byte = true; }
@@ -1603,6 +1653,7 @@ AnyVal Lowering::asm_expansion(TinyMapView n) {
         seen_named_or_explicit = seen_named_or_explicit || !op.name.empty() || op.explicit_reg;
         ops.push_back(std::move(op));
     }
+    if (aarch64 && (flags & AttSyntax)) return fail("the `att_syntax` option is only supported on x86");
     if ((flags & NoMem) && (flags & ReadOnly)) return fail("the `nomem` and `readonly` options are mutually exclusive");
     if ((flags & Pure) && (flags & NoReturn)) return fail("the `pure` and `noreturn` options are mutually exclusive");
     if ((flags & Pure) && !(flags & (NoMem | ReadOnly)))
@@ -1637,7 +1688,10 @@ AnyVal Lowering::asm_expansion(TinyMapView n) {
         if (op.kind == Op::In) { llvm_ix[i] = int(cons.size()); cons.push_back(op.cls); }
         else if (op.kind == Op::InOut) cons.push_back(op.late && op.explicit_reg ? op.cls : std::to_string(llvm_ix[i]));
     }
-    if (!(flags & PreservesFlags)) { cons.push_back("~{dirflag}"); cons.push_back("~{fpsr}"); cons.push_back("~{flags}"); }
+    if (!(flags & PreservesFlags)) {
+        if (aarch64) { cons.push_back("~{cc}"); }   // NZCV (rustc_codegen_llvm asm.rs)
+        else { cons.push_back("~{dirflag}"); cons.push_back("~{fpsr}"); cons.push_back("~{flags}"); }
+    }
     if (!(flags & NoMem)) cons.push_back("~{memory}");
 
     // The template: pieces joined by newlines; `{…}` placeholders → `${N[:m]}`.
@@ -1683,7 +1737,15 @@ AnyVal Lowering::asm_expansion(TinyMapView n) {
             continue;
         }
         char m = 0;
-        if (op.byte) {
+        if (aarch64) {   // rustc: reg x (default) / w; vreg v (default), b h s d q
+            if (op.vec) {
+                if (mod.empty() || mod == "v") m = 0;
+                else if (mod == "b" || mod == "h" || mod == "s" || mod == "d" || mod == "q") m = mod[0];
+                else return fail(std::format("invalid asm template modifier `{}` for this register class", mod));
+            } else if (mod.empty() || mod == "x") m = 'x';
+            else if (mod == "w") m = 'w';
+            else return fail(std::format("invalid asm template modifier `{}` for this register class", mod));
+        } else if (op.byte) {
             if (!mod.empty()) return fail(std::format("invalid asm template modifier `{}` for this register class", mod));
         } else if (mod.empty() || mod == "r") m = 'q';
         else if (mod == "l") m = 'b';
@@ -1705,6 +1767,7 @@ AnyVal Lowering::asm_expansion(TinyMapView n) {
     auto lit = [&](std::string_view v) { return node(la::LIT_STR.code, n, o, {{la::VALUE.code, str(asm_str_lit(v))}}); };
     std::string cons_s;
     for (auto& c : cons) cons_s += (cons_s.empty() ? "" : ",") + c;
+    if (aarch64) flags |= AttSyntax;   // LLVM's one dialect off x86 (the codegen reads the flag)
     std::vector<AnyVal> args{lit(tpl), lit(cons_s), lit(std::format("{}:{}", flags, shape))};
     for (const Op& op : ops) {
         if (op.kind != Op::In && op.kind != Op::InOut) continue;

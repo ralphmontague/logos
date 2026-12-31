@@ -41,7 +41,6 @@ has no `cfg` on the target.
 
 - The C++ reactor's x86-64 assembly (`src/reactor/fiber_switch.S`, `morestack.S`): logos::reactor is not
   built for a target.
-- `asm!` knows x86-64 registers only.
 
 ## The runtime on AArch64 (series `android-fibers`)
 
@@ -82,6 +81,25 @@ sockets, HTTP, processes or files (309, to 390) ran as each `.expected` says und
 gate keeps 110 of them (35 s). On the device, linked dynamically at API 29: net_basic, http_roundtrip,
 http_workers_basic, http_keepalive, http_serve_bounded, process_basic, process_lines, fiber_thread_future,
 fiber_sleep_ms and fs_basic exit as expected.
+
+## asm! on AArch64 (series `asm-aarch64`)
+
+`asm!` follows rustc's AArch64 rules (rustc_target asm/aarch64.rs, rustc_codegen_llvm asm.rs) when the target
+is aarch64:
+
+- Classes `reg` (i8..i64), `vreg` and `vreg_low16` (i8..i64, f32, f64); `preg` is refused, as the x86-only
+  classes are unknown.
+- Explicit registers x0..x30 / w0..w30 and v/b/h/s/d/q0..31. Refused as rustc does: x19 (LLVM's), x29 / fp,
+  x30 / lr, sp, xzr; x18 on Android, Darwin, Windows and Fuchsia (the platform register).
+- Modifiers `x` (default) and `w` on `reg`; `b h s d q v` on vector registers.
+- Without `preserves_flags` the clobber is `cc` (NZCV); the dialect is LLVM's only one (`att_syntax` is
+  refused, x86 only).
+- Codegen as rustc's: an explicit vector register is named by the operand's width (`{d0}` for an f64), and a
+  scalar in `vreg_low16`, or an i8 in `vreg`, goes in as lane 0 of a 128-bit vector, since LLVM takes
+  neither directly.
+
+`pass/inline_asm_aarch64` computes the same values with AArch64 and x86-64 `asm!` under `cfg(target_arch)`;
+the host suite runs the x86-64 arm, the Android gate the AArch64 one under qemu, and checks six refusals.
 
 ## Measured (2026-12-31)
 

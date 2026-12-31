@@ -1,0 +1,105 @@
+// `asm!` on AArch64 (ADR 0068), beside the same computations in x86-64 `asm!`, so the
+// program prints the same on both: register classes reg / vreg, the `w` and `d`
+// modifiers, explicit registers ("x0", "d0"), a split inout, a u8 operand,
+// options(pure, nomem, nostack). The Android gate runs the aarch64 arm under qemu.
+package inline_asm_aarch64;
+use logos.std.fmt;
+
+#[cfg(target_arch = "aarch64")]
+fn ints() {
+    let a: u64 = 40;
+    let b: u64;
+    unsafe { asm!("add {0}, {1}, #2", out(reg) b, in(reg) a); }
+    println!("{}", b);
+
+    let c: u64;
+    unsafe { asm!("add {r}, {x}, {y}", x = in(reg) 3u64, y = in(reg) 4u64, r = lateout(reg) c); }
+    println!("{}", c);
+
+    let src: i64 = 10;
+    let dst: i64;
+    unsafe { asm!("mul {0}, {0}, {0}", inout(reg) src => dst); }
+    println!("{} {}", src, dst);
+
+    let lo: u64;
+    let hi: u64;
+    unsafe {
+        asm!("mul {lo}, x0, x1", "umulh {hi}, x0, x1",
+             in("x0") 0x1_0000_0000u64, in("x1") 0x3_0000_0005u64, lo = lateout(reg) lo, hi = lateout(reg) hi);
+    }
+    println!("{} {}", lo, hi);
+
+    let mut w: u32 = 7;
+    unsafe { asm!("lsl {0:w}, {0:w}, #3", inlateout(reg) w); }
+    println!("{}", w);
+
+    let mut s: u8 = 41;
+    unsafe { asm!("add {0:w}, {0:w}, #1", inout(reg) s); }
+    println!("{}", s);
+
+    let x: u64;
+    unsafe { asm!("eor {0}, {1}, {2}", lateout(reg) x, in(reg) 0xF0u64, in(reg) 0x3Cu64, options(pure, nomem, nostack)); }
+    println!("{}", x);
+}
+
+#[cfg(target_arch = "x86_64")]
+fn ints() {
+    let a: u64 = 40;
+    let b: u64;
+    unsafe { asm!("mov {0}, {1}", "add {0}, 2", out(reg) b, in(reg) a); }
+    println!("{}", b);
+
+    let c: u64;
+    unsafe { asm!("lea {r}, [{x} + {y}]", x = in(reg) 3u64, y = in(reg) 4u64, r = lateout(reg) c); }
+    println!("{}", c);
+
+    let src: i64 = 10;
+    let dst: i64;
+    unsafe { asm!("imul {0}, {0}", inout(reg) src => dst); }
+    println!("{} {}", src, dst);
+
+    let lo: u64;
+    let hi: u64;
+    unsafe { asm!("mul {f}", f = in(reg) 0x1_0000_0000u64, inlateout("rax") 0x3_0000_0005u64 => lo, lateout("rdx") hi); }
+    println!("{} {}", lo, hi);
+
+    let mut w: u32 = 7;
+    unsafe { asm!("shl {0:e}, 3", inlateout(reg) w); }
+    println!("{}", w);
+
+    let mut s: u8 = 41;
+    unsafe { asm!("add {0}, 1", inout(reg_byte) s); }
+    println!("{}", s);
+
+    let x: u64;
+    unsafe { asm!("mov {0}, {1}", "xor {0}, {2}", lateout(reg) x, in(reg) 0xF0u64, in(reg) 0x3Cu64, options(pure, nomem, nostack)); }
+    println!("{}", x);
+}
+
+// Floats: vector registers on AArch64; x86-64 `asm!` has no xmm class here, so plain code.
+#[cfg(target_arch = "aarch64")]
+fn floats() {
+    let r: f64;
+    unsafe { asm!("fadd {0:d}, {1:d}, {2:d}", lateout(vreg) r, in(vreg) 1.5f64, in(vreg) 2.25f64); }
+    println!("{}", r);
+
+    let p: f64;
+    unsafe { asm!("fmul d0, d0, d1", inout("d0") 3.0f64 => p, in("d1") 2.5f64); }
+    println!("{}", p);
+
+    let q: f32;
+    unsafe { asm!("fsqrt {0:s}, {1:s}", lateout(vreg_low16) q, in(vreg_low16) 6.25f32); }
+    println!("{}", q);
+}
+
+#[cfg(target_arch = "x86_64")]
+fn floats() {
+    println!("{}", 1.5f64 + 2.25f64);
+    println!("{}", 3.0f64 * 2.5f64);
+    println!("{}", 2.5f32);
+}
+
+fn main() {
+    ints();
+    floats();
+}
