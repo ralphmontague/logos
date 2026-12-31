@@ -179,6 +179,11 @@ bool Jit::init() {
 bool Jit::add_module(std::unique_ptr<llvm::Module>      mod,
                      std::unique_ptr<llvm::LLVMContext> ctx) {
     if (!impl_->lljit) { last_err_ = "Jit::init not called"; return false; }
+    // The JIT runs on the host: a module lowered for another --target (which lays
+    // scalars out as the host does, logosc's target.hpp) takes the host's triple and
+    // data layout, or LLJIT refuses it.
+    mod->setTargetTriple(impl_->lljit->getTargetTriple());
+    mod->setDataLayout(impl_->lljit->getDataLayout());
     llvm::orc::ThreadSafeModule tsm(std::move(mod), std::move(ctx));
     if (auto err = impl_->lljit->addIRModule(std::move(tsm))) {
         last_err_ = take_err(std::move(err));

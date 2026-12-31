@@ -98,6 +98,8 @@ struct LowerEmitOpts {
 // the TargetMachine construction and codegen-time feature decisions — the two
 // must never diverge (mlir_gen emitting an instruction ISel then rejects).
 std::string resolve_target_cpu(const std::string& target_cpu);
+// The same for a module of `triple` (a JIT object is the host's under --target).
+std::string resolve_target_cpu_for(const std::string& target_cpu, const std::string& triple);
 
 // Whether the resolved target CPU enables BMI2 (hardware pdep/pext).
 // "generic" (the portable x86-64 SSE2 baseline) → false. Feeds mlir_gen's

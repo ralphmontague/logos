@@ -11,6 +11,7 @@
 #include "metaprog_dispatch.hpp"
 #include "mlir_gen.hpp"
 #include "compile_pipeline.hpp"
+#include "target.hpp"
 #include "jobserver.hpp"
 #include <llvm/TargetParser/Host.h>
 #include <llvm/TargetParser/Triple.h>
@@ -7066,10 +7067,8 @@ int run_metaprog_dispatch(
         auto meta_llvm = mlir::translateModuleToLLVMIR(*meta_mlir, *meta_llvm_ctx_ptr);
         if (!meta_llvm) { std::fprintf(stderr, "logosc: metaprog LLVM IR translate failed\n"); return 1; }
         stat_step(_t3, "llvm_ir", iter);
-        meta_llvm->setTargetTriple(llvm::Triple(llvm::sys::getDefaultTargetTriple()));
-        llvm::InitializeNativeTarget();
-        llvm::InitializeNativeTargetAsmPrinter();
-        llvm::InitializeNativeTargetAsmParser();   // inline asm (asm!) is parsed by the object streamer
+        meta_llvm->setTargetTriple(llvm::Triple(logos::compiler::host_triple()));   // runs here, whatever --target
+        logos::compiler::init_llvm_targets();
 
         // M6.3: build JIT on first iter (bind externs + add module), reuse
         // on subsequent iters (just add module). The delta module's forward-
@@ -7953,7 +7952,10 @@ static void print_usage(std::FILE* out) {
 "  -O0 | -O1 | -O2 | -O3  optimization level (default: -O0)\n"
 "  -C overflow-checks=off integer +/-/* wrap silently instead of trapping (default: on)\n"
 "  -C rtti=off            no run-time type registry entries or vtable type documents (default: on)\n"
-"  -C target-cpu=CPU      backend CPU (default: native = the host; generic = portable x86-64)\n"
+"  -C target-cpu=CPU      backend CPU (default: native = the host's; generic = the target's baseline,\n"
+"                         the default for another --target)\n"
+"  --target=TRIPLE        emit code for TRIPLE (aarch64-linux-android29, aarch64-linux-gnu): one that\n"
+"                         lays scalars out as the host; metaprograms still run on the host\n"
 "  -C codegen-units=N     --emit-module at -O1+: N units (over LOGOS_EMIT_SHARDS; default: physical cores)\n"
 "  -g, --debug            emit DWARF debug info\n"
 "  --emit-mlir            emit MLIR instead of an object\n"
@@ -8271,6 +8273,17 @@ int main(int argc, char** argv) {
         }
         else if (std::string_view(arg).substr(0, 13) == "--target-cpu=") {
             target_cpu = std::string(std::string_view(arg).substr(13));
+        }
+        // --target=<triple>: the machine the emitted code is for (target.hpp). The
+        // compiler's own work (layouts, metaprograms, the stdlib's metadata) stays
+        // the host's, so only a target that lays scalars out as the host is taken.
+        else if (std::string_view(arg).substr(0, 9) == "--target=" || (arg == "--target" && i + 1 < argc)) {
+            const std::string t = arg == "--target" ? std::string(argv[++i]) : std::string(std::string_view(arg).substr(9));
+            std::string why;
+            if (!logos::compiler::set_target_triple(t, &why)) {
+                std::fprintf(stderr, "logosc: error: --target: %s\n", why.c_str());
+                return 1;
+            }
         }
         // Phase 2-4: cfg feature flags. `--cfg feature=foo` sets feature
         // `foo`; multiple flags accumulate. Also accepts bare flag form
@@ -9270,10 +9283,8 @@ int main(int argc, char** argv) {
             auto mc_llvm = mlir::translateModuleToLLVMIR(*mc_mlir, mc_llvm_ctx);
             if (!mc_llvm) { std::fprintf(stderr, "logosc: metacall LLVM IR translate failed\n"); return 1; }
             mc_stat_step(_mc_t, "llvm_ir", mi);
-            mc_llvm->setTargetTriple(llvm::Triple(llvm::sys::getDefaultTargetTriple()));
-            llvm::InitializeNativeTarget();
-            llvm::InitializeNativeTargetAsmPrinter();
-            llvm::InitializeNativeTargetAsmParser();   // inline asm (asm!) is parsed by the object streamer
+            mc_llvm->setTargetTriple(llvm::Triple(logos::compiler::host_triple()));   // runs here, whatever --target
+            logos::compiler::init_llvm_targets();
 
             // Trim the meta-jit module to thunks + transitive deps. Without
             // this, ORC tries to materialize user main (and its stdlib

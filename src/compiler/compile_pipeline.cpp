@@ -3,6 +3,7 @@
 // Body extracted verbatim from the duplicated chunks at the end of
 // main.cpp's user pipeline and emit_module.cpp's compile_to_object.
 #include "compile_pipeline.hpp"
+#include "target.hpp"
 #include "jobserver.hpp"
 #include "mlir_gen.hpp"
 #include "layout_law.hpp"
@@ -89,9 +90,16 @@ bool mlir_multithreading() {
 
 std::string resolve_target_cpu(const std::string& target_cpu)
 {
+    return resolve_target_cpu_for(target_cpu, target_triple());
+}
+
+std::string resolve_target_cpu_for(const std::string& target_cpu, const std::string& triple)
+{
     std::string cpu = target_cpu.empty() ? "native" : target_cpu;
+    // "native" is the host's CPU, so only for the host: another target's code is
+    // for its baseline unless -C target-cpu names one of its CPUs.
     if (cpu == "native")
-        cpu = std::string(llvm::sys::getHostCPUName());
+        cpu = triple == host_triple() ? std::string(llvm::sys::getHostCPUName()) : std::string("generic");
     return cpu;
 }
 
@@ -102,8 +110,8 @@ bool target_cpu_has_bmi2(const std::string& target_cpu)
         return false;
     // Query the backend's own feature table for the named CPU so the answer
     // matches exactly what the TargetMachine created from `cpu` will accept.
-    llvm::InitializeNativeTarget();
-    std::string triple = llvm::sys::getDefaultTargetTriple();
+    init_llvm_targets();
+    std::string triple = target_triple();
     std::string err;
     auto* target = llvm::TargetRegistry::lookupTarget(triple, err);
     if (!target)
@@ -117,8 +125,8 @@ bool target_cpu_has_bmi2(const std::string& target_cpu)
 
 std::string target_data_layout_string(const std::string& target_cpu)
 {
-    llvm::InitializeNativeTarget();
-    std::string triple = llvm::sys::getDefaultTargetTriple();
+    init_llvm_targets();
+    std::string triple = target_triple();
     std::string err;
     auto* target = llvm::TargetRegistry::lookupTarget(triple, err);
     if (!target) return {};
@@ -336,15 +344,13 @@ std::unique_ptr<llvm::Module> lower_to_llvm_ir(lir::LProgram& prog, const LowerE
     // Drop glue is LinkOnceODR from mlir_gen on (emit_drop_in_place_glue): every
     // object (unit, archive, program) whose vtable names it emits it.
 
-    llvm_module->setTargetTriple(llvm::Triple(llvm::sys::getDefaultTargetTriple()));
+    llvm_module->setTargetTriple(llvm::Triple(target_triple()));
     *rc = 0;
     return llvm_module;
 }
 
 std::unique_ptr<llvm::TargetMachine> make_target_machine(llvm::Module& m, const LowerEmitOpts& opts) {
-    llvm::InitializeNativeTarget();
-    llvm::InitializeNativeTargetAsmPrinter();
-    llvm::InitializeNativeTargetAsmParser();   // inline asm (asm!) is parsed by the object streamer
+    init_llvm_targets();
 
     std::string err;
     auto* target = llvm::TargetRegistry::lookupTarget(m.getTargetTriple(), err);
@@ -368,7 +374,7 @@ std::unique_ptr<llvm::TargetMachine> make_target_machine(llvm::Module& m, const 
     // priced against) unless the caller asked for another via `-C target-cpu=`;
     // "generic" is the portable x86-64 baseline (SSE2). The CPU name alone enables that CPU's
     // default feature set in the backend.
-    std::string cpu = resolve_target_cpu(opts.target_cpu);
+    std::string cpu = resolve_target_cpu_for(opts.target_cpu, m.getTargetTriple().str());
     auto tm = std::unique_ptr<llvm::TargetMachine>(target->createTargetMachine(
         m.getTargetTriple(), cpu, "", tmopts, llvm::Reloc::PIC_, std::nullopt, llvm_opt));
     m.setDataLayout(tm->createDataLayout());
@@ -935,9 +941,7 @@ LoweredUnitsPtr lower_codegen_units(lir::LProgram& prog, const std::vector<std::
                                     const std::vector<std::string>& jit_paths) {
     const int n = int(out_paths.size());
     // The target registry is process-global: initialise it before the threads start.
-    llvm::InitializeNativeTarget();
-    llvm::InitializeNativeTargetAsmPrinter();
-    llvm::InitializeNativeTargetAsmParser();
+    init_llvm_targets();
     LoweredUnitsPtr lu(new LoweredUnits);
     lu->out_paths = out_paths;
     lu->opts = opts;
@@ -976,6 +980,12 @@ LoweredUnitsPtr lower_codegen_units(lir::LProgram& prog, const std::vector<std::
             LowerEmitOpts j = u;
             j.opt_level = 0;
             auto c = llvm::CloneModule(*m);
+            // A dependent's metaprograms run it in the compiler's JIT: the host's code
+            // whatever --target is (target.hpp: the target lays scalars out as the host).
+            if (!target_is_host()) {
+                c->setTargetTriple(llvm::Triple(host_triple()));
+                j.target_cpu = "native";
+            }
             auto tm = make_target_machine(*c, j);
             if (!tm || emit_object_file(*c, *tm, jit_paths[size_t(i)]) != 0) { failed.store(true); return; }
         }
