@@ -41,9 +41,6 @@ has no `cfg` on the target.
 
 - The C++ reactor's x86-64 assembly (`src/reactor/fiber_switch.S`, `morestack.S`): logos::reactor is not
   built for a target.
-- An I/O engine on epoll: the stdlib's reactor, sockets, files and processes are on io_uring, which Android
-  does not let applications use (`io_uring_setup` gives EACCES on the device, ENOSYS under qemu-user);
-  `thread_uring.c` is not built for an Android target.
 - `asm!` knows x86-64 registers only.
 
 ## The runtime on AArch64 (series `android-fibers`)
@@ -57,7 +54,34 @@ has no `cfg` on the target.
 - The target's `metaprog_stubs.c` is built without the weak fiber stubs (`LOGOS_RT_NO_FIBER_STUBS`):
   they serve the host JIT only, and a link that reached them first took them for the real accessors.
 - Of the corpus's fiber and atomics programs, all below the I/O reactor run as expected under qemu and on
-  the device; ten need the reactor (io_uring).
+  the device; ten needed the reactor (io_uring), see the next section.
+
+## I/O without io_uring (series `android-epoll`)
+
+Android does not let applications use io_uring (`io_uring_setup` gives EACCES on the device, ENOSYS under
+qemu-user). The stdlib reaches io_uring only through the C functions of `thread_uring.c`, with opaque ring,
+SQE and CQE pointers, so `thread_epoll.c` gives the same functions over epoll and a user-space submission
+and completion queue, and the Logos side does not change. A target's C runtime has it in place of
+`thread_uring.c`.
+
+- An operation on a descriptor that can wait (socket, pipe, eventfd, terminal) is parked until epoll says
+  the descriptor is ready, then done with the non-blocking form of its call; on a regular file (epoll
+  refuses one, EPERM) it is done at once, as io_uring's worker would. Several operations parked on one
+  descriptor share its registration (the union of what they wait for).
+- A multishot poll is edge-triggered: one completion per wakeup, as io_uring's. Level-triggered, the
+  thread reactor's drain of completions, which reads its eventfd only afterwards, found a new one on
+  every pass and never slept.
+- A timeout is a deadline that bounds `epoll_wait` and completes with -ETIME.
+- `connect` is done at once, blocking: a non-blocking one would leave O_NONBLOCK on a socket the Logos
+  side does not expect it on.
+- `android_compat.c`: a weak `pidfd_open` over the system call for an API level below 31, where Bionic
+  has none (std.process).
+
+The gate's list grown by every corpus program that builds without fixtures and uses fibers, threads,
+sockets, HTTP, processes or files (309, to 390) ran as each `.expected` says under qemu, in 14 minutes; the
+gate keeps 110 of them (35 s). On the device, linked dynamically at API 29: net_basic, http_roundtrip,
+http_workers_basic, http_keepalive, http_serve_bounded, process_basic, process_lines, fiber_thread_future,
+fiber_sleep_ms and fs_basic exit as expected.
 
 ## Measured (2026-12-31)
 

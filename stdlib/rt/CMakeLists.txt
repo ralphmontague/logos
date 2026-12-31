@@ -74,11 +74,12 @@ endif()
 
 # ── The C runtime for each of LOGOS_TARGETS (CMakeLists.txt, logosc --target) ──
 # lib/logos/<triple>/liblstdlib_rt.a: the C files that need nothing of the host,
-# and atomic_ops.c in place of atomic_ops.S. liblstdlib_fibers.a: the
-# architecture's fiber_ctx file and fiber_tls.c in place of fiber_ctx.S.
-# Not yet: thread_uring.c needs liburing (Android has no io_uring for
-# applications).
-set(LOGOS_RT_PORTABLE env metaprog_stubs fs_meta fmt_native test_recovery fiber_stack clock bitops rtti atomic_ops.c)
+# atomic_ops.c in place of atomic_ops.S, and thread_epoll.c (the io_uring
+# interface over epoll) in place of thread_uring.c: Android does not give
+# applications io_uring. liblstdlib_fibers.a: the architecture's fiber_ctx file
+# and fiber_tls.c in place of fiber_ctx.S.
+set(LOGOS_RT_PORTABLE env metaprog_stubs fs_meta fmt_native test_recovery fiber_stack clock bitops rtti
+    atomic_ops.c thread_epoll.c android_compat.c)
 function(logos_target_archive t name)          # ARGN: source files
     logos_target_sysroot(sysroot ${t})
     set(objs "")

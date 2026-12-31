@@ -1,7 +1,7 @@
 # Corpus programs (tests/logos/pass) the Android gate compiles for aarch64-linux-android,
-# links statically and runs under qemu-aarch64 (android_cross_gate.sh). Fibers and atomics
-# below the I/O reactor are in (the aarch64 context switch); the reactor waits for an epoll
-# engine.
+# links statically and runs under qemu-aarch64 (android_cross_gate.sh): fibers and atomics
+# (the aarch64 context switch), the reactor, sockets, files, processes and threads (the epoll
+# engine, thread_epoll.c).
 hello
 json_basic
 json_parse
@@ -84,3 +84,33 @@ fiber_latch_basic
 fiber_yield
 mutex_basic
 mutex_rwlock_raii_guards
+# The reactor, sockets, files, processes and threads over epoll (series android-epoll).
+fiber_reactor_basic
+fiber_sleep_ms
+fiber_thread_basic
+fiber_thread_future
+fls_tls_basic
+http_golden_suite
+http_keepalive
+http_parse_basic
+http_parse_corpus
+http_parse_stream
+http_roundtrip
+http_serialize_stream
+http_serve_bounded
+http_service_basic
+http_types_basic
+http_workers_basic
+io_uring_basic
+net_basic
+process_basic
+process_lines
+url_basic
+url_parse_basic
+file_read_write_stream_lines
+fs_basic
+fs_meta
+lforge_graph_cas
+memoria_store_file_device
+path_basic
+path_normalize
