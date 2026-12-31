@@ -375,6 +375,12 @@ const uint8_t* logos_metacall_freeze2(uint64_t root_word) {
 
 // ── Fiber-runtime stubs for the metacall JIT ────────────────────────
 //
+// Not in the C runtime of a --target build (LOGOS_RT_NO_FIBER_STUBS, ADR
+// 0068): the JIT runs on the host only, and there a weak stub that a link
+// reaches before liblstdlib_fibers.a would stand in for the real accessor
+// (they share one slot: logos_thread_get would return the scheduler).
+#ifndef LOGOS_RT_NO_FIBER_STUBS
+//
 // liblstdlib_fibers.a (fiber_ctx.S) carries TLS relocations
 // (R_X86_64_GOTTPOFF) that ORC's RuntimeDyld can't resolve, so it's
 // filtered out of the metacall JIT's archive set. Metaprog handlers
@@ -396,6 +402,12 @@ void logos_fiber_switch(void* from, const void* to) {
 __attribute__((weak))
 void* logos_get_fiber_entry_addr(void) {
     metaprog_unavailable("logos_get_fiber_entry_addr");
+}
+
+__attribute__((weak))
+void logos_fiber_ctx_init(void* ctx, int64_t top, int64_t f, int64_t arg) {
+    (void)ctx; (void)top; (void)f; (void)arg;
+    metaprog_unavailable("logos_fiber_ctx_init");
 }
 
 __attribute__((weak))
@@ -426,6 +438,7 @@ __attribute__((weak)) void  logos_user_tls_set(int64_t* p) { (void)p; }
 static int64_t _stub_xwake;
 __attribute__((weak)) int64_t logos_xwake_get(void) { return _stub_xwake; }
 __attribute__((weak)) void  logos_xwake_set(int64_t p) { _stub_xwake = p; }
+#endif  // LOGOS_RT_NO_FIBER_STUBS
 
 // Fiber stack provisioning (logos_fiber_stack_alloc/free) lives in fiber_stack.c
 // and the monotonic clock (logos_clock_now) in clock.c — strong implementations

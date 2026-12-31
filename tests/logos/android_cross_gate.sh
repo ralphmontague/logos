@@ -27,7 +27,7 @@ api=$(echo "$T" | grep -o '[0-9]*$'); api=${api:-29}
 CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${api}-clang"
 LIB="$BUILD/lib/logos/$T"
 [ -x "$CC" ] || { echo "FAIL: no NDK clang at $CC"; exit 1; }
-[ -f "$LIB/liblogos-std.a" ] && [ -f "$LIB/liblstdlib_rt.a" ] || { echo "FAIL: no stdlib for $T in $LIB"; exit 1; }
+[ -f "$LIB/liblogos-std.a" ] && [ -f "$LIB/liblstdlib_rt.a" ] && [ -f "$LIB/liblstdlib_fibers.a" ] || { echo "FAIL: no stdlib for $T in $LIB"; exit 1; }
 
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 fails=0
@@ -44,7 +44,7 @@ run_one() {   # name → "OK name" or "FAIL name: why"
     local n=$1 src="$TSRC/pass/$1.logos" exp="$TSRC/pass/$1.expected" d="$W/$1"
     mkdir -p "$d"
     "$LOGOSC" --target="$T" "$src" -o "$d/t.o" > "$d/c.log" 2>&1 || { echo "FAIL $n: compile"; return; }
-    "$CC" -static "$d/t.o" -Wl,--start-group "$LIB"/liblstdlib_rt.a "$LIB"/liblogos-*.a -Wl,--end-group -lm \
+    "$CC" -static "$d/t.o" -Wl,--start-group "$LIB"/liblstdlib_rt.a "$LIB"/liblstdlib_fibers.a "$LIB"/liblogos-*.a -Wl,--end-group -lm \
         -Wl,--gc-sections -Wl,--allow-multiple-definition -o "$d/t" > "$d/l.log" 2>&1 \
         || { echo "FAIL $n: link: $(grep -o 'undefined symbol: [^ ]*' "$d/l.log" | sort -u | head -3 | tr '\n' ' ')"; return; }
     local want; want=$(sed -n 's/^exit: *//p' "$exp" | head -1); want=${want:-0}

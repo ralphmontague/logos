@@ -39,12 +39,25 @@ has no `cfg` on the target.
 
 ## Not yet (the next steps)
 
-- The x86-64 assembly of the runtime: `stdlib/rt/fiber_ctx.S`, `atomic_ops.S` (and the C++ reactor's
-  `fiber_switch.S`, `morestack.S`). Without them a program with fibers does not link for aarch64.
+- The C++ reactor's x86-64 assembly (`src/reactor/fiber_switch.S`, `morestack.S`): logos::reactor is not
+  built for a target.
 - An I/O engine on epoll: the stdlib's reactor, sockets, files and processes are on io_uring, which Android
   does not let applications use (`io_uring_setup` gives EACCES on the device, ENOSYS under qemu-user);
   `thread_uring.c` is not built for an Android target.
 - `asm!` knows x86-64 registers only.
+
+## The runtime on AArch64 (series `android-fibers`)
+
+- `fiber_ctx_aarch64.S`: the switch saves x19..x28, x29, x30 and d8..d15 in a 160-byte frame on the
+  fiber's own stack and keeps only sp in `FiberCtx` (word 6). `FiberCtx` is seven opaque words in Logos;
+  `logos_fiber_ctx_init(ctx, top, f, arg)` (one per architecture, x86-64 included) prepares a new fiber,
+  so the Logos side no longer knows the registers.
+- `fiber_tls.c` (the per-thread pointers and the wake hook) and `atomic_ops.c` (C11) stand for the x86-64
+  assembly on every other target.
+- The target's `metaprog_stubs.c` is built without the weak fiber stubs (`LOGOS_RT_NO_FIBER_STUBS`):
+  they serve the host JIT only, and a link that reached them first took them for the real accessors.
+- Of the corpus's fiber and atomics programs, all below the I/O reactor run as expected under qemu and on
+  the device; ten need the reactor (io_uring).
 
 ## Measured (2026-12-31)
 
