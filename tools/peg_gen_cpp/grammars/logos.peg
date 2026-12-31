@@ -72,6 +72,8 @@
     LIFETIME       = 40
     IMPL_TYPE_PARAMS = 41
     IS_UNSAFE      = 42
+    FN_QUAL        = 29    // FN / NESTED_FN: the `unsafe_kw` node of an `unsafe fn` (its IS_ASYNC set for `async unsafe fn`, ADR 0069 R2). Reuses IS_AUTO — only a TRAIT_DEF carries IS_AUTO.
+    IS_ASYNC       = 49    // ADR 0069 R2: the `async` qualifier — on fn_kw's node (an FN's ABI) and unsafe_kw's node (an FN's FN_QUAL), and on an `async |..|` CLOSURE_EXPR. Reuses LO_NEG — neither node is a PAT_RANGE / VARIANT_DEF / PARAM.
     INDEX          = 43
     IS_MOVE        = 44
     IS_REF         = 45
@@ -312,6 +314,9 @@
     TEMPLATE_DECL               = 199   // `template <decl>` — declaration-as-data; VALUE = wrapped item AST
     ARR_LEN                     = 279   // array length, ONE node shape for every position and every form
     SCHEMA_LIT                  = 280   // ADR 0065 W4: `@S{ f: e, … }` — a document of schema S, checked against S as a struct literal is (E0063 missing, E0560 unknown); TYPE = S (absent for the nested `@{ f: e }` that takes its schema from the field it is written to); ITEMS = FIELD_INITs. The value is the view `S<'tmp>` of a new document whose Writ is a temporary of the enclosing statement, extended in a `let` initializer (as `S { m: &Writ::new() }` in Rust); a nested literal is built in its parent's document.
+    ASYNC_BLOCK                 = 282   // ADR 0069 R2: `async { … }` / `async move { … }` — BODY, IS_MOVE. The HIR pass lowers it to ASYNC_BLOCK { VALUE: the closure `move? |mut __task_context: ResumeTy| -> R { BODY }` } (R = the async fn's RET_TYPE when it wraps an async fn's body, which also carries ORIGIN AsyncFn); sema types it as an opaque `impl Future<Output = R>`.
+    AWAIT_EXPR                  = 283   // ADR 0069 R2: `e.await` — VALUE. The HIR pass lowers it as rustc does (IntoFuture::into_future, a loop polling it, AWAIT_YIELD on Pending) and refuses it outside an async body (E0728).
+    AWAIT_YIELD                 = 284   // HIR-internal (no production, ADR 0069 R2): the suspension point of a lowered `.await`. VALUE = the async body's ResumeTy; its value is the ResumeTy the body is resumed with.
     IDL_EXPORT                  = 281   // ADR 0064 I3: `export I<A, ..>;` — an instantiation of an `#[interface]` trait the program's description document carries (D5). REL_KW = contextual lead ident (must be "export"; a keyword would break the identifier); TYPE = the interface with its arguments, written as a type path.
     QUOTE_ITEM                  = 200   // quote_item! { item* } — typed AST literal; ITEMS = array of item nodes
     QUOTE_EXPR                  = 201   // quote_expr! { expr } — typed AST literal; VALUE = expr node (root carries schema_type_code)
@@ -457,8 +462,7 @@
     KW_REF      = "ref"
     KW_NULL     = "null"
 
-    // Reserved (no grammar use yet) — kept for stackless-coroutine path on
-    // wasm32/64 where threads/context-switch aren't available.
+    // ADR 0069: `async fn`, `async { }`, `.await`.
     KW_ASYNC    = "async"
     KW_AWAIT    = "await"
 
@@ -1969,10 +1973,16 @@
     // qualifier read and dropped would give Rust's syntax another meaning.
     // (An action on each: a no-action alt returns its last value capture — an
     // absent optional, null — and a null result reads as a failed rule.)
-    fn_kw     <- KW_EXTERN STRING KW_FN  => { ABI: $2 }
+    // `async` (ADR 0069 R2) rides in the same node: IS_ASYNC. `async unsafe fn`
+    // is unsafe_kw's (the FN keeps that node as FN_QUAL).
+    fn_kw     <- KW_ASYNC KW_EXTERN STRING KW_FN => { ABI: $3, IS_ASYNC: 1 }
+               / KW_ASYNC KW_EXTERN KW_FN => { ABI: "C", IS_ASYNC: 1 }
+               / KW_ASYNC KW_FN          => { IS_ASYNC: 1 }
+               / KW_EXTERN STRING KW_FN  => { ABI: $2 }
                / KW_EXTERN KW_FN         => { ABI: "C" }
                / KW_FN                   => { }
-    unsafe_kw <- KW_UNSAFE               => { }
+    unsafe_kw <- KW_ASYNC KW_UNSAFE      => { IS_ASYNC: 1 }
+               / KW_UNSAFE               => { }
 
     // ── Public function ──────────────────────────────────────────
     // Antiquot alts (NAME_VAR holds an expr-TOM; only valid inside quote_*! body —
@@ -2005,25 +2015,25 @@
     vis_colon_seg <- COLONCOLON IDENT => { NAME: $2 }
 
     pub_fn_def <- pub_vis unsafe_kw fn_kw HASH LPAREN expr RPAREN type_param_list? LPAREN param_list? RPAREN ARROW type_ref where_clause? block
-               => { CODE: FN, IS_PUB: 1, VIS: $1, IS_UNSAFE: 1, NAME_VAR: $6, TYPE_PARAMS: $8, PARAMS: $10, RET_TYPE: $13, BODY: $15, ABI: $3, WHERE: $14 }
+               => { CODE: FN, IS_PUB: 1, VIS: $1, IS_UNSAFE: 1, FN_QUAL: $2, NAME_VAR: $6, TYPE_PARAMS: $8, PARAMS: $10, RET_TYPE: $13, BODY: $15, ABI: $3, WHERE: $14 }
                 / pub_vis unsafe_kw fn_kw HASH LPAREN expr RPAREN type_param_list? LPAREN param_list? RPAREN where_clause? block
-               => { CODE: FN, IS_PUB: 1, VIS: $1, IS_UNSAFE: 1, NAME_VAR: $6, TYPE_PARAMS: $8, PARAMS: $10, BODY: $13, ABI: $3, WHERE: $12 }
+               => { CODE: FN, IS_PUB: 1, VIS: $1, IS_UNSAFE: 1, FN_QUAL: $2, NAME_VAR: $6, TYPE_PARAMS: $8, PARAMS: $10, BODY: $13, ABI: $3, WHERE: $12 }
                 / pub_vis fn_kw HASH LPAREN expr RPAREN type_param_list? LPAREN param_list? RPAREN ARROW type_ref where_clause? block
                => { CODE: FN, IS_PUB: 1, VIS: $1, NAME_VAR: $5, TYPE_PARAMS: $7, PARAMS: $9, RET_TYPE: $12, BODY: $14, ABI: $2, WHERE: $13 }
                 / pub_vis fn_kw HASH LPAREN expr RPAREN type_param_list? LPAREN param_list? RPAREN where_clause? block
                => { CODE: FN, IS_PUB: 1, VIS: $1, NAME_VAR: $5, TYPE_PARAMS: $7, PARAMS: $9, BODY: $12, ABI: $2, WHERE: $11 }
                 / pub_vis unsafe_kw fn_kw HASH IDENT type_param_list? LPAREN param_list? RPAREN ARROW type_ref where_clause? block
-               => { CODE: FN, IS_PUB: 1, VIS: $1, IS_UNSAFE: 1, NAME_VAR: $5, TYPE_PARAMS: $6, PARAMS: $8, RET_TYPE: $11, BODY: $13, ABI: $3, WHERE: $12 }
+               => { CODE: FN, IS_PUB: 1, VIS: $1, IS_UNSAFE: 1, FN_QUAL: $2, NAME_VAR: $5, TYPE_PARAMS: $6, PARAMS: $8, RET_TYPE: $11, BODY: $13, ABI: $3, WHERE: $12 }
                 / pub_vis unsafe_kw fn_kw HASH IDENT type_param_list? LPAREN param_list? RPAREN where_clause? block
-               => { CODE: FN, IS_PUB: 1, VIS: $1, IS_UNSAFE: 1, NAME_VAR: $5, TYPE_PARAMS: $6, PARAMS: $8, BODY: $11, ABI: $3, WHERE: $10 }
+               => { CODE: FN, IS_PUB: 1, VIS: $1, IS_UNSAFE: 1, FN_QUAL: $2, NAME_VAR: $5, TYPE_PARAMS: $6, PARAMS: $8, BODY: $11, ABI: $3, WHERE: $10 }
                 / pub_vis fn_kw HASH IDENT type_param_list? LPAREN param_list? RPAREN ARROW type_ref where_clause? block_body
                => { CODE: FN, IS_PUB: 1, VIS: $1, NAME_VAR: $4, TYPE_PARAMS: $5, PARAMS: $7, RET_TYPE: $10, BODY: $12, ABI: $2, WHERE: $11 }
                 / pub_vis fn_kw HASH IDENT type_param_list? LPAREN param_list? RPAREN where_clause? block
                => { CODE: FN, IS_PUB: 1, VIS: $1, NAME_VAR: $4, TYPE_PARAMS: $5, PARAMS: $7, BODY: $10, ABI: $2, WHERE: $9 }
                 / pub_vis unsafe_kw fn_kw IDENT type_param_list? LPAREN param_list? RPAREN ARROW type_ref where_clause? block
-               => { CODE: FN, IS_PUB: 1, VIS: $1, IS_UNSAFE: 1, NAME: $4, TYPE_PARAMS: $5, PARAMS: $7, RET_TYPE: $10, WHERE: $11, BODY: $12, ABI: $3 }
+               => { CODE: FN, IS_PUB: 1, VIS: $1, IS_UNSAFE: 1, FN_QUAL: $2, NAME: $4, TYPE_PARAMS: $5, PARAMS: $7, RET_TYPE: $10, WHERE: $11, BODY: $12, ABI: $3 }
                 / pub_vis unsafe_kw fn_kw IDENT type_param_list? LPAREN param_list? RPAREN where_clause? block
-               => { CODE: FN, IS_PUB: 1, VIS: $1, IS_UNSAFE: 1, NAME: $4, TYPE_PARAMS: $5, PARAMS: $7, WHERE: $9, BODY: $10, ABI: $3 }
+               => { CODE: FN, IS_PUB: 1, VIS: $1, IS_UNSAFE: 1, FN_QUAL: $2, NAME: $4, TYPE_PARAMS: $5, PARAMS: $7, WHERE: $9, BODY: $10, ABI: $3 }
                 / pub_vis fn_kw IDENT type_param_list? LPAREN param_list? RPAREN ARROW type_ref where_clause? block_body
                => { CODE: FN, IS_PUB: 1, VIS: $1, NAME: $3, TYPE_PARAMS: $4, PARAMS: $6, RET_TYPE: $9, WHERE: $10, BODY: $11, ABI: $2 }
                 / pub_vis fn_kw IDENT type_param_list? LPAREN param_list? RPAREN where_clause? block
@@ -2043,25 +2053,25 @@
 
     // ── Private function ─────────────────────────────────────────
     fn_def <- unsafe_kw fn_kw HASH LPAREN expr RPAREN type_param_list? LPAREN param_list? RPAREN ARROW type_ref where_clause? block
-           => { CODE: FN, IS_UNSAFE: 1, NAME_VAR: $5, TYPE_PARAMS: $7, PARAMS: $9, RET_TYPE: $12, BODY: $14, ABI: $2, WHERE: $13 }
+           => { CODE: FN, IS_UNSAFE: 1, FN_QUAL: $1, NAME_VAR: $5, TYPE_PARAMS: $7, PARAMS: $9, RET_TYPE: $12, BODY: $14, ABI: $2, WHERE: $13 }
             / unsafe_kw fn_kw HASH LPAREN expr RPAREN type_param_list? LPAREN param_list? RPAREN where_clause? block
-           => { CODE: FN, IS_UNSAFE: 1, NAME_VAR: $5, TYPE_PARAMS: $7, PARAMS: $9, BODY: $12, ABI: $2, WHERE: $11 }
+           => { CODE: FN, IS_UNSAFE: 1, FN_QUAL: $1, NAME_VAR: $5, TYPE_PARAMS: $7, PARAMS: $9, BODY: $12, ABI: $2, WHERE: $11 }
             / fn_kw HASH LPAREN expr RPAREN type_param_list? LPAREN param_list? RPAREN ARROW type_ref where_clause? block
            => { CODE: FN, NAME_VAR: $4, TYPE_PARAMS: $6, PARAMS: $8, RET_TYPE: $11, BODY: $13, ABI: $1, WHERE: $12 }
             / fn_kw HASH LPAREN expr RPAREN type_param_list? LPAREN param_list? RPAREN where_clause? block
            => { CODE: FN, NAME_VAR: $4, TYPE_PARAMS: $6, PARAMS: $8, BODY: $11, ABI: $1, WHERE: $10 }
             / unsafe_kw fn_kw HASH IDENT type_param_list? LPAREN param_list? RPAREN ARROW type_ref where_clause? block
-           => { CODE: FN, IS_UNSAFE: 1, NAME_VAR: $4, TYPE_PARAMS: $5, PARAMS: $7, RET_TYPE: $10, BODY: $12, ABI: $2, WHERE: $11 }
+           => { CODE: FN, IS_UNSAFE: 1, FN_QUAL: $1, NAME_VAR: $4, TYPE_PARAMS: $5, PARAMS: $7, RET_TYPE: $10, BODY: $12, ABI: $2, WHERE: $11 }
             / unsafe_kw fn_kw HASH IDENT type_param_list? LPAREN param_list? RPAREN where_clause? block
-           => { CODE: FN, IS_UNSAFE: 1, NAME_VAR: $4, TYPE_PARAMS: $5, PARAMS: $7, BODY: $10, ABI: $2, WHERE: $9 }
+           => { CODE: FN, IS_UNSAFE: 1, FN_QUAL: $1, NAME_VAR: $4, TYPE_PARAMS: $5, PARAMS: $7, BODY: $10, ABI: $2, WHERE: $9 }
             / fn_kw HASH IDENT type_param_list? LPAREN param_list? RPAREN ARROW type_ref where_clause? block_body
            => { CODE: FN, NAME_VAR: $3, TYPE_PARAMS: $4, PARAMS: $6, RET_TYPE: $9, BODY: $11, ABI: $1, WHERE: $10 }
             / fn_kw HASH IDENT type_param_list? LPAREN param_list? RPAREN where_clause? block
            => { CODE: FN, NAME_VAR: $3, TYPE_PARAMS: $4, PARAMS: $6, BODY: $9, ABI: $1, WHERE: $8 }
             / unsafe_kw fn_kw IDENT  type_param_list? LPAREN param_list? RPAREN ARROW type_ref where_clause? block
-           => { CODE: FN, IS_UNSAFE: 1, NAME: $3, TYPE_PARAMS: $4, PARAMS: $6, RET_TYPE: $9, WHERE: $10, BODY: $11, ABI: $2 }
+           => { CODE: FN, IS_UNSAFE: 1, FN_QUAL: $1, NAME: $3, TYPE_PARAMS: $4, PARAMS: $6, RET_TYPE: $9, WHERE: $10, BODY: $11, ABI: $2 }
             / unsafe_kw fn_kw IDENT  type_param_list? LPAREN param_list? RPAREN where_clause? block
-           => { CODE: FN, IS_UNSAFE: 1, NAME: $3, TYPE_PARAMS: $4, PARAMS: $6, WHERE: $8, BODY: $9, ABI: $2 }
+           => { CODE: FN, IS_UNSAFE: 1, FN_QUAL: $1, NAME: $3, TYPE_PARAMS: $4, PARAMS: $6, WHERE: $8, BODY: $9, ABI: $2 }
             / fn_kw IDENT  type_param_list? LPAREN param_list? RPAREN ARROW type_ref where_clause? block_body
            => { CODE: FN, NAME: $2, TYPE_PARAMS: $3, PARAMS: $5, RET_TYPE: $8, WHERE: $9, BODY: $10, ABI: $1 }
             / fn_kw KW_NEW type_param_list? LPAREN param_list? RPAREN ARROW type_ref where_clause? block
@@ -2805,13 +2815,13 @@
     // A fn item in a block takes the module fn's qualifiers: `unsafe` (IS_UNSAFE:
     // its calls need `unsafe`) and `extern "ABI"` (fn_kw's ABI), as Rust's.
     nested_fn_stmt <- unsafe_kw fn_kw IDENT type_param_list LPAREN param_list? RPAREN ARROW type_ref where_clause? block
-                   => { CODE: NESTED_FN, IS_UNSAFE: 1, NAME: $3, TYPE_PARAMS: $4, PARAMS: $6, RET_TYPE: $9, WHERE: $10, BODY: $11, ABI: $2 }
+                   => { CODE: NESTED_FN, IS_UNSAFE: 1, FN_QUAL: $1, NAME: $3, TYPE_PARAMS: $4, PARAMS: $6, RET_TYPE: $9, WHERE: $10, BODY: $11, ABI: $2 }
                     / unsafe_kw fn_kw IDENT type_param_list LPAREN param_list? RPAREN where_clause? block
-                   => { CODE: NESTED_FN, IS_UNSAFE: 1, NAME: $3, TYPE_PARAMS: $4, PARAMS: $6, WHERE: $8, BODY: $9, ABI: $2 }
+                   => { CODE: NESTED_FN, IS_UNSAFE: 1, FN_QUAL: $1, NAME: $3, TYPE_PARAMS: $4, PARAMS: $6, WHERE: $8, BODY: $9, ABI: $2 }
                     / unsafe_kw fn_kw IDENT LPAREN param_list? RPAREN ARROW type_ref block
-                   => { CODE: NESTED_FN, IS_UNSAFE: 1, NAME: $3, PARAMS: $5, RET_TYPE: $8, BODY: $9, ABI: $2 }
+                   => { CODE: NESTED_FN, IS_UNSAFE: 1, FN_QUAL: $1, NAME: $3, PARAMS: $5, RET_TYPE: $8, BODY: $9, ABI: $2 }
                     / unsafe_kw fn_kw IDENT LPAREN param_list? RPAREN block
-                   => { CODE: NESTED_FN, IS_UNSAFE: 1, NAME: $3, PARAMS: $5, BODY: $7, ABI: $2 }
+                   => { CODE: NESTED_FN, IS_UNSAFE: 1, FN_QUAL: $1, NAME: $3, PARAMS: $5, BODY: $7, ABI: $2 }
                     / fn_kw IDENT type_param_list LPAREN param_list? RPAREN ARROW type_ref where_clause? block
                    => { CODE: NESTED_FN, NAME: $2, TYPE_PARAMS: $3, PARAMS: $5, RET_TYPE: $8, WHERE: $9, BODY: $10, ABI: $1 }
                     / fn_kw IDENT type_param_list LPAREN param_list? RPAREN where_clause? block
@@ -3820,6 +3830,8 @@
                    => { CODE: FIELD_READ, RECEIVER: $0, NAME_VAR: $4 }
                / DOT HASH IDENT
                    => { CODE: FIELD_READ, RECEIVER: $0, NAME_VAR: $3 }
+               / DOT KW_AWAIT
+                   => { CODE: AWAIT_EXPR, VALUE: $0 }
                / DOT IDENT
                    => { CODE: FIELD_READ, RECEIVER: $0, FIELD: $2 }
                / DOT KW_NEW
@@ -3844,6 +3856,7 @@
                      / LPAREN RPAREN => { CODE: TUPLE_LIT }
                      / paren_expr
                      / tuple_lit
+                     / async_expr
                      / closure_expr
                      / block            // `if { c += 1; c > 0 } { … }`: a block is no struct literal (Rust)
                      / unsafe_block
@@ -4032,6 +4045,8 @@
                 => { CODE: FIELD_READ, RECEIVER: $0, NAME_VAR: $4 }
             / DOT HASH IDENT
                 => { CODE: FIELD_READ, RECEIVER: $0, NAME_VAR: $3 }
+            / DOT KW_AWAIT
+                => { CODE: AWAIT_EXPR, VALUE: $0 }
             / DOT IDENT
                 => { CODE: FIELD_READ, RECEIVER: $0, FIELD: $2 }
             / DOT KW_NEW
@@ -4060,6 +4075,7 @@
                                      // don't pay the cost of tuple-lit backtracking
                                      // (common case in deeply nested `as`-cast chains).
                   / tuple_lit        // (a, b, ...)
+                  / async_expr       // async { ... } / async move { ... } / async |x| ... (ADR 0069)
                   / closure_expr     // |x: i32| -> i32 { ... }
                   / block            // { stmts; tail_expr }  — block-as-expression
                   / unsafe_block     // unsafe { ... }  — as expression
@@ -4393,6 +4409,13 @@
               => { CODE: TUPLE_LIT, ITEMS: $... }
                / LPAREN expr COMMA RPAREN
               => { CODE: TUPLE_LIT, ITEMS: $... }
+
+    // ── async block / async closure (ADR 0069 R2) ───────────────────
+    // `async { B }`, `async move { B }`; `async |..| e` and `async move |..| e`
+    // are the closure with IS_ASYNC (the HIR pass refuses them until R6).
+    async_expr <- KW_ASYNC KW_MOVE block_body => { CODE: ASYNC_BLOCK, IS_MOVE: 1, BODY: $3 }
+                / KW_ASYNC block_body          => { CODE: ASYNC_BLOCK, BODY: $2 }
+                / KW_ASYNC closure_expr        => { ...$2, IS_ASYNC: 1 }
 
     // ── Closure expression ────────────────────────────────────────
     // |x: i32, y: i32| -> i32 { return x + y; }

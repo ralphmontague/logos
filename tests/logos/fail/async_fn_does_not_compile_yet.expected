@@ -1,0 +1,1 @@
+`async fn` does not compile yet: its body type-checks, but the coroutine transform that lays out its future is ADR 0069 R3

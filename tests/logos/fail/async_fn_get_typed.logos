@@ -1,0 +1,9 @@
+// ADR 0069 R2: a caller sees `impl Future<Output = i64>`; `get()` (FiberGet, a subtrait of
+// Future) returns its Output: i64 is accepted, i32 refused.
+package async_fn_get_typed;
+use logos.lcm.fiber.FiberGet;
+async fn add(a: i64, b: i64) -> i64 { a + b }
+fn main() {
+    let v: i64 = add(1, 2).get();
+    let w: i32 = add(1, 2).get();
+}

@@ -102,6 +102,9 @@ bool Lowering::is_surface(TinyMapView n) noexcept {
     if (c == la::ADDR_OF_MUT.code && n.has_key(la::OP)) return true;   // `&&mut v`
     if (c == la::FOR.code || c == la::FOR_EACH.code) return true;
     if (c == la::TRY_EXPR.code) return true;
+    if (c == la::AWAIT_EXPR.code) return true;
+    if (c == la::ASYNC_BLOCK.code && n.has_key(la::BODY)) return true;   // the core form holds VALUE
+    if (c == la::CLOSURE_EXPR.code && n.has_key(la::IS_ASYNC)) return true;
     if (c == la::LIST_COMP.code || c == la::MAP_COMP.code || c == la::WRIT_LIST_COMP.code ||
         c == la::WRIT_MAP_COMP.code)
         return true;
@@ -117,11 +120,22 @@ bool Lowering::is_surface(TinyMapView n) noexcept {
     return false;
 }
 
-AnyVal Lowering::lower_body(AnyVal node, bool stmt, bool fragment) {
+AnyVal Lowering::lower_body(AnyVal node, bool stmt, bool fragment, bool async_fn, AnyVal async_ret) {
     fragment_ = fragment;
     loops_.clear(); barriers_.clear(); item_depth_ = 0; labeled_body_ = false; valued_loops_.clear();
+    async_.clear();
     bound_.clear();
     collect_binders(node);
+    // ADR 0069 R2: an `async fn f(..) -> R { B }` is `fn f(..) -> impl Future<Output = R>`
+    // (sema's signature) whose body is `async move { B }`, as rustc lowers it.
+    if (async_fn) {
+        TinyMapView at = map_of(node);
+        AnyVal ret = async_ret.is_null() ? this->node(la::TUPLE_TYPE.code, at, Origin::AsyncFn, {}) : async_ret;
+        AnyVal ab = this->node(la::ASYNC_BLOCK.code, at, Origin::AsyncFn,
+                               {{la::IS_MOVE.code, AnyVal::from_value<int32_t>(1)}, {la::BODY.code, node},
+                                {la::RET_TYPE.code, ret}});
+        node = block({this->node(la::TAIL_EXPR.code, at, Origin::AsyncFn, {{la::VALUE.code, ab}})}, at, Origin::AsyncFn);
+    }
     return lower(node, stmt ? Ctx::Stmt : Ctx::Expr);
 }
 
@@ -279,8 +293,10 @@ AnyVal Lowering::lower_map(AnyVal v, Ctx ctx) {
                          c == la::FOR_EACH.code;
     const bool labeled_block = c == la::LABELED_BLOCK.code;
     const bool labeled = c == la::LABELED_LOOP.code || labeled_block;
+    // An async block is a closure here (ADR 0069 R2: lowered to one, below).
+    const bool async_block = c == la::ASYNC_BLOCK.code && n.has_key(la::BODY);
     const bool barrier = c == la::CLOSURE_EXPR.code || c == la::NESTED_FN.code || c == la::IMPL_BLOCK.code ||
-                         c == la::TRAIT_DEF.code;
+                         c == la::TRAIT_DEF.code || async_block;
     bool own_scope = false;
     LoopScope mine;
     if (labeled) {
@@ -294,8 +310,10 @@ AnyVal Lowering::lower_map(AnyVal v, Ctx ctx) {
         own_scope = !labeled_body_;
         labeled_body_ = false;
     }
-    if (barrier) barriers_.push_back({loops_.size(), c == la::CLOSURE_EXPR.code});
-    const bool item = barrier && c != la::CLOSURE_EXPR.code;
+    if (barrier) barriers_.push_back({loops_.size(), c == la::CLOSURE_EXPR.code || async_block, async_block});
+    // An async closure says yes too, so its refusal (R6) is the one diagnostic.
+    if (barrier) async_.push_back(async_block || (c == la::CLOSURE_EXPR.code && n.has_key(la::IS_ASYNC)));
+    const bool item = barrier && c != la::CLOSURE_EXPR.code && !async_block;
     if (item) ++item_depth_;
     auto inside = [&](uint8_t k) {
         if (c == la::FOR.code) return k != la::LHS.code && k != la::RHS.code;
@@ -335,7 +353,7 @@ AnyVal Lowering::lower_map(AnyVal v, Ctx ctx) {
         vals[k] = nv;
     }
     if (block_scope) block_scope_(n, false);
-    if (barrier) barriers_.pop_back();
+    if (barrier) { barriers_.pop_back(); async_.pop_back(); }
     if (item) --item_depth_;
     bool valued = own_scope && mine.valued;
     if (labeled) {
@@ -448,6 +466,21 @@ AnyVal Lowering::desugar(AnyVal v, Ctx ctx) {
         return ctx == Ctx::Stmt ? let : block({let}, n, Origin::ExprAssign);
     }
     if (is_assign_code(c)) return ctx == Ctx::Stmt ? v : block({v}, n, Origin::ExprAssign);
+    if (c == la::AWAIT_EXPR.code) return await_expr(n);
+    if (c == la::ASYNC_BLOCK.code) return async_block(n);
+    if (c == la::CLOSURE_EXPR.code) {   // `async |..| e` (IS_ASYNC): ADR 0069 R6
+        diags_.push_back({line_of(n), "async closures are not supported yet (ADR 0069 R6); "
+                                      "use a closure returning an `async move` block"});
+        auto* m = doc_.make_tiny_map(n.size()).get();
+        auto& ar = doc_.arena();
+        const uint64_t bits = n.bitmap();
+        for (uint8_t k = 0; k < writ::TinyObjectMap::MAX_KEYS; ++k)
+            if ((bits & (1ull << k)) && k != la::IS_ASYNC.code) m->put(k, n.get(k), ar).get();
+        m->set_schema_type_code(n.schema_type_code());
+        AnyVal out = v;
+        out.set_ref(m);
+        return out;
+    }
     // An `else if …` / a non-block else of an EXPRESSION yields its value from
     // a block tail; a missing else of an expression is recorded in ORIGIN so
     // sema refuses it with the construct's own sentence.
@@ -696,6 +729,94 @@ AnyVal Lowering::try_expr(TinyMapView n) {
                 {{la::VALUE.code, static_call(lang_item_path(n, "try"), "branch", n.get(la::VALUE.code))},
                  {la::ITEMS.code, array({arm("Continue", v, la::EXPR.code, node(la::VAR_REF.code, n, o, {{la::NAME.code, str(v)}})),
                                          arm("Break", r, la::BODY.code, ret)})}});
+}
+
+// ADR 0069 R2: `async [move] { B }` -> ASYNC_BLOCK { [move] |mut __task_context: ResumeTy| -> R { B } }.
+// The closure is the async body: its captures are the future's, its `return` and
+// `?` complete the future, and its parameter is the context each poll resumes it
+// with (rustc's `_task_context`). R is the async fn's return type for its body,
+// else inferred. Sema types the result as an opaque `impl Future<Output = R>`.
+AnyVal Lowering::async_block(TinyMapView n) {
+    const Origin o = origin_of(n) == Origin::AsyncFn ? Origin::AsyncFn : Origin::AsyncBlock;
+    AnyVal ty = node(la::TYPE_REF.code, n, o,
+                     {{la::NAME.code, str("ResumeTy")}, {la::RES.code, str(lang_item_path(n, "ResumeTy"))}});
+    AnyVal param = node(la::PARAM.code, n, o,
+                        {{la::NAME.code, str("__task_context")}, {la::IS_MUT.code, AnyVal::from_value(true)},
+                         {la::TYPE.code, ty}});
+    AnyVal clos = node(la::CLOSURE_EXPR.code, n, o,
+                       {{la::IS_MOVE.code, n.has_key(la::IS_MOVE) ? n.get(la::IS_MOVE.code) : AnyVal{}},
+                        {la::PARAMS.code, list_map({param})},
+                        {la::RET_TYPE.code, n.has_key(la::RET_TYPE) ? n.get(la::RET_TYPE.code) : AnyVal{}},
+                        {la::BODY.code, as_block(n.get(la::BODY.code), n, o)}});
+    return node(la::ASYNC_BLOCK.code, n, o, {{la::VALUE.code, clos}});
+}
+
+// ADR 0069 R2: `e.await`, as rustc lowers it (hir_lower_expr's make_lowered_await):
+//   match IntoFuture::into_future(e) {
+//       mut aw => loop {
+//           let pin = unsafe { Pin::new_unchecked(&mut aw) };
+//           let cx = unsafe { get_context(__task_context) };
+//           match Future::poll(pin, cx) {
+//               Poll::Ready(r) => break r,
+//               Poll::Pending => {}
+//           }
+//           __task_context = AWAIT_YIELD(__task_context);
+//       }
+//   }
+// The awaited future lives in `aw` across the suspension, which is why the
+// async body's state is pinned. Outside an async body it is E0728.
+AnyVal Lowering::await_expr(TinyMapView n) {
+    const bool in_async = async_.empty() ? fragment_ : async_.back();
+    if (!in_async) {
+        diags_.push_back({line_of(n), "`await` is only allowed inside `async` functions and blocks (E0728)"});
+        return n.get(la::VALUE.code);
+    }
+    const Origin o = Origin::Await;
+    const std::string aw = std::format("__awaitee{}", fresh_), r = std::format("__await_r{}", fresh_++);
+    const std::string cx = "__task_context";
+    auto var = [&](const std::string& nm) { return node(la::VAR_REF.code, n, o, {{la::NAME.code, str(nm)}}); };
+    auto static_call = [&](const std::string& ty, std::string_view m, std::vector<AnyVal> a) {
+        return node(la::STATIC_CALL.code, n, o,
+                    {{la::RECEIVER.code, str(ty)}, {la::NAME.code, str(m)}, {la::ARGS.code, list_map(a)}});
+    };
+    const std::string poll_ty = lang_item_path(n, "Poll");
+    const std::string get_cx = lang_item_path(n, "get_context");
+    const auto sep = get_cx.rfind("::");
+    AnyVal cx_arg = node(la::CALL.code, n, o,
+                         {{la::CALLEE.code, str(sep == std::string::npos ? get_cx : get_cx.substr(sep + 2))},
+                          {la::ARGS.code, array({var(cx)})}, {la::RES.code, str("fn:" + get_cx)}});
+    auto unsafe_of = [&](AnyVal e) {
+        return node(la::UNSAFE_BLOCK.code, n, o,
+                    {{la::BODY.code, block({node(la::TAIL_EXPR.code, n, o, {{la::VALUE.code, e}})}, n, o)}});
+    };
+    // The poll's arguments are bound first, so the call's are plain variables
+    // (a `Self` that is a type parameter or an opaque type is the bound's
+    // method; sema lowers that call from variables).
+    const std::string pin_v = std::format("__await_pin{}", fresh_ - 1), cx_v = std::format("__await_cx{}", fresh_ - 1);
+    AnyVal let_pin = node(la::LET.code, n, o,
+                          {{la::NAME.code, str(pin_v)},
+                           {la::VALUE.code, unsafe_of(static_call(lang_item_path(n, "pin"), "new_unchecked",
+                                                                  {node(la::ADDR_OF_MUT.code, n, o, {{la::VALUE.code, var(aw)}})}))}});
+    AnyVal let_cx = node(la::LET.code, n, o, {{la::NAME.code, str(cx_v)}, {la::VALUE.code, unsafe_of(cx_arg)}});
+    AnyVal unsafe_poll = static_call(lang_item_path(n, "future_trait"), "poll", {var(pin_v), var(cx_v)});
+    AnyVal ready = node(la::PAT_VARIANT_DATA.code, n, o,
+                        {{la::NAME.code, str(poll_ty)}, {la::FIELD.code, str("Ready")},
+                         {la::ARGS.code, list_map({node(la::PAT_WILD.code, n, o, {{la::NAME.code, str(r)}})})}});
+    AnyVal pending = node(la::PAT_VARIANT.code, n, o, {{la::NAME.code, str(poll_ty)}, {la::FIELD.code, str("Pending")}});
+    AnyVal arm_ready = node(la::MATCH_ARM.code, n, o,
+                            {{la::LHS.code, ready},
+                             {la::BODY.code, block({node(la::BREAK.code, n, o, {{la::VALUE.code, var(r)}})}, n, o)}});
+    AnyVal arm_pending = node(la::MATCH_ARM.code, n, o, {{la::LHS.code, pending}, {la::BODY.code, block({}, n, o)}});
+    AnyVal step = node(la::MATCH.code, n, o, {{la::VALUE.code, unsafe_poll}, {la::ITEMS.code, array({arm_ready, arm_pending})}});
+    AnyVal resume = node(la::ASSIGN.code, n, o,
+                         {{la::NAME.code, str(cx)},
+                          {la::VALUE.code, node(la::AWAIT_YIELD.code, n, o, {{la::VALUE.code, var(cx)}})}});
+    AnyVal loop = node(la::LOOP.code, n, o, {{la::BODY.code, block({let_pin, let_cx, step, resume}, n, o)}});
+    AnyVal bind = node(la::PAT_WILD.code, n, o, {{la::NAME.code, str(aw)}, {la::IS_MUT.code, AnyVal::from_value(true)}});
+    AnyVal arm = node(la::MATCH_ARM.code, n, o, {{la::LHS.code, bind}, {la::EXPR.code, loop}});
+    return node(la::MATCH.code, n, o,
+                {{la::VALUE.code, static_call(lang_item_path(n, "into_future"), "into_future", {n.get(la::VALUE.code)})},
+                 {la::ITEMS.code, array({arm})}});
 }
 
 // A comprehension (ADR 0030 S10 row 3; a Logos addition, DIVERGENCES
@@ -1991,8 +2112,10 @@ AnyVal Lowering::resolve_exit(AnyVal v) {
             return v;
         }
         if (open_root) return v;
-        return refuse_exit(in_closure ? std::format("'{}' inside of a closure (E0267)", kw)
-                                      : std::format("'{}' outside loop (E0268)", kw));
+        const bool in_async = in_closure && barriers_.back().async_block;
+        return refuse_exit(in_async     ? std::format("'{}' inside of an `async` block (E0267)", kw)
+                           : in_closure ? std::format("'{}' inside of a closure (E0267)", kw)
+                                        : std::format("'{}' outside loop (E0268)", kw));
     }
     for (size_t i = loops_.size(); i-- > floor; ) {
         if (loops_[i].label != label) continue;

@@ -1,0 +1,8 @@
+// ADR 0069 R2: an async block is a barrier for loop exits, as a closure is: `break` to a loop
+// outside it is rustc's E0267.
+package async_block_break_refused;
+fn main() {
+    loop {
+        let f = async { break; };
+    }
+}

@@ -14,6 +14,7 @@ use logos.lang.ops;        // FnOnce
 use logos.lang.mem;        // forget
 
 /// The result of polling a future: its value, or not yet.
+#[lang = "Poll"]
 pub enum Poll<T> {
     Ready(T),
     Pending,

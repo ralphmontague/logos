@@ -1,0 +1,7 @@
+// ADR 0069 R2: a fn item inside an async fn is a plain fn: `.await` in it is E0728.
+package async_await_in_nested_fn_refused;
+async fn g() -> i64 { 1 }
+async fn k() {
+    fn inner() -> i64 { g().await }
+}
+fn main() {}

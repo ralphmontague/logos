@@ -1,0 +1,5 @@
+// ADR 0069 R2: `async |..|` parses; async closures are R6.
+package async_closure_refused;
+fn main() {
+    let c = async |x: i64| x + 1;
+}

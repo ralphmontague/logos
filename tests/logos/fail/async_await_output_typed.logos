@@ -1,0 +1,11 @@
+// ADR 0069 R2: `.await` has the future's Output: an async fn's (`-> i64`) through its opaque
+// `impl Future<Output = i64>`, an async block's from its body.
+package async_await_output_typed;
+async fn add(a: i64, b: i64) -> i64 { a + b }
+async fn twice(x: i64) -> i64 {
+    let y = add(x, x).await;
+    let z = async { y + 1 }.await;
+    let s: bool = z;
+    z
+}
+fn main() {}

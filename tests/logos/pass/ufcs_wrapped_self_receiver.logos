@@ -1,0 +1,49 @@
+// `Tr::m(x)` whose receiver is typed with Self inside a wrapper (`self: Pin<&mut Self>`,
+// `self: Box<Self>`): Self is what the receiver type binds against the argument's type, as
+// rustc's. `Future::poll(Pin::new(&mut f), cx)` is `<F as Future>::poll`; before, Self was the
+// argument less references (a Pin, no impl) and the result `Poll<_::Output>` matched nothing.
+// The same call through a bound (F a type parameter) and on an opaque type (whose call is the
+// bound's method, lowered from variables).
+package ufcs_wrapped_self_receiver;
+use logos.std.fmt;
+use logos.lang.pin.Pin;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.future.Ready;
+use logos.mem.boxed.Box;
+
+trait Shape {
+    fn area(self: Box<Self>) -> i64;
+}
+struct Sq { s: i64 }
+impl Shape for Sq {
+    fn area(self: Box<Self>) -> i64 { self.s * self.s }
+}
+
+fn drive<F: Future + Unpin>(f: &mut F, cx: &mut Context<'_>) -> Poll<F::Output> {
+    Future::poll(Pin::new(f), cx)
+}
+
+fn mk() -> impl Future<Output = i64> + Unpin { logos.lang.future::ready(9i64) }
+
+fn main() {
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(&w);
+    let mut r: Ready<i64> = logos.lang.future::ready(5i64);
+    match Future::poll(Pin::new(&mut r), &mut cx) {
+        Poll::Ready(v) => { let n: i64 = v; println!("concrete {}", n); }
+        Poll::Pending => println!("pending"),
+    }
+    let mut r2 = logos.lang.future::ready(7i64);
+    match drive(&mut r2, &mut cx) {
+        Poll::Ready(v) => { let n: i64 = v; println!("bound {}", n); }
+        Poll::Pending => println!("pending"),
+    }
+    let mut o = mk();
+    let po = Pin::new(&mut o);
+    let pcx = &mut cx;
+    match Future::poll(po, pcx) {
+        Poll::Ready(v) => { let n: i64 = v; println!("opaque {}", n); }
+        Poll::Pending => println!("pending"),
+    }
+    println!("box {}", Shape::area(Box::new(Sq { s: 4 })));
+}

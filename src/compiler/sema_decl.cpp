@@ -1691,7 +1691,7 @@ DeclBuilder SemaChecker::lower_fn(TinyMapView node, std::string_view struct_ctx,
     lir_view::BlockRef body;
     bool deferred_stub = false;
     if (!is_extern && !skip_body && node.has_key(la::BODY)) {
-        auto body_node = hir_body_(node.get(la::BODY.code), /*fragment=*/false);   // ADR 0030: the core form
+        auto body_node = hir_fn_body_(node);   // ADR 0030: the core form (ADR 0069 R2: an async fn's too)
         // Detect if the last stmt in the function body is a match.
         // If so, set the flag so lower_match treats EXPR arms as return values.
         if (ret_type && TypeRef(ret_type).kind() != LogosType::Kind::Void) {
