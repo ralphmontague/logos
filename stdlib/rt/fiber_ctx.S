@@ -80,6 +80,28 @@ logos_get_fiber_entry_addr:
     .size   logos_get_fiber_entry_addr, .-logos_get_fiber_entry_addr
 
 // ---------------------------------------------------------------------------
+// logos_fiber_ctx_init(ctx: *mut FiberCtx, top: i64, f: i64, arg: i64)
+//   top is 16-byte aligned. Puts logos_fiber_entry at top-8 as the return
+//   address logos_fiber_switch's `ret` takes, f in r12, arg in r13, rsp =
+//   top-8. Each architecture's fiber_ctx file owns what FiberCtx's words mean.
+// ---------------------------------------------------------------------------
+    .globl  logos_fiber_ctx_init
+    .type   logos_fiber_ctx_init, @function
+logos_fiber_ctx_init:
+    leaq    logos_fiber_entry(%rip), %rax
+    movq    %rax, -8(%rsi)
+    movq    $0,    0(%rdi)
+    movq    $0,    8(%rdi)
+    movq    %rdx, 16(%rdi)
+    movq    %rcx, 24(%rdi)
+    movq    $0,   32(%rdi)
+    movq    $0,   40(%rdi)
+    leaq    -8(%rsi), %rax
+    movq    %rax, 48(%rdi)
+    ret
+    .size   logos_fiber_ctx_init, .-logos_fiber_ctx_init
+
+// ---------------------------------------------------------------------------
 // Per-thread scheduler and thread pointers — thread-local storage.
 //
 // Using initial-exec TLS model: two-instruction access via %fs,

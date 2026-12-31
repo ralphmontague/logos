@@ -73,30 +73,43 @@ else()
 endif()
 
 # ── The C runtime for each of LOGOS_TARGETS (CMakeLists.txt, logosc --target) ──
-# lib/logos/<triple>/liblstdlib_rt.a: the C files that need nothing of the host.
-# Not yet: atomic_ops.S and fiber_ctx.S are x86-64 assembly, and thread_uring.c
-# needs liburing (Android has no io_uring for applications).
-set(LOGOS_RT_PORTABLE env metaprog_stubs fs_meta fmt_native test_recovery fiber_stack clock bitops rtti)
-foreach(t ${LOGOS_TARGETS})
+# lib/logos/<triple>/liblstdlib_rt.a: the C files that need nothing of the host,
+# and atomic_ops.c in place of atomic_ops.S. liblstdlib_fibers.a: the
+# architecture's fiber_ctx file and fiber_tls.c in place of fiber_ctx.S.
+# Not yet: thread_uring.c needs liburing (Android has no io_uring for
+# applications).
+set(LOGOS_RT_PORTABLE env metaprog_stubs fs_meta fmt_native test_recovery fiber_stack clock bitops rtti atomic_ops.c)
+function(logos_target_archive t name)          # ARGN: source files
     logos_target_sysroot(sysroot ${t})
     set(objs "")
-    foreach(src ${LOGOS_RT_PORTABLE})
+    foreach(src ${ARGN})
+        if(NOT src MATCHES "\\.[cS]$")
+            set(src ${src}.c)
+        endif()
         set(obj ${CMAKE_CURRENT_BINARY_DIR}/${t}/${src}.o)
         add_custom_command(
             OUTPUT  ${obj}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/${t}
             COMMAND ${LOGOS_TARGET_CLANG} --target=${t} --sysroot=${sysroot} -O2 -fPIC
-                    -c ${CMAKE_CURRENT_SOURCE_DIR}/${src}.c -o ${obj}
-            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${src}.c
-            COMMENT "C runtime for ${t}: ${src}.c")
+                    -DLOGOS_RT_NO_FIBER_STUBS -c ${CMAKE_CURRENT_SOURCE_DIR}/${src} -o ${obj}
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${src}
+            COMMENT "C runtime for ${t}: ${src}")
         list(APPEND objs ${obj})
     endforeach()
-    set(out ${STDLIB_BIN_DIR}/${t}/liblstdlib_rt.a)
+    set(out ${STDLIB_BIN_DIR}/${t}/liblstdlib_${name}.a)
     add_custom_command(
         OUTPUT  ${out}
         COMMAND ${CMAKE_COMMAND} -E rm -f ${out}
         COMMAND ${LOGOS_TARGET_AR} rcs ${out} ${objs}
         DEPENDS ${objs}
-        COMMENT "C runtime for ${t}: liblstdlib_rt.a")
-    add_custom_target(logos_rt_${t} ALL DEPENDS ${out})
+        COMMENT "C runtime for ${t}: liblstdlib_${name}.a")
+    add_custom_target(logos_${name}_${t} ALL DEPENDS ${out})
+endfunction()
+foreach(t ${LOGOS_TARGETS})
+    string(REGEX MATCH "^[^-]+" arch ${t})
+    if(NOT arch STREQUAL "aarch64")
+        message(FATAL_ERROR "LOGOS_TARGETS: no fiber context switch for ${arch} (${t})")
+    endif()
+    logos_target_archive(${t} rt ${LOGOS_RT_PORTABLE})
+    logos_target_archive(${t} fibers fiber_ctx_${arch}.S fiber_tls.c)
 endforeach()

@@ -1,6 +1,7 @@
 # Corpus programs (tests/logos/pass) the Android gate compiles for aarch64-linux-android,
-# links statically and runs under qemu-aarch64 (android_cross_gate.sh). No fibers or I/O
-# reactor yet: those need the aarch64 context switch and an epoll engine.
+# links statically and runs under qemu-aarch64 (android_cross_gate.sh). Fibers and atomics
+# below the I/O reactor are in (the aarch64 context switch); the reactor waits for an epoll
+# engine.
 hello
 json_basic
 json_parse
@@ -57,3 +58,29 @@ s9_dyn_let_borrowed_temp
 wql_domain_bool_one_tpl
 wql_head_row_e2e
 wql_join_str_key_e2e
+# Fibers, channels, futures and atomics (series android-fibers).
+atomic_basic
+atomic_narrow
+atomic_ordering
+atomic_usize_isize
+core_5_1_atomic_bool
+core_5_1_atomic_bool_swap_true
+core_5_1_atomic_cas_fail
+core_5_1_atomic_cas_success
+core_5_1_atomic_fetch_add
+core_5_1_atomic_fetch_sub
+core_5_1_atomic_i32_basic
+core_5_1_atomic_relaxed
+core_5_1_atomic_u32_basic
+core_5_1_atomic_u64_basic
+core_5_adv_atomic_i8_present
+core_5_adv_atomic_in_static
+core_5_adv_struct_atomic_field
+core_6_14_atomics_per_variant_ordering
+fiber_basic
+fiber_chan_basic
+fiber_future
+fiber_latch_basic
+fiber_yield
+mutex_basic
+mutex_rwlock_raii_guards

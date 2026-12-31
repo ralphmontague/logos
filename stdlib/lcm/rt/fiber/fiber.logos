@@ -13,8 +13,9 @@ use logos.lang.alloc;
 // Save current register state into *from, restore from *to, return into 'to'.
 extern fn logos_fiber_switch(from: *mut FiberCtx, to: *const FiberCtx);
 
-// Returns the address of the logos_fiber_entry trampoline as a raw integer.
-extern fn logos_get_fiber_entry_addr() -> i64;
+// Prepares *ctx so that the first switch to it calls f(arg) on the stack
+// below `top` (16-byte aligned), then logos_fiber_done().
+extern fn logos_fiber_ctx_init(ctx: *mut FiberCtx, top: i64, f: i64, arg: i64);
 
 // Per-thread scheduler pointer (stored in fiber_ctx.S .data section).
 extern fn logos_sched_get() -> *mut u8;
@@ -70,17 +71,18 @@ pub fn fls_key_cqe_result() -> i64 { return 0 as i64; }
 
 // ── FiberCtx ───────────────────────────────────────────────────────────────
 
-/// Holds the register state of a suspended fiber (callee-saved regs + `rsp`).
-/// Maps 1:1 to the register save area in `fiber_ctx.S`; field order and sizes
-/// MUST NOT change without updating the asm offsets.
+/// The saved state of a suspended fiber: seven words whose meaning belongs to
+/// the architecture's fiber_ctx file (x86-64: rbp, rbx, r12..r15 and rsp;
+/// AArch64: word 6 is sp, the callee-saved registers are on the fiber's
+/// stack). Only logos_fiber_ctx_init and logos_fiber_switch read or write it.
 pub struct FiberCtx {
-    rbp: i64,
-    rbx: i64,
-    r12: i64,   // entry fn ptr for new fibers
-    r13: i64,   // entry arg for new fibers
-    r14: i64,
-    r15: i64,
-    rsp: i64,   // saved stack pointer (return addr on top)
+    w0: i64,
+    w1: i64,
+    w2: i64,
+    w3: i64,
+    w4: i64,
+    w5: i64,
+    w6: i64,
 }
 
 // ── Fiber ─────────────────────────────────────────────────────────────────
@@ -213,13 +215,13 @@ pub fn sched_new() -> *mut Scheduler {
         s.stack_pool_buf = 0 as *mut i64;
         s.stack_pool_len = 0 as i64;
         s.stack_pool_cap = 0 as i64;
-        s.sched_ctx.rbp = 0;
-        s.sched_ctx.rbx = 0;
-        s.sched_ctx.r12 = 0;
-        s.sched_ctx.r13 = 0;
-        s.sched_ctx.r14 = 0;
-        s.sched_ctx.r15 = 0;
-        s.sched_ctx.rsp = 0;
+        s.sched_ctx.w0 = 0;
+        s.sched_ctx.w1 = 0;
+        s.sched_ctx.w2 = 0;
+        s.sched_ctx.w3 = 0;
+        s.sched_ctx.w4 = 0;
+        s.sched_ctx.w5 = 0;
+        s.sched_ctx.w6 = 0;
     }
     return s;
 }
@@ -294,23 +296,11 @@ pub fn spawn(f: fn(i64) -> (), arg: i64) {
     let top_addr: i64 = (base as i64) + total;
     let top_aligned: i64 = top_addr & !15;
 
-    // Place the trampoline address as the fake return address on the stack.
-    // logos_fiber_switch restores rsp = top_aligned - 8 and then `ret`
-    // which pops this address and jumps to logos_fiber_entry.
-    let entry_addr: i64 = unsafe { logos_get_fiber_entry_addr() };
-    let ret_slot: *mut i64 = (top_aligned - 8) as *mut i64;
-    unsafe { *ret_slot = entry_addr; }
-
-    // Initialise FiberCtx.
+    // The first switch to the fiber enters logos_fiber_entry, which calls
+    // f(arg) on this stack.
     let fp: *const u8 = f as *const u8;
     unsafe {
-        fiber.ctx.rbp = 0;
-        fiber.ctx.rbx = 0;
-        fiber.ctx.r12 = fp as i64;   // entry fn
-        fiber.ctx.r13 = arg;          // entry arg
-        fiber.ctx.r14 = 0;
-        fiber.ctx.r15 = 0;
-        fiber.ctx.rsp = top_aligned - 8;
+        logos_fiber_ctx_init(&mut fiber.ctx as *mut FiberCtx, top_aligned, fp as i64, arg);
         fiber.stack_base = base;
         fiber.stack_size = total;
 
