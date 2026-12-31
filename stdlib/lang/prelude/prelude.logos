@@ -36,6 +36,9 @@ pub use logos.lang.iter;
 // these types, so they are visible without an import, as in Rust.
 pub use logos.lang.range;
 
+// Future / IntoFuture, as rustc's 2024 prelude (ADR 0069); Poll and Context are imported.
+pub use logos.lang.future.{Future, IntoFuture};
+
 // Option / Result + bare variants (Some/None, Ok/Err)
 pub use logos.lang.option;
 pub use logos.lang.result;

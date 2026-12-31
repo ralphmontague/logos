@@ -1,0 +1,83 @@
+// ADR 0069 R1: logos.lang.future / logos.lang.task, polled by hand. A driver loop
+// with the no-op waker, hand-written futures (ready, pending, poll_fn, a countdown
+// that wakes itself), `&mut F` as a future, IntoFuture, Pin::as_mut / set, and the
+// Waker's clone / will_wake. Future and IntoFuture come from the prelude.
+package async_future_poll;
+use logos.std.fmt;
+use logos.lang.pin;
+use logos.lang.task;
+use logos.lang.future;
+
+struct Countdown { n: u32 }
+impl Future for Countdown {
+    type Output = &'static str;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<&'static str> {
+        let this: &mut Countdown = self.get_mut();
+        if this.n == 0 { return Poll::Ready("done"); }
+        this.n = this.n - 1;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }
+}
+
+fn drive<F: Future>(mut f: F) -> (F::Output, u32) {
+    let mut cx: Context<'_> = Context::from_waker(Waker::noop());
+    let mut polls: u32 = 0;
+    let mut p: Pin<&mut F> = unsafe { Pin::new_unchecked(&mut f) };
+    loop {
+        polls = polls + 1;
+        match p.as_mut().poll(&mut cx) { Poll::Ready(v) => { return (v, polls); } Poll::Pending => {} }
+    }
+}
+
+fn twice<F: IntoFuture>(f: F) -> F::Output { drive(f.into_future()).0 }
+
+fn main() {
+    let (a, n) = drive(ready(7i64));
+    println!("ready {} in {}", a, n);
+    let (b, m) = drive(Countdown { n: 3 });
+    println!("countdown {} in {}", b, m);
+
+    // poll_fn over a counter the closure owns.
+    let mut left: i32 = 2;
+    let (c, k) = drive(poll_fn(|cx: &mut Context<'_>| {
+        if left == 0 { return Poll::Ready(left + 10); }
+        left = left - 1;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }));
+    println!("poll_fn {} in {}", c, k);
+
+    // `&mut F` is a future when F: Unpin; the countdown resumes where it stopped.
+    let mut cd: Countdown = Countdown { n: 5 };
+    let mut cx: Context<'_> = Context::from_waker(Waker::noop());
+    {
+        let mut r: &mut Countdown = &mut cd;
+        let mut pr: Pin<&mut &mut Countdown> = Pin::new(&mut r);
+        let first: bool = pr.as_mut().poll(&mut cx).is_pending();
+        let second: bool = pr.as_mut().poll(&mut cx).is_pending();
+        println!("by ref pending {} {} left {}", first, second, cd.n);
+    }
+    let (d, j) = drive(&mut cd);
+    println!("by ref {} in {}", d, j);
+
+    // Pin::set replaces the pinned value in place.
+    let mut slot: Countdown = Countdown { n: 9 };
+    let mut ps: Pin<&mut Countdown> = Pin::new(&mut slot);
+    ps.set(Countdown { n: 0 });
+    println!("set ready {}", ps.as_mut().poll(&mut cx).is_ready());
+
+    // A pending future stays pending.
+    let mut pend: Pending<i32> = pending();
+    let pp: Pin<&mut Pending<i32>> = Pin::new(&mut pend);
+    println!("pending {}", pp.poll(&mut cx).is_pending());
+
+    println!("into_future {}", twice(ready("x")));
+
+    let w: Waker = Waker::noop().clone();
+    println!("will_wake {}", w.will_wake(Waker::noop()));
+    let p: Poll<i32> = Poll::Ready(4);
+    match p.map(|x: i32| x + 1) { Poll::Ready(v) => println!("map {}", v), Poll::Pending => println!("map pending") }
+    let q: Poll<i32> = 8.into();
+    println!("from ready {} pending {}", q.is_ready(), Poll::<i32>::Pending.is_pending());
+}

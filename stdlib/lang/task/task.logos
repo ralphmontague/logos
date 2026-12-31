@@ -1,0 +1,127 @@
+// logos.lang.task — Poll, Context, Waker, RawWaker, RawWakerVTable: core::task (ADR 0069).
+//
+// As Rust's: a future's `poll` gets a Context whose Waker the future keeps
+// (by cloning) when it returns Pending, and calls when it can make progress.
+// What a Waker does is its vtable's: a fiber's waker re-queues the fiber
+// (logos.lcm.fiber, `get()`), an executor's re-queues the task.
+package logos.lang.task;
+
+use logos.lang.marker;     // Send, Sync
+use logos.lang.clone;
+use logos.lang.drop;
+use logos.lang.convert;    // From
+use logos.lang.ops;        // FnOnce
+use logos.lang.mem;        // forget
+
+/// The result of polling a future: its value, or not yet.
+pub enum Poll<T> {
+    Ready(T),
+    Pending,
+}
+
+impl<T> Poll<T> {
+    /// `Ready(f(v))` for `Ready(v)`, else `Pending`.
+    pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Poll<U> {
+        match self {
+            Poll::Ready(t) => Poll::Ready(f(t)),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+    pub fn is_ready(&self) -> bool {
+        match self { Poll::Ready(_) => true, Poll::Pending => false }
+    }
+    pub fn is_pending(&self) -> bool { !self.is_ready() }
+}
+
+impl<T> From<T> for Poll<T> {
+    fn from(t: T) -> Poll<T> { Poll::Ready(t) }
+}
+
+/// The four functions behind a Waker: clone the data, wake consuming it,
+/// wake by reference, drop it.
+pub struct RawWakerVTable {
+    clone: unsafe fn(*const u8) -> RawWaker,
+    wake: unsafe fn(*const u8),
+    wake_by_ref: unsafe fn(*const u8),
+    drop: unsafe fn(*const u8),
+}
+
+impl RawWakerVTable {
+    pub fn new(clone: unsafe fn(*const u8) -> RawWaker, wake: unsafe fn(*const u8),
+                     wake_by_ref: unsafe fn(*const u8), drop: unsafe fn(*const u8)) -> RawWakerVTable {
+        RawWakerVTable { clone: clone, wake: wake, wake_by_ref: wake_by_ref, drop: drop }
+    }
+}
+
+/// A data pointer and the vtable that knows what it means.
+pub struct RawWaker {
+    data: *const u8,
+    vtable: &'static RawWakerVTable,
+}
+
+impl RawWaker {
+    pub fn new(data: *const u8, vtable: &'static RawWakerVTable) -> RawWaker {
+        RawWaker { data: data, vtable: vtable }
+    }
+    pub fn data(&self) -> *const u8 { self.data }
+    pub fn vtable(&self) -> &'static RawWakerVTable { self.vtable }
+}
+
+/// The handle a future calls to be polled again.
+pub struct Waker {
+    waker: RawWaker,
+}
+
+unsafe impl Send for Waker {}
+unsafe impl Sync for Waker {}
+
+impl Waker {
+    /// The vtable's functions must keep the RawWaker contract (as in Rust).
+    pub unsafe fn from_raw(waker: RawWaker) -> Waker { Waker { waker: waker } }
+    /// Wakes the task or fiber, consuming this waker.
+    pub fn wake(self) {
+        let raw: RawWaker = RawWaker { data: self.waker.data, vtable: self.waker.vtable };
+        logos.lang.mem::forget(self);
+        unsafe { (raw.vtable.wake)(raw.data) }
+    }
+    /// Wakes the task or fiber, keeping this waker.
+    pub fn wake_by_ref(&self) {
+        unsafe { (self.waker.vtable.wake_by_ref)(self.waker.data) }
+    }
+    /// Whether `other` wakes the same thing (same data and vtable).
+    pub fn will_wake(&self, other: &Waker) -> bool {
+        self.waker.data == other.waker.data
+            && (self.waker.vtable as *const RawWakerVTable) == (other.waker.vtable as *const RawWakerVTable)
+    }
+    /// A waker that does nothing.
+    pub fn noop() -> &'static Waker { &NOOP_WAKER }
+    pub fn data(&self) -> *const u8 { self.waker.data }
+    pub fn vtable(&self) -> &'static RawWakerVTable { self.waker.vtable }
+}
+
+impl Clone for Waker {
+    fn clone(&self) -> Waker {
+        Waker { waker: unsafe { (self.waker.vtable.clone)(self.waker.data) } }
+    }
+}
+
+impl Drop for Waker {
+    fn drop(&mut self) {
+        unsafe { (self.waker.vtable.drop)(self.waker.data) }
+    }
+}
+
+unsafe fn noop_clone(p: *const u8) -> RawWaker { RawWaker { data: p, vtable: &NOOP_VTABLE } }
+unsafe fn noop_fn(_p: *const u8) {}
+static NOOP_VTABLE: RawWakerVTable = RawWakerVTable { clone: noop_clone, wake: noop_fn, wake_by_ref: noop_fn, drop: noop_fn };
+static NOOP_WAKER: Waker = Waker { waker: RawWaker { data: 0 as *const u8, vtable: &NOOP_VTABLE } };
+
+/// What a future's `poll` gets: the waker of the task or fiber polling it.
+pub struct Context<'a> {
+    waker: &'a Waker,
+}
+
+impl<'a> Context<'a> {
+    pub fn from_waker(waker: &'a Waker) -> Context<'a> { Context { waker: waker } }
+    pub fn waker(&self) -> &'a Waker { self.waker }
+}

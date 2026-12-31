@@ -12,6 +12,7 @@ package logos.std.rt.fiber;
 
 use logos.lang.mem;
 use logos.lang.alloc;
+use logos.lang.atomic;
 // The cooperative scheduler/fiber core moved down to the lcm tier; the thread
 // pool (pthread/eventfd/poll, an OS backend) stays in std and depends downward.
 use logos.lcm.fiber;
@@ -57,10 +58,13 @@ let REACTOR_URING_ENTRIES: i32 = 256;
 
 /// A bounded single-producer/single-consumer ring of `(fn_ptr, arg)` pairs.
 /// One slot stays unused: a ring of capacity `cap` holds at most `cap - 1` entries.
+/// `head` and `tail` are atomics: the consumer thread and the producer thread
+/// read each other's index, and a plain store of `tail` could be ordered before
+/// the slot it publishes (or a plain load hoisted out of the push retry loop).
 pub struct SpscRing {
     buf:  *mut i64,
-    head: i64,
-    tail: i64,
+    head: AtomicI64,
+    tail: AtomicI64,
     cap:  i64,
 }
 
@@ -69,8 +73,8 @@ fn spsc_ring_new(cap: i64) -> *mut SpscRing {
     let buf: *mut u8 = unsafe { alloc(Layout::from_size_align_unchecked(cap as usize * 16, 8)) };
     unsafe {
         r.buf  = buf as *mut i64;
-        r.head = 0;
-        r.tail = 0;
+        r.head = atomic_i64_new(0);
+        r.tail = atomic_i64_new(0);
         r.cap  = cap;
     }
     return r;
@@ -84,33 +88,33 @@ fn spsc_ring_free(r: *mut SpscRing) {
 }
 
 fn spsc_empty(r: *const SpscRing) -> bool {
-    unsafe { return r.head == r.tail; }
+    unsafe { return r.head.load() == r.tail.load(); }
 }
 
 fn spsc_push(r: *mut SpscRing, fn_ptr: i64, arg: i64) -> bool {
-    let tail: i64 = unsafe { r.tail };
+    let tail: i64 = unsafe { r.tail.load() };
     let cap:  i64 = unsafe { r.cap  };
     let next: i64 = (tail + 1) % cap;
-    let head: i64 = unsafe { r.head };
+    let head: i64 = unsafe { r.head.load() };
     if next == head { return false; }
     let buf: *mut i64 = unsafe { r.buf };
     let slot:  *mut i64 = (buf as i64 + tail * 16    ) as *mut i64;
     let slot2: *mut i64 = (buf as i64 + tail * 16 + 8) as *mut i64;
     unsafe { *slot = fn_ptr; *slot2 = arg; }
-    unsafe { r.tail = next; }
+    unsafe { r.tail.store(next); }
     return true;
 }
 
 fn spsc_pop(r: *mut SpscRing, out_fn: *mut i64, out_arg: *mut i64) -> bool {
-    let head: i64 = unsafe { r.head };
-    let tail: i64 = unsafe { r.tail };
+    let head: i64 = unsafe { r.head.load() };
+    let tail: i64 = unsafe { r.tail.load() };
     if head == tail { return false; }
     let buf: *const i64 = unsafe { r.buf } as *const i64;
     let slot:  *const i64 = (buf as i64 + head * 16    ) as *const i64;
     let slot2: *const i64 = (buf as i64 + head * 16 + 8) as *const i64;
     unsafe { *out_fn = *slot; *out_arg = *slot2; }
     let cap: i64 = unsafe { r.cap };
-    unsafe { r.head = (head + 1) % cap; }
+    unsafe { r.head.store((head + 1) % cap); }
     return true;
 }
 
@@ -151,7 +155,12 @@ pub struct Thread {
     pthread_id: i64,
     sched:      *mut Scheduler,
     notify_fd:  i32,
-    sleeping:   i64,
+    // 1 while the worker is about to block or blocked on notify_fd. Raised and
+    // read by read-modify-writes only: a worker raising it then checking its
+    // inbox, and a waker pushing then reading it, are a Dekker pair; plain
+    // stores and loads let both see stale values (x86 moves a store past a later
+    // load) and the wake was lost: the worker slept with a fiber in its inbox.
+    sleeping:   AtomicI64,
     pool:       *mut ThreadPool,
     inbox:      *mut SpscRing,
     reactor:    *mut Reactor,
@@ -194,7 +203,7 @@ fn cross_thread_enqueue(target_thr: i64, fiber_ptr: i64) {
     let t: *mut Thread = target_thr as *mut Thread;
     let inbox: *mut SpscRing = unsafe { t.inbox };
     while !spsc_push(inbox, 0, fiber_ptr) { }
-    let sleeping: i64 = unsafe { t.sleeping };
+    let sleeping: i64 = unsafe { t.sleeping.fetch_add(0) };
     if sleeping != 0 {
         let nfd: i32 = unsafe { t.notify_fd };
         let one: i64 = 1;
@@ -241,16 +250,16 @@ fn thread_reactor(t: *mut Thread) {
         } else if unsafe { sched_empty(s) } && inbox_empty {
             // Sleep until a CQE arrives — either real fiber I/O, or the
             // notify_fd multishot poll fires from a cross-thread submit.
-            unsafe { t.sleeping = 1; }
+            let _: i64 = unsafe { t.sleeping.fetch_add(1) };
             // Final drain to close the race between producer writing SPSC
             // and us setting sleeping=1.
             drain_inbox(t);
             let inbox2:    *mut SpscRing = unsafe { t.inbox };
             let shutdown2: i64 = unsafe { pool.shutdown };
             if !unsafe { sched_empty(s) } || !spsc_empty(inbox2 as *const SpscRing) {
-                unsafe { t.sleeping = 0; }
+                unsafe { t.sleeping.store(0); }
             } else if shutdown2 != 0 && !parked {
-                unsafe { t.sleeping = 0; }
+                unsafe { t.sleeping.store(0); }
                 done = true;
             } else {
                 // Blocking wait: always prefer the io_uring path since
@@ -262,7 +271,7 @@ fn thread_reactor(t: *mut Thread) {
                 } else {
                     wait_eventfd(nfd);
                 }
-                unsafe { t.sleeping = 0; }
+                unsafe { t.sleeping.store(0); }
             }
         }
     }
@@ -325,7 +334,7 @@ pub fn thread_pool_new(n: i32) -> *mut ThreadPool {
             t.pthread_id = 0;
             t.sched      = sched_new();
             t.notify_fd  = eventfd(0, EFD_NONBLOCK);
-            t.sleeping   = 0;
+            t.sleeping   = atomic_i64_new(0);
             t.pool       = pool;
             t.inbox      = ring;
             t.reactor    = rct;
@@ -380,8 +389,8 @@ pub unsafe fn thread_submit(pool: *mut ThreadPool, target_idx: i32,
     let inbox: *mut SpscRing = unsafe { t.inbox };
     while !spsc_push(inbox, fn_ptr, arg) { }
 
-    // Wake the thread if it is sleeping in poll().
-    let sleeping: i64 = unsafe { t.sleeping };
+    // Wake the thread if it is sleeping in poll() (a read-modify-write: see `sleeping`).
+    let sleeping: i64 = unsafe { t.sleeping.fetch_add(0) };
     if sleeping != 0 {
         let nfd: i32 = unsafe { t.notify_fd };
         let one: i64 = 1;

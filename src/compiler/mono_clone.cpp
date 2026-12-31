@@ -223,10 +223,12 @@ bool Mono::is_auto_satisfied(TypeRef tv, std::string_view trait_name, StrSet& vi
     };
     // Which marker is asked, by its lang-item identity (the name arrives bare).
     const std::string send_id(lang_item_identity("send")), sync_id(lang_item_identity("sync"));
-    bool ask_send = false, ask_sync = false;
+    const std::string unpin_id(lang_item_identity("unpin"));
+    bool ask_send = false, ask_sync = false, ask_unpin = false;
     for (auto& id : bare_trait_identities_(std::string(trait_name))) {
         ask_send = ask_send || (!send_id.empty() && id == send_id);
         ask_sync = ask_sync || (!sync_id.empty() && id == sync_id);
+        ask_unpin = ask_unpin || (!unpin_id.empty() && id == unpin_id);
     }
     // `trait Tr: Sync` makes `dyn Tr` Sync (sema's rule, through the same env).
     bool sup_send = false, sup_sync = false;
@@ -257,19 +259,24 @@ bool Mono::is_auto_satisfied(TypeRef tv, std::string_view trait_name, StrSet& vi
     case Kind::FnPtr:
         return trait_name != "Fst";
 
-    // Raw pointers: !Send/!Sync unless explicit unsafe impl (Rust rule).
+    // Raw pointers: !Send/!Sync unless explicit unsafe impl (Rust rule); always
+    // Unpin unless an impl says otherwise (sema's rule: the pointee's pin-ness
+    // does not infect the pointer).
     case Kind::Ptr: {
         std::string tstr = type_str(tv);
+        if (ask_unpin) return explicit_(tstr) >= 0;
         return explicit_(tstr) > 0;
     }
 
-    // &T  : Send iff T: Sync; Sync iff T: Sync. Never Fst.
+    // &T  : Send iff T: Sync; Sync iff T: Sync. Never Fst. Always Unpin.
     case Kind::Ref:
+        if (ask_unpin) return true;
         if (trait_name == "Fst") return false;
         return is_auto_satisfied(tv.pointee(), "Sync", visited);
 
-    // &mut T: Send iff T: Send; Sync iff T: Sync. Never Fst.
+    // &mut T: Send iff T: Send; Sync iff T: Sync. Never Fst. Always Unpin.
     case Kind::MutRef:
+        if (ask_unpin) return true;
         if (trait_name == "Fst") return false;
         return is_auto_satisfied(tv.pointee(),
                                   trait_name == "Send" ? "Send" : "Sync",
@@ -289,6 +296,8 @@ bool Mono::is_auto_satisfied(TypeRef tv, std::string_view trait_name, StrSet& vi
         // Match sema_auto_trait.cpp: try mangled, type_str, and unmangled base.
         for (const std::string& k : {cn, type_str(tv), base})
             if (int x = explicit_(k)) return x > 0;
+        // PhantomPinned is the canonical !Unpin marker (mirror of the sema rule).
+        if (ask_unpin && type_is_lang_item_exact(tv, "phantom_pinned")) return false;
         // `PhantomData<T>` is Send / Sync iff T is (mirror of the sema rule).
         if ((ask_send || ask_sync) && type_is_lang_item_exact(tv, "phantom_data"))
             return tv.type_args().empty() || is_auto_satisfied(tv.type_args()[0], trait_name, visited);

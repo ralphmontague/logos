@@ -1,0 +1,22 @@
+// A static whose initializer takes another static's address (`&VT`), holds fn
+// pointers, a null and an integer address (`0 as *const u8`, `16 as *const u8`):
+// all link-time constants, so the static is DATA, defined in every module that
+// sees it, as rustc emits it. As runtime-initialized storage a library left it
+// to the executable, and code run without one (the metacall JIT reading
+// `logos.lang.task`'s no-op Waker) found no definition.
+package static_addr_of_static_data;
+use logos.std.fmt;
+struct V { a: i64, f: fn(i64) -> i64 }
+struct R { d: i64, v: &'static V, p: *const u8, q: *const u8 }
+unsafe impl Sync for R {}   // its raw pointers are constants, as a Waker's data
+fn twice(x: i64) -> i64 { x * 2 }
+static VT: V = V { a: 5, f: twice };
+static RR: R = R { d: 1, v: &VT, p: 0 as *const u8, q: 16 as *const u8 };
+static CHAIN: &'static R = &RR;
+fn get() -> &'static R { &RR }
+fn main() {
+    let r: &R = get();
+    println!("{} {} {}", r.d, r.v.a, (r.v.f)(21));
+    println!("{} {}", r.p == 0 as *const u8, r.q as i64);
+    println!("{}", (CHAIN.v as *const V) == (&VT as *const V));
+}

@@ -1,0 +1,74 @@
+// ADR 0069 D3 / R1: `get()` woken from ANOTHER thread. A 2-thread pool: the
+// consumer fiber on thread 1 waits with `get()` on a future the producer on
+// thread 0 completes; the waker puts the consumer back on thread 1's scheduler
+// through the cross-thread hook (logos_xwake), as future_complete does. 200
+// rounds, each a fresh future: a lost wake hangs, a double one breaks the count.
+//
+// The future registers its waker with one atomic state (0 empty, 1 waker
+// registered, 2 done): the producer wakes only a registered waker, and the
+// consumer never misses a completion that lands while it registers.
+package async_fiber_get_xthread;
+use logos.lang.mem;
+use logos.lang.alloc;
+use logos.lang.atomic;
+use logos.lang.pin;
+use logos.lang.task;
+use logos.lang.future;
+use logos.std.rt.fiber;
+use logos.lcm.fiber;
+
+struct Cell { state: AtomicI32, value: i64, waker: Option<Waker> }
+
+struct WaitCell { c: *mut Cell }
+impl Future for WaitCell {
+    type Output = i64;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<i64> {
+        let c: *mut Cell = self.get_mut().c;
+        let st: i32 = unsafe { c.state.load() };
+        if st == 2i32 { return Poll::Ready(unsafe { c.value }); }
+        if st == 1i32 { return Poll::Pending; }          // registered already
+        unsafe { c.waker = Option::Some(cx.waker().clone()); }
+        if unsafe { c.state.compare_exchange(0i32, 1i32) } { return Poll::Pending; }
+        // Completed while registering: ours to drop, the value is there.
+        unsafe { c.waker = Option::None; }
+        Poll::Ready(unsafe { c.value })
+    }
+}
+
+fn producer(arg: i64) {
+    let c: *mut Cell = arg as *mut Cell;
+    unsafe { c.value = 1000 + c.value; }
+    if unsafe { c.state.swap(2i32) } == 1i32 {
+        unsafe { match c.waker.take() { Option::Some(w) => { w.wake(); } Option::None => {} } }
+    }
+}
+
+struct CArg { result: *mut i64, pool: *mut ThreadPool }
+
+fn consumer(arg: i64) {
+    let ca: *const CArg = arg as *const CArg;
+    let pool: *mut ThreadPool = unsafe { ca.pool };
+    let mut sum: i64 = 0;
+    let mut i: i64 = 0;
+    while i < 200 {
+        let mut cell: Cell = Cell { state: atomic_i32_new(0), value: i, waker: Option::None };
+        unsafe { thread_submit(pool, 0, producer, &mut cell as *mut Cell as i64) };
+        sum = sum + WaitCell { c: &mut cell as *mut Cell }.get();
+        i = i + 1;
+    }
+    unsafe { *ca.result = sum; }
+    unsafe { thread_pool_signal_done(pool) };
+}
+
+fn main() -> i32 { unsafe {
+    let pool: *mut ThreadPool = thread_pool_new(2);
+    thread_pool_start(pool);
+    let mut result: i64 = 0;
+    let ca: CArg = CArg { result: &mut result as *mut i64, pool: pool };
+    thread_submit(pool, 1, consumer, &ca as *const CArg as i64);
+    thread_pool_join(pool);
+    thread_pool_free(pool);
+    // sum of (1000 + i) for i in 0..200 = 200000 + 19900
+    if result == 219900 { return 42; }
+    return 1;
+} }

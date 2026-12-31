@@ -1,0 +1,117 @@
+// Logos stdlib — fiber/get: a fiber waits for a future (ADR 0069 D3).
+//
+// `f.get()` polls `f` with a Waker that names the current fiber; on Pending it
+// parks the fiber, and the waker puts it back: on the scheduler of the thread it
+// runs on, or through the cross-thread hook (`logos_xwake`) when woken from
+// another worker, as `future_complete` does. Off any fiber `get()` panics: there
+// is no stack to park, and no event loop is started behind the caller's back.
+//
+// The wake state is on the heap, counted: a future may keep a clone of the waker
+// past `get()` (a timer that fires late, a channel that drops its waiters later),
+// and that clone must not point into a stack the fiber has since reused. Wakes
+// before the fiber runs again enqueue it once (`notified`).
+
+package logos.lcm.fiber;
+
+use logos.lang.alloc;
+use logos.lang.atomic;
+use logos.lang.pin;
+use logos.lang.task;
+use logos.lang.future;
+
+struct FiberWake {
+    refs:     AtomicI64,   // wakers alive
+    notified: AtomicI32,   // 1 from a wake until the fiber polls again
+    fiber:    i64,         // *mut Fiber of the waiting fiber
+    thr:      i64,         // *mut Thread it runs on (0: not a pool thread)
+}
+
+unsafe fn fiber_wake_clone(p: *const u8) -> RawWaker {
+    let w: *mut FiberWake = p as *mut FiberWake;
+    unsafe { w.refs.fetch_add(1); }
+    RawWaker::new(p, &FIBER_WAKER_VTABLE)
+}
+
+unsafe fn fiber_wake_by_ref(p: *const u8) {
+    let w: *mut FiberWake = p as *mut FiberWake;
+    if unsafe { w.notified.swap(1) } != 0i32 { return; }   // already queued
+    let fiber: i64 = unsafe { w.fiber };
+    let thr: i64 = unsafe { w.thr };
+    let here: i64 = unsafe { logos_thread_get() } as i64;
+    if thr == 0 || thr == here {
+        let s: *mut Scheduler = unsafe { logos_sched_get() } as *mut Scheduler;
+        if s != 0 as *mut Scheduler { unsafe { sched_enqueue(s, fiber); } }
+        return;
+    }
+    let hook: i64 = unsafe { logos_xwake_get() };
+    if hook != 0 as i64 {
+        let xwake: fn(i64, i64) -> () = unsafe { hook as fn(i64, i64) -> () };
+        xwake(thr, fiber);
+    }
+}
+
+unsafe fn fiber_wake_drop(p: *const u8) {
+    let w: *mut FiberWake = p as *mut FiberWake;
+    if unsafe { w.refs.fetch_sub(1) } == 1 {
+        unsafe { dealloc(p as *mut u8, Layout::new::<FiberWake>()); }
+    }
+}
+
+unsafe fn fiber_wake(p: *const u8) {
+    unsafe { fiber_wake_by_ref(p); }
+    unsafe { fiber_wake_drop(p); }
+}
+
+static FIBER_WAKER_VTABLE: RawWakerVTable = RawWakerVTable::new(
+    fiber_wake_clone, fiber_wake, fiber_wake_by_ref, fiber_wake_drop);
+
+/// Waits on the current fiber for `f`'s value: polls it, parking the fiber
+/// while it is pending. Panics off a fiber.
+pub fn fiber_get<F: Future>(f: F) -> F::Output {
+    let fiber: i64 = current_fiber();
+    if fiber == 0 as i64 {
+        logos.lang.panic::panic("`get()` on a future off any fiber: there is no fiber to park (ADR 0069 D3); await it, or run the caller on a fiber");
+    }
+    let w: *mut FiberWake = unsafe { alloc(Layout::new::<FiberWake>()) } as *mut FiberWake;
+    unsafe {
+        logos.lang.ptr::write(w, FiberWake {
+            refs: atomic_i64_new(1),
+            notified: atomic_i32_new(0),
+            fiber: fiber,
+            thr: logos_thread_get() as i64,
+        });
+    }
+    let waker: Waker = unsafe { Waker::from_raw(RawWaker::new(w as *const u8, &FIBER_WAKER_VTABLE)) };
+    let mut cx: Context<'_> = Context::from_waker(&waker);
+    let mut f: F = f;
+    loop {
+        unsafe { w.notified.store(0i32); }
+        // `f` stays in this frame until it is dropped: pinned.
+        let p: Pin<&mut F> = unsafe { Pin::new_unchecked(&mut f) };
+        match p.poll(&mut cx) {
+            Poll::Ready(v) => {
+                // Closed: a waker kept past this call wakes nothing (`notified`
+                // stays 1). A wake during this poll queued the fiber already;
+                // that resume is consumed here, or it would resume the fiber
+                // later wherever it parks next, for something else.
+                if unsafe { w.notified.swap(1) } != 0i32 { park_fiber(); }
+                return v;
+            }
+            Poll::Pending => {}
+        }
+        // Woken already (during the poll), the fiber is queued and parking
+        // hands the thread to the others until it comes round; not woken, it
+        // waits for the wake. Either way exactly one enqueue resumes it.
+        park_fiber();
+    }
+}
+
+/// `future.get()`: a fiber waits for a future (ADR 0069 D3). Every future has it.
+pub trait FiberGet: Future {
+    /// Waits on the current fiber for the value; panics off a fiber.
+    fn get(self) -> Self::Output;
+}
+
+impl<F: Future> FiberGet for F {
+    fn get(self) -> F::Output { fiber_get(self) }
+}

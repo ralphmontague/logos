@@ -8897,22 +8897,40 @@ lir::LExprPtr SemaChecker::finish_generic_call(std::string_view callee_sv,
     // `impl<T> W<&mut T>` at `W<&mut &mut i32>` infers T = `&mut i32`, and
     // matching `&mut T` against that again gave T = `i32`.
     bool targs_are_params = false;
-    // A method's caller may also pass the parameters' values: then they are
-    // not the receiver's arguments (W<&mut &mut i32> has `&mut &mut i32`,
-    // T is `&mut i32`). The receiver decides.
-    if (fi.is_method && fi.impl_target_pattern && !arg_exprs.empty() && arg_exprs[0] && !type_args.empty()) {
-        TypeRef self_t = expr_type(arg_exprs[0]);
-        while (self_t && is_ref_like(TypeRef(self_t).kind()) && TypeRef(self_t).pointee())
-            self_t = TypeRef(self_t).pointee();
-        TypeRef pat = TypeRef(fi.impl_target_pattern);
-        if (self_t && (TypeRef(self_t).kind() == LogosType::Kind::Struct ||
-                       TypeRef(self_t).kind() == LogosType::Kind::ZonedStruct) &&
-            TypeRef(self_t).struct_name() == pat.struct_name()) {
-            auto sa = TypeRef(self_t).type_args();
-            const size_t pn = std::min({sa.size(), type_args.size(), pat.type_args().size()});
-            for (size_t i = 0; i < pn; ++i)
-                if (sa[i] && type_args[i] && type_is_concrete(sa[i]) && type_is_concrete(type_args[i]) &&
-                    !types_equal(sa[i], type_args[i])) { targs_are_params = true; break; }
+    // Which reading of `type_args` the call's own arguments agree with: bound
+    // POSITIONALLY (the parameters' values, as most callers pass them after
+    // inferring) or through the impl target PATTERN (the receiver type's
+    // arguments, as a path `W::<..>::f` or an expected type writes them). The
+    // two coincide unless the pattern wraps a parameter (`impl<T> W<&mut T>`):
+    // then `&mut i32` is T itself, or T = i32. Only when the positional reading
+    // fits every comparable argument and the pattern reading misfits one are
+    // they the values; otherwise the pattern reading stands, as before.
+    if (fi.impl_target_pattern && !type_args.empty() && !fi.type_params.empty()) {
+        auto pa = TypeRef(fi.impl_target_pattern).type_args();
+        const size_t n = std::min({pa.size(), type_args.size(), fi.type_params.size()});
+        bool plain = n != 0;
+        for (size_t i = 0; plain && i < n; ++i)
+            plain = type_args[i] && !is_infer_hole(type_args[i]) && !type_has_inferred(type_args[i]);
+        if (plain) {
+            StrMap<TypeRef> by_pos, by_pat;
+            for (size_t i = 0; i < n; ++i) {
+                by_pos[fi.type_params[i].name] = type_args[i];
+                unify_types(pa[i], type_args[i], by_pat);
+            }
+            size_t pos_ok = 0, pos_bad = 0, pat_bad = 0;
+            for (size_t i = 0; i < fi.param_types.size() && i < arg_exprs.size(); ++i) {
+                TypeRef pt = fi.param_types[i];
+                TypeRef at = arg_exprs[i] ? expr_type(arg_exprs[i]) : TypeRef{};
+                if (!pt || !at || type_has_inferred(at)) continue;
+                logos::compiler::StrSet tvs, lts;
+                collect_type_var_uses(pt, tvs, lts);
+                bool covered = !tvs.empty();
+                for (auto& v : tvs) covered = covered && by_pos.count(v) && by_pat.count(v);
+                if (!covered) continue;
+                if (types_equal(subst_type_sema(pt, by_pos), at)) ++pos_ok; else ++pos_bad;
+                if (!types_equal(subst_type_sema(pt, by_pat), at)) ++pat_bad;
+            }
+            targs_are_params = pos_ok != 0 && pos_bad == 0 && pat_bad != 0;
         }
     }
     if (!fi.type_params.empty()) {

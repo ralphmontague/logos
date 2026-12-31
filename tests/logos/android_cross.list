@@ -115,3 +115,6 @@ memoria_store_file_device
 path_basic
 path_normalize
 inline_asm_aarch64
+async_future_poll
+async_fiber_get
+async_fiber_get_xthread

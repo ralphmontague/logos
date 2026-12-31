@@ -1,0 +1,11 @@
+ready 7 in 1
+countdown done in 4
+poll_fn 10 in 3
+by ref pending true true left 3
+by ref done in 4
+set ready true
+pending true
+into_future x
+will_wake true
+map 5
+from ready true pending true
