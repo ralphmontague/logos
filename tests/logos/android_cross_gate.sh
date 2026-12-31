@@ -40,6 +40,21 @@ if "$LOGOSC" --target=i686-linux-gnu "$TSRC/pass/hello.logos" -o "$W/x.o" > "$W/
     echo "FAIL: --target=i686-linux-gnu is not refused for its layout"; fails=$((fails+1))
 fi
 
+# asm! for AArch64 refuses as rustc does (the passing forms: pass/inline_asm_aarch64).
+asm_refused() {   # label, asm! arguments, expected message
+    printf 'package a;\nfn main() { unsafe { asm!(%s); } }\n' "$2" > "$W/asm_$1.logos"
+    if "$LOGOSC" --target="$T" "$W/asm_$1.logos" -o "$W/asm_$1.o" > "$W/asm_$1.log" 2>&1 \
+        || ! grep -qF "$3" "$W/asm_$1.log"; then
+        echo "FAIL: asm! $1 on $T is not refused with: $3"; fails=$((fails+1))
+    fi
+}
+asm_refused x19  '"nop", in("x19") 1u64'    "x19 is used internally by LLVM"
+asm_refused x18  '"nop", in("x18") 1u64'    "x18 is a reserved register on this target"
+asm_refused lr   '"nop", in("lr") 1u64'     "the link register cannot be used"
+asm_refused att  '"nop", options(att_syntax)' "the \`att_syntax\` option is only supported on x86"
+asm_refused byte '"nop {0}", in(reg_byte) 1u8' "invalid register class \`reg_byte\`: unknown register class"
+asm_refused vf   '"nop {0}", in(reg) 1.5f64' "type \`f64\` cannot be used with this register class"
+
 run_one() {   # name → "OK name" or "FAIL name: why"
     local n=$1 src="$TSRC/pass/$1.logos" exp="$TSRC/pass/$1.expected" d="$W/$1"
     mkdir -p "$d"
@@ -70,4 +85,4 @@ n=$(grep -c . "$W/results"); ok=$(grep -c '^OK ' "$W/results")
 grep -v '^OK ' "$W/results"
 fails=$((fails + n - ok))
 if [ "$fails" -ne 0 ]; then echo "FAIL android_cross: $fails failure(s); $ok of $n programs alike under qemu"; exit 1; fi
-echo "PASS android_cross: $ok programs for $T alike under qemu, the object aarch64, i686 refused"
+echo "PASS android_cross: $ok programs for $T alike under qemu, the object aarch64, i686 refused, asm! refusals as rustc"

@@ -2,6 +2,7 @@
 
 #include <mutex>
 #include <logos/compiler/op_lang_items.hpp>
+#include "target.hpp"
 #include "sema_impl.hpp"
 #include <logos/compiler/const_promote.hpp>
 #include "ctfe.hpp"
@@ -32964,9 +32965,22 @@ lir::LExprPtr SemaChecker::lower_inline_asm_(TinyMapView node) {
             case K::I32: case K::U32: case K::IntLit: bits = 32; break;
             case K::I64: case K::U64: case K::Isize: case K::Usize: case K::Ptr: case K::FnPtr: bits = 64; break;
             case K::I128: case K::U128: bits = 128; break;
+            case K::F32: bits = -32; break;
+            case K::F64: case K::FloatLit: bits = -64; break;
             default:
                 error(std::format("cannot use value of type `{}` for inline assembly", type_display(t)));
                 return;
+        }
+        if (target_cfg().arch == "aarch64") {   // rustc_target asm/aarch64.rs
+            const bool vec = cls == "w" || cls == "x" || (cls.size() >= 3 && cls.starts_with("{q"));
+            if (vec ? (bits > 64) : (bits < 0 || bits > 64))
+                error(std::format("type `{}` cannot be used with this register class: it supports {}",
+                                  type_display(t), vec ? "i8, i16, i32, i64, f32, f64" : "i8, i16, i32, i64"));
+            return;
+        }
+        if (bits < 0) {
+            error(std::format("cannot use value of type `{}` for inline assembly", type_display(t)));
+            return;
         }
         const bool byte = is_byte_cls(cls);
         if (byte ? bits != 8 : (bits < 16 || bits > 64))

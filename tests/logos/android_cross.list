@@ -114,3 +114,4 @@ lforge_graph_cas
 memoria_store_file_device
 path_basic
 path_normalize
+inline_asm_aarch64
