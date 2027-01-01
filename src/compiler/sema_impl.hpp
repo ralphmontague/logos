@@ -11941,6 +11941,102 @@ private:
         if (b.elem) b.elem = tait_written_ret_(b.elem, keys, uses, d + 1);
         return pool_->alloc(std::move(b));
     }
+    // `trait_ret` with each trait opaque type replaced by what `impl_ret` has at its position, so the
+    // rest of the return compares as written (`(impl Get, i64)` against `(C, i64)`); the opaque
+    // positions are checked by check_rpitit_impl_.
+    TypeRef splice_rpitit_(TypeRef trait_ret, TypeRef impl_ret, int d = 0) {
+        if (!trait_ret || !impl_ret || d > 24) return trait_ret;
+        using K = LogosType::Kind;
+        if (trait_ret.kind() == K::TypeVar && std::string_view(trait_ret.struct_name()).starts_with("impl#"))
+            return impl_ret;
+        if (trait_ret.kind() != impl_ret.kind() || !mentions_opaque_(trait_ret)) return trait_ret;
+        auto b = trait_ret.to_builder();
+        auto ia = impl_ret.type_args(); auto ie = impl_ret.tuple_elems();
+        for (size_t i = 0; i < b.type_args.size() && i < ia.size(); ++i) b.type_args[i] = splice_rpitit_(b.type_args[i], ia[i], d + 1);
+        for (size_t i = 0; i < b.tuple_elems.size() && i < ie.size(); ++i) b.tuple_elems[i] = splice_rpitit_(b.tuple_elems[i], ie[i], d + 1);
+        if (b.pointee) b.pointee = splice_rpitit_(b.pointee, impl_ret.pointee(), d + 1);
+        if (b.elem) b.elem = splice_rpitit_(b.elem, impl_ret.elem(), d + 1);
+        return pool_->alloc(std::move(b));
+    }
+    // ADR 0041 D6 / ADR 0069 R6: each `impl Trait` of a trait method's return (`trait_ret`, in the
+    // trait's names), met at the same position of the impl method's return (`impl_ret`). The impl's
+    // type there (its own opaque type, or a concrete type: rustc's refining impl) must meet the trait's
+    // bounds, under `s` (Self, the trait's and the method's parameters as the impl names them). A
+    // concrete type becomes the trait opaque type's hidden type at this Self, as an impl's opaque type
+    // does (collect_fn); `impl_params` / `trait_params` are OpaqueImpl's.
+    void check_rpitit_impl_(TypeRef trait_ret, TypeRef impl_ret, const SemaSubst& s, const SemaFuncInfo& impl_fn,
+                            uint32_t trait_params, const std::string& what, int d = 0) {
+        if (!trait_ret || !impl_ret || d > 24) return;
+        using K = LogosType::Kind;
+        if (trait_ret.kind() == K::TypeVar && std::string_view(trait_ret.struct_name()).starts_with("impl#")) {
+            // KEY-IDENTITY: the trait opaque type's key `impl#<qualified method>#n` (make_opaque_), not a name.
+            auto dit = opaque_defs_.find(std::string(trait_ret.struct_name()));
+            if (dit == opaque_defs_.end()) return;
+            SemaSubst ps;
+            auto ta = trait_ret.type_args();
+            for (size_t j = 0; j < dit->second.params.size() && j < ta.size(); ++j)
+                ps[dit->second.params[j]] = subst_type_sema(ta[j], s);
+            TypeParam tp;
+            tp.name = what;
+            for (auto& b : dit->second.bounds) tp.bounds.push_back(subst_bound_(b, ps));
+            const bool own_opaque = impl_ret.kind() == K::TypeVar &&
+                                    std::string_view(impl_ret.struct_name()).starts_with("impl#");
+            // The impl's own `impl Trait` answers a bound on the same trait by its written arguments and
+            // associated types (`impl Future<Output = i64>` does not meet `Future<Output = i32>`).
+            bool mismatch = false, assoc_mismatch = false;   // rustc: E0277, or E0271 for an associated type
+            if (own_opaque)   // KEY-IDENTITY: the impl opaque type's key (make_opaque_), not a name.
+                if (auto iit = opaque_defs_.find(std::string(impl_ret.struct_name())); iit != opaque_defs_.end())
+                    for (auto& want : tp.bounds)
+                        for (auto& have : iit->second.bounds) {
+                            if (bound_identity_(want) != bound_identity_(have)) continue;
+                            bool same = want.type_args.size() == have.type_args.size();
+                            for (size_t i = 0; same && i < want.type_args.size(); ++i)
+                                same = types_equal(want.type_args[i], have.type_args[i]);
+                            if (!same) { mismatch = true; continue; }
+                            for (auto& [n, wt] : want.assoc_eqs)
+                                for (auto& [hn, ht] : have.assoc_eqs)
+                                    if (n == hn && !types_equal(wt, ht)) mismatch = assoc_mismatch = true;
+                        }
+            if (mismatch) {
+                auto shown = [&](const std::vector<TraitBound>& bs) {
+                    std::string r;
+                    for (auto& b : bs) {
+                        r += (r.empty() ? "impl " : " + ") + b.trait_name;
+                        std::string in;
+                        for (auto& a : b.type_args) in += (in.empty() ? "" : ", ") + type_display(a);
+                        for (auto& [n, t] : b.assoc_eqs) in += (in.empty() ? "" : ", ") + n + " = " + type_display(t);
+                        if (!in.empty()) r += "<" + in + ">";
+                    }
+                    return r;
+                };
+                // KEY-IDENTITY: the impl opaque type's key (make_opaque_), as above.
+                error(std::format("{} is `{}` in the impl, but the trait declares `{}` ({})", what,
+                                  shown(opaque_defs_[std::string(impl_ret.struct_name())].bounds), shown(tp.bounds),
+                                  assoc_mismatch ? "E0271" : "E0277"));
+            } else {
+                check_type_bounds(what, {tp}, {impl_ret});
+            }
+            if (!own_opaque && cur_prog_ && impl_fn.owner_self) {
+                const std::string key = std::string(trait_ret.struct_name()) + "@refine#" +
+                                        sema_key(emit_pkg_(), impl_fn.signature_key);
+                std::vector<std::string> names;
+                for (auto& t : impl_fn.type_params) names.push_back(t.name);
+                cur_prog_->opaque_hidden[key] = {names, impl_ret};
+                cur_prog_->opaque_impls[std::string(trait_ret.struct_name())]
+                    .push_back({impl_fn.owner_self, key, impl_fn.impl_tparam_count, trait_params});
+            }
+            return;
+        }
+        if (trait_ret.kind() != impl_ret.kind()) return;
+        auto a = trait_ret.type_args(), b = impl_ret.type_args();
+        for (size_t i = 0; i < a.size() && i < b.size(); ++i)
+            check_rpitit_impl_(a[i], b[i], s, impl_fn, trait_params, what, d + 1);
+        auto x = trait_ret.tuple_elems(), y = impl_ret.tuple_elems();
+        for (size_t i = 0; i < x.size() && i < y.size(); ++i)
+            check_rpitit_impl_(x[i], y[i], s, impl_fn, trait_params, what, d + 1);
+        check_rpitit_impl_(trait_ret.pointee(), impl_ret.pointee(), s, impl_fn, trait_params, what, d + 1);
+        check_rpitit_impl_(trait_ret.elem(), impl_ret.elem(), s, impl_fn, trait_params, what, d + 1);
+    }
     TraitBound subst_bound_(const TraitBound& b, const SemaSubst& s) {
         TraitBound r = b;
         for (auto& a : r.type_args) a = subst_type_sema(a, s);

@@ -1,0 +1,10 @@
+// ADR 0041 D6 (series async-trait): the impl's `impl Get<i64>` does not meet the trait's `impl Get<i32>`.
+package rpitit_impl_bound_mismatch;
+trait Get<T> { fn get(&self) -> T; }
+struct C { v: i64 }
+impl Get<i64> for C { fn get(&self) -> i64 { self.v } }
+impl Get<i32> for C { fn get(&self) -> i32 { 1 } }
+trait Mk { fn mk(&self) -> impl Get<i32>; }
+struct A {}
+impl Mk for A { fn mk(&self) -> impl Get<i64> { C { v: 3 } } }
+fn main() {}

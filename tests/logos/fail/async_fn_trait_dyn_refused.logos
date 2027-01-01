@@ -1,0 +1,6 @@
+// ADR 0069 R6: a trait with an `async fn` is not dyn compatible, as rustc's (E0038).
+package async_fn_trait_dyn_refused;
+trait Svc { async fn call(&self) -> i32; }
+struct S {}
+impl Svc for S { async fn call(&self) -> i32 { 1 } }
+fn main() { let s = S {}; let _d: &dyn Svc = &s; }

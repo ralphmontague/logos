@@ -1,8 +1,8 @@
 # ADR 0069. async / .await as in Rust, at home on fibers
 
 Status: PROPOSED (User asked for async that works well with fibers, 2026-12-31; Q1-Q3 answered the same
-day, folded into D2, D4 and D5). R1 to R5 are implemented (Progress,
-below).
+day, folded into D2, D4 and D5). R1 to R5 are implemented, and R6's
+`async fn` in traits (Progress, below).
 
 ## Problem
 
@@ -309,3 +309,36 @@ kernel writes into freed memory.
   - Not in R5: a `File` still opens an io_uring of its own for its synchronous calls, so an async
     open pays for one ring per file (std.io.fs's design, unchanged); statx / metadata, splice and
     sendfile, IPv6 and Unix-domain sockets. The fiber-parking functions of std.io.net are as before.
+- R6 (first part), series async-trait (2027-01-01): `async fn` in traits, as Rust 1.75's.
+  - Grammar: a trait method takes `async fn` / `async unsafe fn`; the qualifier's node is the FN's
+    FN_QUAL (trait_fn_kw / unsafe_kw), which fn_node_is_async_ already reads.
+  - Sema: a trait's `async fn m(..) -> R` is `fn m(..) -> impl Future<Output = R>`, an RPITIT (ADR
+    0041 D6): an opaque type of the trait over Self, the trait's and the method's parameters,
+    capturing the method's lifetimes, so a future borrowing `&self` holds the borrow until it is
+    awaited or dropped (E0506 on a write meanwhile). An impl supplies it with an `async fn` (the
+    refusal of R2 is gone) or a plain fn returning `impl Future<Output = R>`, or the reverse. A
+    default async body works, as any default RPITIT body now does. Calls through a bound, on the
+    concrete type and by path (`Tr::m(&x)`, `<T as Tr>::m(&x)`) all see the future; `self:
+    Box<Self>` and an associated `async fn` without a receiver too. Such a trait is not dyn
+    compatible (E0038), as rustc's.
+  - RPITIT gaps found on the way, fixed (not async-specific):
+    - A trait method returning `impl Trait` with a default body kept its own transparent return, so a
+      call through a bound met a type with no bounds (E0599 on `m.mk().get()`). The trait declares
+      its opaque type whether or not the method has a body; each impl that keeps the default
+      supplies the hidden type through the default's copy.
+    - An impl returning a concrete type where the trait returns `impl Trait` (rustc's refining impl)
+      registered no hidden type, and mono met an unresolved call (an ICE). The concrete type is now
+      the trait opaque type's hidden type at that Self.
+    - Nothing checked the impl's return against the trait's `impl Trait` bounds: `impl Get<i64>`
+      for the trait's `impl Get<i32>`, `async fn -> i64` for the trait's `-> i32`, or a concrete
+      type that does not implement the bound were all accepted. The impl's type at each `impl Trait`
+      position must now meet the trait's bounds (E0277; E0271 for an associated type, as rustc's).
+    - An `impl Trait` nested in the trait's return (`(impl Get, i64)`) failed the signature
+      comparison against the impl's; the opaque positions are now compared apart.
+  - Not done: rustc's `refining_impl_trait` warning on a refining impl; `Send` bounds on a trait's
+    futures (`-> impl Future<Output = R> + Send`, the trait-variant pattern) wait for R6's `Send`
+    analysis.
+  - Tests: async_fn_in_trait, rpitit_default_and_refine (rustc 1.100.1 prints the same lines);
+    fail/async_fn_trait_output_mismatch, rpitit_impl_bound_mismatch, rpitit_refine_unmet_bound,
+    async_fn_trait_dyn_refused, async_fn_trait_borrow_held. fail/async_fn_trait_impl_refused is
+    gone.

@@ -1,0 +1,1 @@
+the return type of `Svc::call` is `impl Future<Output = i64>` in the impl, but the trait declares `impl Future<Output = i32>` (E0271)

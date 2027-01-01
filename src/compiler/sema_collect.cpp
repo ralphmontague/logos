@@ -4076,10 +4076,30 @@ void SemaChecker::collect_trait(TinyMapView node) {
                     ? resolve_type(map_of(m.get(la::RET_TYPE.code))) : void_t();
                 rpit_bounds_sink_ = saved_sink;
             }
+            // ADR 0069 R6: `async fn m(..) -> R;` in a trait is `fn m(..) -> impl Future<Output = R>`,
+            // an RPITIT (ADR 0041 D6), as rustc desugars it; an impl's `async fn` supplies the hidden type.
+            if (fn_node_is_async_(m)) {
+                if (!rpit_bounds.empty()) {
+                    error(std::format("trait {}: method '{}': `async fn` returning `impl Trait` is not "
+                                      "supported yet (ADR 0069 R3)", tname, mi.name));
+                } else if (TraitBound tb = lang_trait_bound_("future_trait"); tb.trait_name.empty()) {
+                    error("`async fn` needs the lang item `future_trait` (logos.lang.future::Future)");
+                } else {
+                    tb.assoc_eqs.emplace_back("Output", mi.ret_type ? mi.ret_type : void_t());
+                    TypeParam tp;
+                    tp.bounds.push_back(std::move(tb));
+                    rpit_bounds.push_back(std::move(tp));
+                    LogosTypeBuilder t;
+                    t.kind = LogosType::Kind::ImplTrait;
+                    t.struct_name = "Future";
+                    mi.ret_type = pool_->alloc(std::move(t));
+                }
+            }
             // ADR 0041 D6: `fn f(..) -> impl Tr` in a trait declares an opaque type of the
             // trait, over Self, the trait's and the method's parameters; each impl's method
-            // supplies the hidden type (LProgram::opaque_impls). A default body keeps its own.
-            if (!rpit_bounds.empty() && !m.has_key(la::BODY) &&
+            // supplies the hidden type (LProgram::opaque_impls); so does a default body, collected
+            // as each impl's method that does not override it.
+            if (!rpit_bounds.empty() &&
                 count_impl_positions_(mi.ret_type) == rpit_bounds.size()) {
                 std::vector<std::string> params{"Self"};
                 for (auto& tp : info.type_params) params.push_back(tp.name);
@@ -6675,6 +6695,8 @@ void SemaChecker::collect_impl(TinyMapView node) {
                         TypeRef tra = m.ret_type;
                         if (!trait_arg_subst.empty())
                             tra = subst_type_sema(tra, trait_arg_subst);
+                        // ADR 0041 D6: an `impl Trait` position takes the impl's type (checked apart).
+                        tra = splice_rpitit_(tra, c->ret_type);
                         // Under the impl's trait-reference arguments (`impl<'z>
                         // Get<'z>` makes the trait's `&'a i64` a `&'z i64`, as
                         // compare_impl_method substitutes them), a return whose
@@ -6728,7 +6750,7 @@ void SemaChecker::collect_impl(TinyMapView node) {
                     if (sig_match && m.ret_type && c->ret_type) {
                         TypeRef tr = m.ret_type;
                         if (!trait_arg_subst.empty()) tr = subst_type_sema(tr, trait_arg_subst);
-                        tr = rename_trait_regions_(tr, tit->lifetime_params, trait_lt_args);
+                        tr = splice_rpitit_(rename_trait_regions_(tr, tit->lifetime_params, trait_lt_args), c->ret_type);
                         if (tr && !is_generic_param(tr) && !is_generic_param(c->ret_type) &&
                             regions_all_impl_header_(tr, c->ret_type, impl_lt_params) &&
                             !impl_regions_conform_(c->ret_type, tr, impl_lt_outlives)) {
@@ -6819,6 +6841,18 @@ void SemaChecker::collect_impl(TinyMapView node) {
                                 std::find(tvars.begin(), tvars.end(), mf.type_params[q].name) != tvars.end() &&
                                 std::find(los.begin(), los.end(), lt) == los.end())
                                 los.push_back(lt);
+                    }
+                    // ADR 0041 D6 / ADR 0069 R6: the impl's return meets the bounds of each `impl Trait`
+                    // the trait's return declares (an `async fn`'s `Future<Output = R>` among them).
+                    if (m.ret_type && matching->ret_type && mentions_opaque_(m.ret_type)) {
+                        SemaSubst rs = trait_arg_subst;
+                        if (matching->owner_self) rs[kSelfTypeParamName] = matching->owner_self;
+                        for (size_t q = 0; q < m.type_params.size(); ++q)
+                            if (size_t at = matching->impl_tparam_count + q; at < matching->type_params.size())
+                                rs[m.type_params[q].name] = make_typevar(matching->type_params[at].name);
+                        check_rpitit_impl_(m.ret_type, matching->ret_type, rs, *matching,
+                                           uint32_t(tit->type_params.size()),
+                                           std::format("the return type of `{}::{}`", trait_name, m.name));
                     }
                     if (m.is_unsafe != matching->is_unsafe) {
                         error(std::format("impl {} for {}: method '{}' has mismatched unsafe parity (trait: {}, impl: {})",
@@ -8931,9 +8965,6 @@ void SemaChecker::collect_fn(TinyMapView node, std::string_view struct_ctx,
     if (is_async_fn) {
         if (base_name == "main")
             error("`main` function is not allowed to be `async` (E0752)");
-        else if (!current_impl_trait_name_.empty())
-            error("`async fn` in a trait impl is not supported yet (ADR 0069 R6); "
-                  "return `impl Future<Output = ..>` from a plain fn");
         else if (!rpit_bounds.empty())
             error("`async fn` returning `impl Trait` is not supported yet (ADR 0069 R3)");
         else if (node.has_key(la::BODY)) {

@@ -1165,97 +1165,97 @@
     // matching Rust's conditional-default-method semantics. The where-
     // clause is positioned between the signature and the block,
     // consistent with the body-less alt order below.
-    trait_method <- KW_UNSAFE KW_FN IDENT type_param_list LPAREN param_list? RPAREN ARROW type_ref where_clause block
-                 => { CODE: FN, IS_UNSAFE: 1, NAME: $3, TYPE_PARAMS: $4, PARAMS: $6, RET_TYPE: $9, WHERE: $10, BODY: $11 }
-                  / KW_UNSAFE KW_FN name_slot type_param_list LPAREN param_list? RPAREN ARROW type_ref block
-                 => { CODE: FN, IS_UNSAFE: 1, ...$3, TYPE_PARAMS: $4, PARAMS: $6, RET_TYPE: $9, BODY: $10 }
-                  / KW_UNSAFE KW_FN IDENT type_param_list LPAREN param_list? RPAREN ARROW type_ref where_clause? SEMI
-                 => { CODE: FN, IS_UNSAFE: 1, NAME: $3, TYPE_PARAMS: $4, PARAMS: $6, RET_TYPE: $9, WHERE: $10 }
-                  / KW_UNSAFE KW_FN name_slot type_param_list LPAREN param_list? RPAREN ARROW type_ref SEMI
-                 => { CODE: FN, IS_UNSAFE: 1, ...$3, TYPE_PARAMS: $4, PARAMS: $6, RET_TYPE: $9 }
-                  / KW_UNSAFE KW_FN IDENT type_param_list LPAREN param_list? RPAREN where_clause block
-                 => { CODE: FN, IS_UNSAFE: 1, NAME: $3, TYPE_PARAMS: $4, PARAMS: $6, WHERE: $8, BODY: $9 }
-                  / KW_UNSAFE KW_FN name_slot type_param_list LPAREN param_list? RPAREN block
-                 => { CODE: FN, IS_UNSAFE: 1, ...$3, TYPE_PARAMS: $4, PARAMS: $6, BODY: $8 }
-                  / KW_UNSAFE KW_FN IDENT type_param_list LPAREN param_list? RPAREN where_clause? SEMI
-                 => { CODE: FN, IS_UNSAFE: 1, NAME: $3, TYPE_PARAMS: $4, PARAMS: $6, WHERE: $8 }
-                  / KW_UNSAFE KW_FN name_slot type_param_list LPAREN param_list? RPAREN SEMI
-                 => { CODE: FN, IS_UNSAFE: 1, ...$3, TYPE_PARAMS: $4, PARAMS: $6 }
-                  / KW_UNSAFE KW_FN IDENT LPAREN param_list? RPAREN ARROW type_ref where_clause block
-                 => { CODE: FN, IS_UNSAFE: 1, NAME: $3, PARAMS: $5, RET_TYPE: $8, WHERE: $9, BODY: $10 }
-                  / KW_UNSAFE KW_FN name_slot LPAREN param_list? RPAREN ARROW type_ref block
-                 => { CODE: FN, IS_UNSAFE: 1, ...$3, PARAMS: $5, RET_TYPE: $8, BODY: $9 }
-                  / KW_UNSAFE KW_FN IDENT LPAREN param_list? RPAREN ARROW type_ref where_clause? SEMI
-                 => { CODE: FN, IS_UNSAFE: 1, NAME: $3, PARAMS: $5, RET_TYPE: $8, WHERE: $9 }
-                  / KW_UNSAFE KW_FN name_slot LPAREN param_list? RPAREN ARROW type_ref SEMI
-                 => { CODE: FN, IS_UNSAFE: 1, ...$3, PARAMS: $5, RET_TYPE: $8 }
-                  / KW_UNSAFE KW_FN IDENT LPAREN param_list? RPAREN where_clause block
-                 => { CODE: FN, IS_UNSAFE: 1, NAME: $3, PARAMS: $5, WHERE: $7, BODY: $8 }
-                  / KW_UNSAFE KW_FN name_slot LPAREN param_list? RPAREN block
-                 => { CODE: FN, IS_UNSAFE: 1, ...$3, PARAMS: $5, BODY: $7 }
-                  / KW_UNSAFE KW_FN IDENT LPAREN param_list? RPAREN where_clause? SEMI
-                 => { CODE: FN, IS_UNSAFE: 1, NAME: $3, PARAMS: $5, WHERE: $7 }
-                  / KW_UNSAFE KW_FN name_slot LPAREN param_list? RPAREN SEMI
-                 => { CODE: FN, IS_UNSAFE: 1, ...$3, PARAMS: $5 }
-                  / KW_FN IDENT type_param_list LPAREN param_list? RPAREN ARROW type_ref where_clause block
-                 => { CODE: FN, NAME: $2, TYPE_PARAMS: $3, PARAMS: $5, RET_TYPE: $8, WHERE: $9, BODY: $10 }
-                  / KW_FN name_slot type_param_list LPAREN param_list? RPAREN ARROW type_ref block
-                 => { CODE: FN, ...$2, TYPE_PARAMS: $3, PARAMS: $5, RET_TYPE: $8, BODY: $9 }
-                  / KW_FN IDENT type_param_list LPAREN param_list? RPAREN ARROW type_ref where_clause? SEMI
-                 => { CODE: FN, NAME: $2, TYPE_PARAMS: $3, PARAMS: $5, RET_TYPE: $8, WHERE: $9 }
-                  / KW_FN name_slot type_param_list LPAREN param_list? RPAREN ARROW type_ref SEMI
-                 => { CODE: FN, ...$2, TYPE_PARAMS: $3, PARAMS: $5, RET_TYPE: $8 }
-                  / KW_FN IDENT type_param_list LPAREN param_list? RPAREN where_clause block
-                 => { CODE: FN, NAME: $2, TYPE_PARAMS: $3, PARAMS: $5, WHERE: $7, BODY: $8 }
-                  / KW_FN name_slot type_param_list LPAREN param_list? RPAREN block
-                 => { CODE: FN, ...$2, TYPE_PARAMS: $3, PARAMS: $5, BODY: $7 }
-                  / KW_FN IDENT type_param_list LPAREN param_list? RPAREN where_clause? SEMI
-                 => { CODE: FN, NAME: $2, TYPE_PARAMS: $3, PARAMS: $5, WHERE: $7 }
-                  / KW_FN name_slot type_param_list LPAREN param_list? RPAREN SEMI
-                 => { CODE: FN, ...$2, TYPE_PARAMS: $3, PARAMS: $5 }
-                  / KW_FN IDENT LPAREN param_list? RPAREN ARROW type_ref where_clause block
-                 => { CODE: FN, NAME: $2, PARAMS: $4, RET_TYPE: $7, WHERE: $8, BODY: $9 }
-                  / KW_FN name_slot LPAREN param_list? RPAREN ARROW type_ref block
-                 => { CODE: FN, ...$2, PARAMS: $4, RET_TYPE: $7, BODY: $8 }
-                  / KW_FN IDENT LPAREN param_list? RPAREN ARROW type_ref where_clause? SEMI
-                 => { CODE: FN, NAME: $2, PARAMS: $4, RET_TYPE: $7, WHERE: $8 }
-                  / KW_FN name_slot LPAREN param_list? RPAREN ARROW type_ref SEMI
-                 => { CODE: FN, ...$2, PARAMS: $4, RET_TYPE: $7 }
-                  / KW_FN IDENT LPAREN param_list? RPAREN where_clause block
-                 => { CODE: FN, NAME: $2, PARAMS: $4, WHERE: $6, BODY: $7 }
-                  / KW_FN name_slot LPAREN param_list? RPAREN block
-                 => { CODE: FN, ...$2, PARAMS: $4, BODY: $6 }
-                  / KW_FN IDENT LPAREN param_list? RPAREN where_clause? SEMI
-                 => { CODE: FN, NAME: $2, PARAMS: $4, WHERE: $6 }
-                  / KW_FN name_slot LPAREN param_list? RPAREN SEMI
-                 => { CODE: FN, ...$2, PARAMS: $4 }
-                  / KW_FN KW_NEW LPAREN param_list? RPAREN ARROW type_ref block
-                 => { CODE: FN, NAME: $2, PARAMS: $4, RET_TYPE: $7, BODY: $8 }
+    trait_method <- unsafe_kw KW_FN IDENT type_param_list LPAREN param_list? RPAREN ARROW type_ref where_clause block
+                 => { CODE: FN, IS_UNSAFE: 1, NAME: $3, TYPE_PARAMS: $4, PARAMS: $6, RET_TYPE: $9, WHERE: $10, BODY: $11, FN_QUAL: $1 }
+                  / unsafe_kw KW_FN name_slot type_param_list LPAREN param_list? RPAREN ARROW type_ref block
+                 => { CODE: FN, IS_UNSAFE: 1, ...$3, TYPE_PARAMS: $4, PARAMS: $6, RET_TYPE: $9, BODY: $10, FN_QUAL: $1 }
+                  / unsafe_kw KW_FN IDENT type_param_list LPAREN param_list? RPAREN ARROW type_ref where_clause? SEMI
+                 => { CODE: FN, IS_UNSAFE: 1, NAME: $3, TYPE_PARAMS: $4, PARAMS: $6, RET_TYPE: $9, WHERE: $10, FN_QUAL: $1 }
+                  / unsafe_kw KW_FN name_slot type_param_list LPAREN param_list? RPAREN ARROW type_ref SEMI
+                 => { CODE: FN, IS_UNSAFE: 1, ...$3, TYPE_PARAMS: $4, PARAMS: $6, RET_TYPE: $9, FN_QUAL: $1 }
+                  / unsafe_kw KW_FN IDENT type_param_list LPAREN param_list? RPAREN where_clause block
+                 => { CODE: FN, IS_UNSAFE: 1, NAME: $3, TYPE_PARAMS: $4, PARAMS: $6, WHERE: $8, BODY: $9, FN_QUAL: $1 }
+                  / unsafe_kw KW_FN name_slot type_param_list LPAREN param_list? RPAREN block
+                 => { CODE: FN, IS_UNSAFE: 1, ...$3, TYPE_PARAMS: $4, PARAMS: $6, BODY: $8, FN_QUAL: $1 }
+                  / unsafe_kw KW_FN IDENT type_param_list LPAREN param_list? RPAREN where_clause? SEMI
+                 => { CODE: FN, IS_UNSAFE: 1, NAME: $3, TYPE_PARAMS: $4, PARAMS: $6, WHERE: $8, FN_QUAL: $1 }
+                  / unsafe_kw KW_FN name_slot type_param_list LPAREN param_list? RPAREN SEMI
+                 => { CODE: FN, IS_UNSAFE: 1, ...$3, TYPE_PARAMS: $4, PARAMS: $6, FN_QUAL: $1 }
+                  / unsafe_kw KW_FN IDENT LPAREN param_list? RPAREN ARROW type_ref where_clause block
+                 => { CODE: FN, IS_UNSAFE: 1, NAME: $3, PARAMS: $5, RET_TYPE: $8, WHERE: $9, BODY: $10, FN_QUAL: $1 }
+                  / unsafe_kw KW_FN name_slot LPAREN param_list? RPAREN ARROW type_ref block
+                 => { CODE: FN, IS_UNSAFE: 1, ...$3, PARAMS: $5, RET_TYPE: $8, BODY: $9, FN_QUAL: $1 }
+                  / unsafe_kw KW_FN IDENT LPAREN param_list? RPAREN ARROW type_ref where_clause? SEMI
+                 => { CODE: FN, IS_UNSAFE: 1, NAME: $3, PARAMS: $5, RET_TYPE: $8, WHERE: $9, FN_QUAL: $1 }
+                  / unsafe_kw KW_FN name_slot LPAREN param_list? RPAREN ARROW type_ref SEMI
+                 => { CODE: FN, IS_UNSAFE: 1, ...$3, PARAMS: $5, RET_TYPE: $8, FN_QUAL: $1 }
+                  / unsafe_kw KW_FN IDENT LPAREN param_list? RPAREN where_clause block
+                 => { CODE: FN, IS_UNSAFE: 1, NAME: $3, PARAMS: $5, WHERE: $7, BODY: $8, FN_QUAL: $1 }
+                  / unsafe_kw KW_FN name_slot LPAREN param_list? RPAREN block
+                 => { CODE: FN, IS_UNSAFE: 1, ...$3, PARAMS: $5, BODY: $7, FN_QUAL: $1 }
+                  / unsafe_kw KW_FN IDENT LPAREN param_list? RPAREN where_clause? SEMI
+                 => { CODE: FN, IS_UNSAFE: 1, NAME: $3, PARAMS: $5, WHERE: $7, FN_QUAL: $1 }
+                  / unsafe_kw KW_FN name_slot LPAREN param_list? RPAREN SEMI
+                 => { CODE: FN, IS_UNSAFE: 1, ...$3, PARAMS: $5, FN_QUAL: $1 }
+                  / trait_fn_kw IDENT type_param_list LPAREN param_list? RPAREN ARROW type_ref where_clause block
+                 => { CODE: FN, NAME: $2, TYPE_PARAMS: $3, PARAMS: $5, RET_TYPE: $8, WHERE: $9, BODY: $10, FN_QUAL: $1 }
+                  / trait_fn_kw name_slot type_param_list LPAREN param_list? RPAREN ARROW type_ref block
+                 => { CODE: FN, ...$2, TYPE_PARAMS: $3, PARAMS: $5, RET_TYPE: $8, BODY: $9, FN_QUAL: $1 }
+                  / trait_fn_kw IDENT type_param_list LPAREN param_list? RPAREN ARROW type_ref where_clause? SEMI
+                 => { CODE: FN, NAME: $2, TYPE_PARAMS: $3, PARAMS: $5, RET_TYPE: $8, WHERE: $9, FN_QUAL: $1 }
+                  / trait_fn_kw name_slot type_param_list LPAREN param_list? RPAREN ARROW type_ref SEMI
+                 => { CODE: FN, ...$2, TYPE_PARAMS: $3, PARAMS: $5, RET_TYPE: $8, FN_QUAL: $1 }
+                  / trait_fn_kw IDENT type_param_list LPAREN param_list? RPAREN where_clause block
+                 => { CODE: FN, NAME: $2, TYPE_PARAMS: $3, PARAMS: $5, WHERE: $7, BODY: $8, FN_QUAL: $1 }
+                  / trait_fn_kw name_slot type_param_list LPAREN param_list? RPAREN block
+                 => { CODE: FN, ...$2, TYPE_PARAMS: $3, PARAMS: $5, BODY: $7, FN_QUAL: $1 }
+                  / trait_fn_kw IDENT type_param_list LPAREN param_list? RPAREN where_clause? SEMI
+                 => { CODE: FN, NAME: $2, TYPE_PARAMS: $3, PARAMS: $5, WHERE: $7, FN_QUAL: $1 }
+                  / trait_fn_kw name_slot type_param_list LPAREN param_list? RPAREN SEMI
+                 => { CODE: FN, ...$2, TYPE_PARAMS: $3, PARAMS: $5, FN_QUAL: $1 }
+                  / trait_fn_kw IDENT LPAREN param_list? RPAREN ARROW type_ref where_clause block
+                 => { CODE: FN, NAME: $2, PARAMS: $4, RET_TYPE: $7, WHERE: $8, BODY: $9, FN_QUAL: $1 }
+                  / trait_fn_kw name_slot LPAREN param_list? RPAREN ARROW type_ref block
+                 => { CODE: FN, ...$2, PARAMS: $4, RET_TYPE: $7, BODY: $8, FN_QUAL: $1 }
+                  / trait_fn_kw IDENT LPAREN param_list? RPAREN ARROW type_ref where_clause? SEMI
+                 => { CODE: FN, NAME: $2, PARAMS: $4, RET_TYPE: $7, WHERE: $8, FN_QUAL: $1 }
+                  / trait_fn_kw name_slot LPAREN param_list? RPAREN ARROW type_ref SEMI
+                 => { CODE: FN, ...$2, PARAMS: $4, RET_TYPE: $7, FN_QUAL: $1 }
+                  / trait_fn_kw IDENT LPAREN param_list? RPAREN where_clause block
+                 => { CODE: FN, NAME: $2, PARAMS: $4, WHERE: $6, BODY: $7, FN_QUAL: $1 }
+                  / trait_fn_kw name_slot LPAREN param_list? RPAREN block
+                 => { CODE: FN, ...$2, PARAMS: $4, BODY: $6, FN_QUAL: $1 }
+                  / trait_fn_kw IDENT LPAREN param_list? RPAREN where_clause? SEMI
+                 => { CODE: FN, NAME: $2, PARAMS: $4, WHERE: $6, FN_QUAL: $1 }
+                  / trait_fn_kw name_slot LPAREN param_list? RPAREN SEMI
+                 => { CODE: FN, ...$2, PARAMS: $4, FN_QUAL: $1 }
+                  / trait_fn_kw KW_NEW LPAREN param_list? RPAREN ARROW type_ref block
+                 => { CODE: FN, NAME: $2, PARAMS: $4, RET_TYPE: $7, BODY: $8, FN_QUAL: $1 }
                   // G158-8: body-less keyword-named (`new`/`null`) trait-method
                   // decls accept a trailing `where` clause, mirroring the IDENT
                   // body-less alts above (`fn new() -> Self where Self: Sized;`).
-                  / KW_FN KW_NEW LPAREN param_list? RPAREN ARROW type_ref where_clause? SEMI
-                 => { CODE: FN, NAME: $2, PARAMS: $4, RET_TYPE: $7, WHERE: $8 }
-                  / KW_FN KW_NEW LPAREN param_list? RPAREN block
-                 => { CODE: FN, NAME: $2, PARAMS: $4, BODY: $6 }
-                  / KW_FN KW_NEW LPAREN param_list? RPAREN where_clause? SEMI
-                 => { CODE: FN, NAME: $2, PARAMS: $4, WHERE: $6 }
-                  / KW_FN KW_NULL LPAREN param_list? RPAREN ARROW type_ref block
-                 => { CODE: FN, NAME: $2, PARAMS: $4, RET_TYPE: $7, BODY: $8 }
-                  / KW_FN KW_UNION LPAREN param_list? RPAREN ARROW type_ref block
-                 => { CODE: FN, NAME: $2, PARAMS: $4, RET_TYPE: $7, BODY: $8 }
-                  / KW_FN KW_NULL LPAREN param_list? RPAREN ARROW type_ref where_clause? SEMI
-                 => { CODE: FN, NAME: $2, PARAMS: $4, RET_TYPE: $7, WHERE: $8 }
-                  / KW_FN KW_UNION LPAREN param_list? RPAREN ARROW type_ref where_clause? SEMI
-                 => { CODE: FN, NAME: $2, PARAMS: $4, RET_TYPE: $7, WHERE: $8 }
-                  / KW_FN KW_NULL LPAREN param_list? RPAREN block
-                 => { CODE: FN, NAME: $2, PARAMS: $4, BODY: $6 }
-                  / KW_FN KW_UNION LPAREN param_list? RPAREN block
-                 => { CODE: FN, NAME: $2, PARAMS: $4, BODY: $6 }
-                  / KW_FN KW_NULL LPAREN param_list? RPAREN where_clause? SEMI
-                 => { CODE: FN, NAME: $2, PARAMS: $4, WHERE: $6 }
-                  / KW_FN KW_UNION LPAREN param_list? RPAREN where_clause? SEMI
-                 => { CODE: FN, NAME: $2, PARAMS: $4, WHERE: $6 }
+                  / trait_fn_kw KW_NEW LPAREN param_list? RPAREN ARROW type_ref where_clause? SEMI
+                 => { CODE: FN, NAME: $2, PARAMS: $4, RET_TYPE: $7, WHERE: $8, FN_QUAL: $1 }
+                  / trait_fn_kw KW_NEW LPAREN param_list? RPAREN block
+                 => { CODE: FN, NAME: $2, PARAMS: $4, BODY: $6, FN_QUAL: $1 }
+                  / trait_fn_kw KW_NEW LPAREN param_list? RPAREN where_clause? SEMI
+                 => { CODE: FN, NAME: $2, PARAMS: $4, WHERE: $6, FN_QUAL: $1 }
+                  / trait_fn_kw KW_NULL LPAREN param_list? RPAREN ARROW type_ref block
+                 => { CODE: FN, NAME: $2, PARAMS: $4, RET_TYPE: $7, BODY: $8, FN_QUAL: $1 }
+                  / trait_fn_kw KW_UNION LPAREN param_list? RPAREN ARROW type_ref block
+                 => { CODE: FN, NAME: $2, PARAMS: $4, RET_TYPE: $7, BODY: $8, FN_QUAL: $1 }
+                  / trait_fn_kw KW_NULL LPAREN param_list? RPAREN ARROW type_ref where_clause? SEMI
+                 => { CODE: FN, NAME: $2, PARAMS: $4, RET_TYPE: $7, WHERE: $8, FN_QUAL: $1 }
+                  / trait_fn_kw KW_UNION LPAREN param_list? RPAREN ARROW type_ref where_clause? SEMI
+                 => { CODE: FN, NAME: $2, PARAMS: $4, RET_TYPE: $7, WHERE: $8, FN_QUAL: $1 }
+                  / trait_fn_kw KW_NULL LPAREN param_list? RPAREN block
+                 => { CODE: FN, NAME: $2, PARAMS: $4, BODY: $6, FN_QUAL: $1 }
+                  / trait_fn_kw KW_UNION LPAREN param_list? RPAREN block
+                 => { CODE: FN, NAME: $2, PARAMS: $4, BODY: $6, FN_QUAL: $1 }
+                  / trait_fn_kw KW_NULL LPAREN param_list? RPAREN where_clause? SEMI
+                 => { CODE: FN, NAME: $2, PARAMS: $4, WHERE: $6, FN_QUAL: $1 }
+                  / trait_fn_kw KW_UNION LPAREN param_list? RPAREN where_clause? SEMI
+                 => { CODE: FN, NAME: $2, PARAMS: $4, WHERE: $6, FN_QUAL: $1 }
                   / KW_TYPE name_slot type_param_list ASSIGN type_ref SEMI
                  => { CODE: ASSOC_TYPE_DEF, ...$2, TYPE_PARAMS: $3, TYPE: $5 }
                   / KW_TYPE IDENT type_param_list where_clause SEMI
@@ -1981,6 +1981,9 @@
                / KW_EXTERN STRING KW_FN  => { ABI: $2 }
                / KW_EXTERN KW_FN         => { ABI: "C" }
                / KW_FN                   => { }
+    // A trait method's `fn` (ADR 0069 R6: or `async fn`), kept as its FN_QUAL.
+    trait_fn_kw <- KW_ASYNC KW_FN        => { IS_ASYNC: 1 }
+                 / KW_FN                 => { }
     unsafe_kw <- KW_ASYNC KW_UNSAFE      => { IS_ASYNC: 1 }
                / KW_UNSAFE               => { }
 
