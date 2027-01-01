@@ -1,0 +1,32 @@
+// A path call of an associated fn (`Tr::m(&mut w)`, `W::st(&mut w)`, `Future::poll(p, cx)`) binds
+// the impl's lifetime parameters from the arguments, as a method call does: `impl<'a> Tr for W<'a>`
+// at `W<'static>` has 'a = 'static. The declared 'a was compared as written and refused.
+package static_call_impl_region;
+use logos.std.fmt;
+use logos.lang.pin;
+use logos.lang.task;
+use logos.lang.marker;
+
+struct W<'a> { n: usize, _b: PhantomData<&'a [u8]> }
+fn mk<'a>(b: &'a [u8]) -> W<'a> { W { n: b.len(), _b: PhantomData::<&'a [u8]> {} } }
+trait Tr { fn m(&mut self) -> usize; }
+impl<'a> Tr for W<'a> { fn m(&mut self) -> usize { self.n } }
+impl<'a> W<'a> { fn st(x: &mut W<'a>) -> usize { x.n + 1 } }
+impl<'a> Future for W<'a> {
+    type Output = usize;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<usize> { Poll::Ready(self.n * 10) }
+}
+
+fn main() -> i32 {
+    let mut w: W<'static> = mk("abc".as_bytes());
+    println!("{}", W::st(&mut w));
+    println!("{}", Tr::m(&mut w));
+    println!("{}", W::m(&mut w));
+    let mut cx: Context = Context::from_waker(Waker::noop());
+    let p: Pin<&mut W<'static>> = unsafe { Pin::new_unchecked(&mut w) };
+    match Future::poll(p, &mut cx) { Poll::Ready(v) => { println!("{}", v); } Poll::Pending => {} }
+    let local: [u8; 2] = [1u8, 2u8];
+    let mut v: W = mk(&local);
+    println!("{}", Tr::m(&mut v));
+    0
+}

@@ -1,0 +1,99 @@
+// ADR 0069 R5 / D5: cancellation on drop. A `timeout` around an accept and around a recv elapses and
+// drops the operation in flight: it is cancelled and waited for, so the listener and the socket stay
+// usable and the recv's buffer is never written after it was given back. A recv and a long sleep
+// polled once and dropped outside any task cancel the same way; afterwards no operation is in flight.
+package aio_cancel;
+use logos.std.fmt;
+use logos.std.time;
+use logos.std.rt.fiber;
+use logos.std.io.net;
+use logos.std.io.aio;
+use logos.std.io.error;
+use logos.lang.pin;
+use logos.lang.task;
+use logos.lcm.fiber;
+use logos.lcm.io.read;
+use logos.lcm.io.write;
+
+let PORT: u16 = 23472;
+
+async fn scenario(l: TcpListener, fds: i64) -> bool {
+    match timeout(duration_from_millis(20), accept(&l)).await {
+        Result::Ok(_) => { println!("accept: finished?"); return false; }
+        Result::Err(_) => { println!("accept: elapsed"); }
+    }
+    let c: JoinHandle<Result<TcpStream, IoError>> = spawn_task(connect(ip4(127, 0, 0, 1), PORT));
+    let srv: TcpStream = match accept(&l).await {
+        Result::Ok(s) => s,
+        Result::Err(_) => { println!("accept failed"); return false; }
+    };
+    let cli: TcpStream = match c.await {
+        Result::Ok(s) => s,
+        Result::Err(_) => { println!("connect failed"); return false; }
+    };
+    println!("connected");
+    let mut stale: [u8; 16] = [170u8; 16];
+    match timeout(duration_from_millis(20), recv(&srv, &mut stale)).await {
+        Result::Ok(_) => { println!("recv: finished?"); return false; }
+        Result::Err(_) => { println!("recv: elapsed"); }
+    }
+    match send(&cli, "ping".as_bytes()).await {
+        Result::Ok(n) => { println!("sent {}", n); }
+        Result::Err(_) => { return false; }
+    }
+    let mut fresh: [u8; 16] = [0u8; 16];
+    let n: usize = recv(&srv, &mut fresh).await.unwrap_or(0);
+    println!("received {} {}", n, fresh[0] == 112u8 && fresh[3] == 103u8);
+    let mut i: usize = 0;
+    let mut untouched: bool = true;
+    while i < 16 { if stale[i] != 170u8 { untouched = false; } i = i + 1; }
+    println!("cancelled buffer untouched {}", untouched);
+    unsafe {
+        let p: *mut i32 = fds as *mut i32;
+        *p = srv.raw_fd();
+        *p.add(1) = cli.raw_fd();
+    }
+    true
+}
+
+fn main() -> i32 {
+    let s: *mut Scheduler = sched_new();
+    unsafe { sched_set_current(s); }
+    let r: *mut Reactor = unsafe { reactor_new(64) };
+    unsafe { reactor_set_current(r); }
+    let l: TcpListener = tcp_listen(ip4(127, 0, 0, 1), PORT, 16);
+    if !l.is_valid() { println!("listen failed"); return 1; }
+    let mut fds: [i32; 2] = [0 - 1, 0 - 1];
+    let _h: JoinHandle<bool> = spawn_task(scenario(l, &mut fds as *mut [i32; 2] as i64));
+    unsafe { reactor_run(s, r); }
+    if fds[0] < 0 { return 2; }
+    let mut srv: TcpStream = tcp_stream_from_fd(fds[0]);
+    let mut cli: TcpStream = tcp_stream_from_fd(fds[1]);
+
+    // Polled once outside any task (a no-op waker), then dropped: cancelled and waited for.
+    let t0: Instant = unsafe { instant_now() };
+    let mut stale: [u8; 8] = [85u8; 8];
+    {
+        let mut f: RecvOp = recv(&srv, &mut stale);
+        let pf: Pin<&mut RecvOp> = unsafe { Pin::new_unchecked(&mut f) };
+        let mut cx: Context = Context::from_waker(Waker::noop());
+        println!("recv polled: pending {}", Future::poll(pf, &mut cx).is_pending());
+    }
+    {
+        let mut z: Sleep = sleep_ms(10000);
+        let pz: Pin<&mut Sleep> = unsafe { Pin::new_unchecked(&mut z) };
+        let mut cx: Context = Context::from_waker(Waker::noop());
+        println!("sleep polled: pending {}", Future::poll(pz, &mut cx).is_pending());
+    }
+    println!("in flight after drops {}", unsafe { reactor_has_parked(r as *const Reactor) });
+    let _: i64 = cli.write("pong".as_bytes());
+    let mut got: [u8; 8] = [0u8; 8];
+    let n: i64 = srv.read(&mut got);
+    println!("sync read {} {}", n, got[1] == 111u8);
+    println!("second buffer untouched {}", stale[0] == 85u8 && stale[3] == 85u8);
+    let ms: i64 = unsafe { instant_now() }.since(t0).as_millis();
+    if ms > 5000 { println!("too slow: {} ms", ms); return 3; }
+    srv.close();
+    cli.close();
+    0
+}

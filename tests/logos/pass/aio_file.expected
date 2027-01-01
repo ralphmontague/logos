@@ -1,0 +1,7 @@
+exit: 0
+stdout:
+wrote 5 5 fsync true
+read 5 at 4096: true
+read 4 in the hole: zeros true
+read 0 past the end
+fiber read 5 true

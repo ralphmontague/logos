@@ -1,0 +1,11 @@
+exit: 0
+stdout:
+woke 1
+timeout: elapsed
+woke 9
+timeout: ok 9
+fiber slept
+woke 2
+woke 3
+sum 6
+done

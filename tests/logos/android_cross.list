@@ -118,3 +118,8 @@ inline_asm_aarch64
 async_future_poll
 async_fiber_get
 async_fiber_get_xthread
+aio_sleep
+aio_tcp
+aio_cancel
+aio_file
+aio_pool

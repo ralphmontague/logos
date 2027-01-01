@@ -1,0 +1,54 @@
+// ADR 0069 R5: timers on the reactor. Tasks sleep and wake in the order of their intervals; a
+// JoinHandle is awaited across them; `timeout` gives Err(Elapsed) when its interval passes first
+// and drops the inner future, whose timer is then cancelled (the run does not wait 10 s for it);
+// a fiber waits for a timer with `get()`.
+package aio_sleep;
+use logos.std.fmt;
+use logos.std.time;
+use logos.std.rt.fiber;
+use logos.std.io.aio;
+use logos.lcm.fiber;
+
+async fn nap(ms: i64, tag: i64) -> i64 {
+    sleep_ms(ms).await;
+    println!("woke {}", tag);
+    tag
+}
+
+fn fiber_side(_a: i64) {
+    sleep_ms(80).get();
+    println!("fiber slept");
+}
+
+fn main() -> i32 {
+    let s: *mut Scheduler = sched_new();
+    unsafe { sched_set_current(s); }
+    let r: *mut Reactor = unsafe { reactor_new(64) };
+    unsafe { reactor_set_current(r); }
+    let t0: Instant = unsafe { instant_now() };
+
+    let a: JoinHandle<i64> = spawn_task(nap(160, 3));
+    let b: JoinHandle<i64> = spawn_task(nap(10, 1));
+    let c: JoinHandle<i64> = spawn_task(nap(120, 2));
+    let _all: JoinHandle<()> = spawn_task(async move {
+        let sum: i64 = a.await + b.await + c.await;
+        println!("sum {}", sum);
+    });
+    let _t: JoinHandle<()> = spawn_task(async {
+        match timeout(duration_from_millis(40), sleep_ms(10000)).await {
+            Result::Ok(()) => { println!("timeout: finished"); }
+            Result::Err(_) => { println!("timeout: elapsed"); }
+        }
+        match timeout(duration_from_millis(500), nap(5, 9)).await {
+            Result::Ok(v) => { println!("timeout: ok {}", v); }
+            Result::Err(_) => { println!("timeout: elapsed"); }
+        }
+    });
+    spawn(fiber_side, 0);
+    unsafe { reactor_run(s, r); }
+    let ms: i64 = unsafe { instant_now() }.since(t0).as_millis();
+    if ms > 5000 { println!("too slow: {} ms", ms); return 1; }
+    if unsafe { reactor_has_parked(r as *const Reactor) } { return 2; }
+    println!("done");
+    0
+}
