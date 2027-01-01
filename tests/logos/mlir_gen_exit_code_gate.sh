@@ -426,8 +426,8 @@ fi
 # function or no literal, a frame not laid out by generating the body, a body transformed twice or without
 # a body, and an alloca of no constant count (0 -> 6).
 REPORT_PIN=$(cat <<'REPORTS'
-mlir_gen.cpp 8
 mlir_gen_coro.cpp 6
+mlir_gen.cpp 8
 mlir_gen_dyn.cpp 10
 mlir_gen_expr.cpp 31
 mlir_gen_fn.cpp 1
