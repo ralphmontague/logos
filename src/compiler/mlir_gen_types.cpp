@@ -1610,11 +1610,24 @@ void MLIRGenImpl::verify_layout_engines() {
     const bool canary_b = canary && std::strcmp(canary, "mlir_abi_size") == 0;
     const bool canary_a = canary && std::strcmp(canary, "layout_of") == 0;
 
-    // ADR 0069 R3: an async body's future, whose frame only codegen lays out:
-    // mono and sema size its declared fields (they are never asked its size for a
+    // ADR 0069 R3: an async body's future, whose frame only codegen lays out,
+    // and every aggregate that holds one by value (R4's task cell): mono and sema
+    // size the future's declared fields (they are never asked its size for a
     // place that is written), so only codegen's answer is checked against the
-    // backend for it.
+    // backend for them.
     std::unordered_set<std::string> coro_keys;
+    llvm::DenseMap<mlir::Type, bool> frame_memo;
+    std::function<bool(mlir::Type)> holds_frame = [&](mlir::Type t) -> bool {
+        if (auto a = mlir::dyn_cast<mlir::LLVM::LLVMArrayType>(t)) return holds_frame(a.getElementType());
+        auto st = mlir::dyn_cast<mlir::LLVM::LLVMStructType>(t);
+        if (!st) return false;
+        if (auto it = frame_memo.find(t); it != frame_memo.end()) return it->second;
+        frame_memo[t] = false;   // a cycle is through a pointer, never by value
+        bool r = st.isIdentified() && st.getName().starts_with("logos.coro.frame$");
+        if (!r && (!st.isIdentified() || st.isInitialized()))
+            for (auto e : st.getBody()) if ((r = holds_frame(e))) break;
+        return frame_memo[t] = r;
+    };
     for (const StructInfo* info : infos) {
         auto st = info->llvm_type;
         if (!st || (st.isIdentified() && !st.isInitialized())) continue;
@@ -1670,7 +1683,7 @@ void MLIRGenImpl::verify_layout_engines() {
         // keeps the `union` cell of the matrix non-empty.
         std::unordered_set<std::string> seen;
         Layout a = struct_def_layout(dit->second, seen);
-        if (coro_closure_of_def_(dit->second)) coro_keys.insert(info->name);
+        if (holds_frame(st)) coro_keys.insert(info->name);
         if (dit->second.is_union()) continue;
         // An unsized struct has no static size: `layout_of` (the sized PREFIX) and the LLVM stand-in
         // aggregate answer different questions. Any field, not only the tail: a `#[self_describing]`

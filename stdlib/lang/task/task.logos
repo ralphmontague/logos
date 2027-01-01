@@ -40,11 +40,16 @@ impl<T> From<T> for Poll<T> {
 
 /// The four functions behind a Waker: clone the data, wake consuming it,
 /// wake by reference, drop it.
+///
+/// The fields are public, unlike core's: with no `const fn` yet, a static in
+/// another module spells its table as a struct literal to be constant data (a
+/// call to `new` is initialized at run time, in the executable, and a library's
+/// metacall JIT finds no definition of it).
 pub struct RawWakerVTable {
-    clone: unsafe fn(*const u8) -> RawWaker,
-    wake: unsafe fn(*const u8),
-    wake_by_ref: unsafe fn(*const u8),
-    drop: unsafe fn(*const u8),
+    pub clone: unsafe fn(*const u8) -> RawWaker,
+    pub wake: unsafe fn(*const u8),
+    pub wake_by_ref: unsafe fn(*const u8),
+    pub drop: unsafe fn(*const u8),
 }
 
 impl RawWakerVTable {

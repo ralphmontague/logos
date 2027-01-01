@@ -1,0 +1,82 @@
+// ADR 0069 R4: a task's waker woken from ANOTHER thread. On thread 1 four tasks (one awaiting two
+// async fns in turn) each await 100 cells that a producer on thread 0 completes and wakes from
+// there: the wake goes to thread 1's executor through its lock-free stack and `logos_xwake`, which
+// resumes the executor fiber if it parked. A fiber joins the tasks with `get()`. A lost wake hangs,
+// a double one breaks the sum.
+package async_task_xthread;
+use logos.lang.mem;
+use logos.lang.alloc;
+use logos.lang.atomic;
+use logos.lang.pin;
+use logos.lang.task;
+use logos.lang.future;
+use logos.std.rt.fiber;
+use logos.lcm.fiber;
+
+struct Cell { state: AtomicI32, value: i64, waker: Option<Waker> }
+
+struct WaitCell { c: *mut Cell }
+impl Future for WaitCell {
+    type Output = i64;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<i64> {
+        let c: *mut Cell = self.get_mut().c;
+        let st: i32 = unsafe { c.state.load() };
+        if st == 2i32 { return Poll::Ready(unsafe { c.value }); }
+        if st == 1i32 { return Poll::Pending; }          // registered already
+        unsafe { c.waker = Option::Some(cx.waker().clone()); }
+        if unsafe { c.state.compare_exchange(0i32, 1i32) } { return Poll::Pending; }
+        // Completed while registering: ours to drop, the value is there.
+        unsafe { c.waker = Option::None; }
+        Poll::Ready(unsafe { c.value })
+    }
+}
+
+fn producer(arg: i64) {
+    let c: *mut Cell = arg as *mut Cell;
+    unsafe { c.value = 1000 + c.value; }
+    if unsafe { c.state.swap(2i32) } == 1i32 {
+        unsafe { match c.waker.take() { Option::Some(w) => { w.wake(); } Option::None => {} } }
+    }
+}
+
+
+struct CArg { result: *mut i64, pool: *mut ThreadPool }
+
+// One task: `rounds` awaits, each on a cell the producer on thread 0 completes
+// and wakes from there.
+async fn rounds(pool: *mut ThreadPool, base: i64, n: i64) -> i64 {
+    let mut sum: i64 = 0;
+    let mut i: i64 = 0;
+    while i < n {
+        let mut cell: Cell = Cell { state: atomic_i32_new(0), value: base + i, waker: Option::None };
+        unsafe { thread_submit(pool, 0, producer, &mut cell as *mut Cell as i64) };
+        sum = sum + WaitCell { c: &mut cell as *mut Cell }.await;
+        i = i + 1;
+    }
+    sum
+}
+
+fn consumer(arg: i64) {
+    let ca: *const CArg = arg as *const CArg;
+    let pool: *mut ThreadPool = unsafe { ca.pool };
+    let a = spawn_task(rounds(pool, 0, 100));
+    let b = spawn_task(rounds(pool, 100, 100));
+    let c = spawn_task(rounds(pool, 200, 100));
+    let d = spawn_task(async move { let x = rounds(pool, 300, 50).await; let y = rounds(pool, 350, 50).await; x + y });
+    let s: i64 = a.get() + b.get() + c.get() + d.get();
+    unsafe { *ca.result = s; }
+    unsafe { thread_pool_signal_done(pool) };
+}
+
+fn main() -> i32 { unsafe {
+    let pool: *mut ThreadPool = thread_pool_new(2);
+    thread_pool_start(pool);
+    let mut result: i64 = 0;
+    let ca: CArg = CArg { result: &mut result as *mut i64, pool: pool };
+    thread_submit(pool, 1, consumer, &ca as *const CArg as i64);
+    thread_pool_join(pool);
+    thread_pool_free(pool);
+    // sum of (1000 + i) for i in 0..400 = 400000 + 79800
+    if result == 479800 { return 42; }
+    return 1;
+} }

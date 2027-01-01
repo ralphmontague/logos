@@ -1,0 +1,16 @@
+finished? false
+fiber tick 0
+drop 2
+fiber tick 1
+detached done 1
+drop 1
+worker 1 step 0
+worker 2 step 0
+fiber tick 2
+worker 1 step 1
+worker 2 step 1
+worker 1 step 2
+parent joined 33 41
+on a fiber
+consumer got 81
+done
