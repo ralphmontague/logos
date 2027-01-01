@@ -60,6 +60,28 @@ pub fn sockaddr4(ip: u32, port: u16) -> SockAddr4 {
     }
 }
 
+impl Clone for SockAddr4 { fn clone(&self) -> SockAddr4 { return *self; } }
+impl Copy for SockAddr4 {}
+
+impl SockAddr4 {
+    /// The IPv4 address in host byte order.
+    pub fn ip(&self) -> u32 {
+        let a: u32 = self.addr;   // network order: the first octet is the low byte in memory
+        return ((a & 255 as u32) << 24 as u32) | (((a >> 8 as u32) & 255 as u32) << 16 as u32)
+             | (((a >> 16 as u32) & 255 as u32) << 8 as u32) | ((a >> 24 as u32) & 255 as u32);
+    }
+    /// The port in host byte order.
+    pub fn port(&self) -> u16 {
+        let p: u16 = self.port;
+        return ((p & 255 as u16) << 8 as u16) | (p >> 8 as u16);
+    }
+}
+
+/// A zeroed `SockAddr4`, to be filled in by a receive.
+pub fn sockaddr4_empty() -> SockAddr4 {
+    return SockAddr4 { family: 0 as u16, port: 0 as u16, addr: 0 as u32, zero0: 0 as u32, zero1: 0 as u32 };
+}
+
 /// Returns `INADDR_ANY` (0.0.0.0), for binding to all interfaces.
 pub fn inaddr_any() -> u32 { return 0 as u32; }
 
@@ -235,6 +257,9 @@ pub fn udp_bind(ip: u32, port: u16) -> UdpSocket {
 impl UdpSocket {
     /// Returns `true` if the socket holds a valid (non-negative) fd.
     pub fn is_valid(self: &UdpSocket) -> bool { return self.fd >= 0; }
+
+    /// Returns the socket's fd; ownership stays here.
+    pub fn raw_fd(self: &UdpSocket) -> i32 { return self.fd; }
 
     /// Blocks until a datagram arrives; fills `buf` and stores the sender address in `from`.
     /// Returns bytes received (>= 0) or negative on error.

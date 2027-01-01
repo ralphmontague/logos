@@ -123,3 +123,8 @@ aio_tcp
 aio_cancel
 aio_file
 aio_pool
+aio_open
+aio_udp
+aio_vectored
+aio_child
+aio_paths

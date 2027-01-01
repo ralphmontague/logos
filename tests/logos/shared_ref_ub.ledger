@@ -184,14 +184,23 @@ stdlib/mem/core/writ/datatype.logos	Datatype	-
 stdlib/mem/wql/deem/tpl.logos	Tpl	-
 stdlib/mem/wql/params.logos	MacroParams	-
 stdlib/std/io/aio/aio.logos	AcceptOp	-
+stdlib/std/io/aio/aio.logos	ChildWaitOp	-
+stdlib/std/io/aio/aio.logos	CloseOp	-
 stdlib/std/io/aio/aio.logos	ConnectOp	-
 stdlib/std/io/aio/aio.logos	FsyncOp	-
+stdlib/std/io/aio/aio.logos	OpenOp	-
+stdlib/std/io/aio/aio.logos	PathOp	-
 stdlib/std/io/aio/aio.logos	ReadAtOp	-
+stdlib/std/io/aio/aio.logos	ReadVectoredOp	-
+stdlib/std/io/aio/aio.logos	ReadyOp	-
+stdlib/std/io/aio/aio.logos	RecvFromOp	-
 stdlib/std/io/aio/aio.logos	RecvOp	-
 stdlib/std/io/aio/aio.logos	SendOp	-
+stdlib/std/io/aio/aio.logos	SendToOp	-
 stdlib/std/io/aio/aio.logos	Sleep	-
 stdlib/std/io/aio/aio.logos	Timeout	-
 stdlib/std/io/aio/aio.logos	WriteAtOp	-
+stdlib/std/io/aio/aio.logos	WriteVectoredOp	-
 stdlib/std/io/bytes/bytes.logos	BytesInner	-
 stdlib/std/rt/fiber/reactor.logos	IoOp	-
 stdlib/std/rt/fiber/thread.logos	SpscRing	-
@@ -216,7 +225,10 @@ stdlib/std/rt/fiber/thread.logos	Thread	-
 # and intended. The record's state is an atomic so the wait for a cancelled
 # operation reloads it: the reactor writes it through the pointer the kernel gave
 # back. The only `&IoOp` method (`is_in_flight`) reads it; the futures are reached
-# through `Pin<&mut _>`. No axis.
+# through `Pin<&mut _>`. No axis. The futures added in series async-io2
+# (`ChildWaitOp`, `CloseOp`, `OpenOp`, `PathOp`, `ReadVectoredOp`, `ReadyOp`,
+# `RecvFromOp`, `SendToOp`, `WriteVectoredOp`) APPEAR for the same reason and
+# are reached the same way. REVIEWED and intended.
 #
 # — `SpscRing`, `Thread` (std.rt.fiber.thread) APPEAR here (series async-core).
 # REVIEWED and intended. The inbox indices and the worker's `sleeping` flag became

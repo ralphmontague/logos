@@ -236,6 +236,46 @@ void logos_io_uring_prep_readv(struct io_uring_sqe *sqe, int fd,
     }
 }
 
+// Prepare a recvmsg SQE: a datagram and its sender's address into what the
+// `struct msghdr` at `msg` names (ADR 0069 R5, UDP recv_from). The header,
+// its iovecs and its name buffer must stay valid until the CQE is posted.
+void logos_io_uring_prep_recvmsg(struct io_uring_sqe *sqe, int fd, void *msg,
+                                 int flags)
+{
+    io_uring_prep_recvmsg(sqe, fd, (struct msghdr *)msg, (unsigned)flags);
+    {
+        const struct msghdr *m = (const struct msghdr *)msg;
+        for (size_t i = 0; i < m->msg_iovlen; i++)
+            LOGOS_VG_MAKE_MEM_DEFINED(m->msg_iov[i].iov_base, m->msg_iov[i].iov_len);
+        if (m->msg_name) LOGOS_VG_MAKE_MEM_DEFINED(m->msg_name, m->msg_namelen);
+    }
+}
+
+// Prepare a sendmsg SQE (UDP send_to): the header names the destination.
+void logos_io_uring_prep_sendmsg(struct io_uring_sqe *sqe, int fd,
+                                 const void *msg, int flags)
+{
+    io_uring_prep_sendmsg(sqe, fd, (const struct msghdr *)msg, (unsigned)flags);
+}
+
+// Prepare unlinkat / mkdirat / renameat SQEs on paths relative to the
+// working directory (ADR 0069 R5: remove_file, remove_dir, create_dir,
+// rename). The NUL-terminated paths must stay valid until the CQE is posted.
+void logos_io_uring_prep_unlinkat(struct io_uring_sqe *sqe, const char *path, int flags)
+{
+    io_uring_prep_unlinkat(sqe, AT_FDCWD, path, flags);
+}
+
+void logos_io_uring_prep_mkdirat(struct io_uring_sqe *sqe, const char *path, unsigned mode)
+{
+    io_uring_prep_mkdirat(sqe, AT_FDCWD, path, (mode_t)mode);
+}
+
+void logos_io_uring_prep_renameat(struct io_uring_sqe *sqe, const char *from, const char *to)
+{
+    io_uring_prep_renameat(sqe, AT_FDCWD, from, AT_FDCWD, to, 0);
+}
+
 // Prepare a timeout SQE.  `ts` points to a struct __kernel_timespec
 // (two int64_t fields: tv_sec, tv_nsec).  With count=0 and flags=0 the
 // timer fires once after the relative interval elapses; the CQE result

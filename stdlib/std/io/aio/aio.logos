@@ -13,8 +13,10 @@
 // a task stays on its thread (ADR 0069 D4). Polling with no reactor on the
 // thread panics.
 //
-// Sockets and timers, and reads, writes and fsync of open files; opening
-// files, processes and the rest follow (R5).
+// Timers; TCP and UDP sockets; opening, reading, writing, syncing and closing
+// files; removing, renaming and making files and directories; vectored reads
+// and writes; waiting for a child process or for a
+// descriptor to be ready.
 
 package logos.std.io.aio;
 
@@ -23,6 +25,9 @@ use logos.std.io.net;            // TcpListener, TcpStream, SockAddr4
 use logos.std.io.fs;             // File
 use logos.std.io.error;          // IoError
 use logos.std.time;              // Duration
+use logos.std.process;           // Child, ExitStatus
+use logos.mem.collections.vec;
+use logos.mem.string;
 use logos.lang.task;
 use logos.lang.pin;
 use logos.lang.marker;
@@ -41,8 +46,25 @@ extern fn logos_io_uring_prep_read(sqe: *mut u8, fd: i32, buf: *mut u8, nbytes: 
 extern fn logos_io_uring_prep_write(sqe: *mut u8, fd: i32, buf: *const u8, nbytes: i32,
                                     offset: i64);
 extern fn logos_io_uring_prep_fsync(sqe: *mut u8, fd: i32);
+extern fn logos_io_uring_prep_openat(sqe: *mut u8, dirfd: i32, path: *const u8, flags: i32, mode: u32);
+extern fn logos_io_uring_prep_close(sqe: *mut u8, fd: i32);
+extern fn logos_io_uring_prep_readv(sqe: *mut u8, fd: i32, iov: *mut u8, nr: i32, offset: i64);
+extern fn logos_io_uring_prep_writev(sqe: *mut u8, fd: i32, iov: *const u8, nr: i32, offset: i64);
+extern fn logos_io_uring_prep_recvmsg(sqe: *mut u8, fd: i32, msg: *mut u8, flags: i32);
+extern fn logos_io_uring_prep_sendmsg(sqe: *mut u8, fd: i32, msg: *const u8, flags: i32);
+extern fn logos_uring_prep_poll_add(sqe: *mut u8, fd: i32, mask: i32);
+extern fn logos_errno() -> i32;
+extern fn logos_io_uring_prep_unlinkat(sqe: *mut u8, path: *const u8, flags: i32);
+extern fn logos_io_uring_prep_mkdirat(sqe: *mut u8, path: *const u8, mode: u32);
+extern fn logos_io_uring_prep_renameat(sqe: *mut u8, from: *const u8, to: *const u8);
 
 let ETIME: i32 = 62;
+let EBUSY: i32 = 16;          // IoOp::poll_op: the ring had no free SQE
+let ECANCELED: i32 = 125;
+let AT_FDCWD: i32 = 0 - 100;
+let O_CLOEXEC: i32 = 524288;
+let POLLIN: i32 = 1;
+let POLLOUT: i32 = 4;
 let I32_MAX: usize = 2147483647;
 
 // A CQE result as a byte count or an error.
@@ -376,5 +398,496 @@ impl<'a> Future for FsyncOp<'a> {
             }
             Poll::Pending => { return Poll::Pending; }
         }
+    }
+}
+
+// ── Opening and closing files; paths ──────────────────────────────────────
+
+// `path` with a NUL appended, for the kernel.
+fn c_path(path: &str) -> String {
+    let mut c: String = String::new();
+    c.push_str(path);
+    c.push_u8(0 as u8);
+    return c;
+}
+
+// Whether `path` holds a NUL of its own (the kernel would read a shorter path).
+fn has_nul(path: &str) -> bool {
+    let b: &[u8] = path.as_bytes();
+    let mut i: usize = 0;
+    while i < b.len() { if b[i] == 0 as u8 { return true; } i = i + 1; }
+    return false;
+}
+
+fn nul_path_error() -> IoError {
+    return io_error_new(ErrorKind::InvalidInput, "a file path with a NUL byte");
+}
+
+/// Opens the file at `path` read-only (O_RDONLY).
+pub fn open_file(path: &str) -> OpenOp { return open_file_with(path, 0, 0 as u32); }
+
+/// Creates the file at `path`, or truncates it (O_RDWR|O_CREAT|O_TRUNC, mode 0666).
+pub fn create_file(path: &str) -> OpenOp { return open_file_with(path, 578, 438 as u32); }
+
+/// Opens the file at `path` with open(2)'s `flags` and `mode` (close-on-exec
+/// is added). A path with a NUL byte in it is refused (InvalidInput).
+pub fn open_file_with(path: &str, flags: i32, mode: u32) -> OpenOp {
+    return OpenOp { op: io_op(), path: c_path(path), nul: has_nul(path), flags: flags | O_CLOEXEC,
+                    mode: mode };
+}
+
+/// A future opening a file (IORING_OP_OPENAT); its output owns the descriptor.
+pub struct OpenOp {
+    op:    IoOp,
+    path:  String,      // NUL-terminated; its bytes do not move while the op is in flight
+    nul:   bool,        // the path held a NUL of its own
+    flags: i32,
+    mode:  u32,
+}
+
+impl Future for OpenOp {
+    type Output = Result<File, IoError>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<File, IoError>> {
+        let me: &mut OpenOp = unsafe { self.get_unchecked_mut() };
+        if me.nul {
+            return Poll::Ready(Result::Err(nul_path_error()));
+        }
+        let path: *const u8 = me.path.as_ptr();
+        let flags: i32 = me.flags;
+        let mode: u32 = me.mode;
+        let p: Poll<i32> = unsafe {
+            me.op.poll_op(cx, |sqe: *mut u8| {
+                unsafe { logos_io_uring_prep_openat(sqe, AT_FDCWD, path, flags, mode); }
+            })
+        };
+        match p {
+            Poll::Ready(res) => {
+                if res < 0 { return Poll::Ready(Result::Err(io_error_from_errno(0 - res))); }
+                match unsafe { file_from_raw_fd(res) } {
+                    Result::Ok(f) => { return Poll::Ready(Result::Ok(f)); }
+                    Result::Err(e) => {
+                        unsafe { close(res); }
+                        return Poll::Ready(Result::Err(io_error_from_errno(0 - e)));
+                    }
+                }
+            }
+            Poll::Pending => { return Poll::Pending; }
+        }
+    }
+}
+
+impl Drop for OpenOp {
+    fn drop(&mut self) {
+        self.op.settle();
+        // Opened while being cancelled: nobody receives the file.
+        match self.op.take_unreturned() {
+            Some(fd) => { if fd >= 0 { unsafe { close(fd); } } }
+            None => {}
+        }
+    }
+}
+
+/// A future closing a file (IORING_OP_CLOSE). Dropped before it closed the
+/// descriptor, it closes it synchronously.
+pub struct CloseOp {
+    op: IoOp,
+    fd: i32,            // until the close is done; -1 after
+}
+
+/// Closes `f` on the reactor, as `File::close` does synchronously.
+pub fn close_file(f: File) -> CloseOp {
+    return CloseOp { op: io_op(), fd: f.into_raw_fd() };
+}
+
+impl Future for CloseOp {
+    type Output = Result<(), IoError>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), IoError>> {
+        let me: &mut CloseOp = unsafe { self.get_unchecked_mut() };
+        let fd: i32 = me.fd;
+        if fd < 0 { return Poll::Ready(Result::Ok(())); }
+        let p: Poll<i32> = unsafe {
+            me.op.poll_op(cx, |sqe: *mut u8| { unsafe { logos_io_uring_prep_close(sqe, fd); } })
+        };
+        match p {
+            Poll::Ready(res) => {
+                me.fd = 0 - 1;
+                let mut rc: i32 = res;
+                if rc == 0 - EBUSY {
+                    // No SQE: close here (close(2) does not block on a regular file).
+                    rc = unsafe { close(fd) };
+                    if rc < 0 { rc = 0 - unsafe { logos_errno() }; }
+                }
+                if rc < 0 { return Poll::Ready(Result::Err(io_error_from_errno(0 - rc))); }
+                return Poll::Ready(Result::Ok(()));
+            }
+            Poll::Pending => { return Poll::Pending; }
+        }
+    }
+}
+
+impl Drop for CloseOp {
+    fn drop(&mut self) {
+        self.op.settle();
+        let still_open: bool = match self.op.take_unreturned() {
+            Some(res) => res == 0 - ECANCELED,
+            None => true,
+        };
+        if still_open && self.fd >= 0 { unsafe { close(self.fd); } }
+    }
+}
+
+let PATH_UNLINK: i32 = 0;
+let PATH_RMDIR:  i32 = 1;
+let PATH_MKDIR:  i32 = 2;
+let PATH_RENAME: i32 = 3;
+let AT_REMOVEDIR: i32 = 512;
+
+/// A future doing one operation on paths: removing a file or a directory,
+/// making a directory, renaming (IORING_OP_UNLINKAT, MKDIRAT, RENAMEAT).
+pub struct PathOp {
+    op:   IoOp,
+    kind: i32,          // PATH_*
+    a:    String,       // NUL-terminated
+    b:    String,       // rename's new path; empty otherwise
+    nul:  bool,
+    mode: u32,
+}
+
+fn path_op(kind: i32, a: &str, b: &str, mode: u32) -> PathOp {
+    return PathOp { op: io_op(), kind: kind, a: c_path(a), b: c_path(b), nul: has_nul(a) || has_nul(b),
+                    mode: mode };
+}
+
+/// Removes the file at `path` (unlink), as Rust's `fs::remove_file`.
+pub fn remove_file(path: &str) -> PathOp { return path_op(PATH_UNLINK, path, "", 0 as u32); }
+
+/// Removes the empty directory at `path` (rmdir), as Rust's `fs::remove_dir`.
+pub fn remove_dir(path: &str) -> PathOp { return path_op(PATH_RMDIR, path, "", 0 as u32); }
+
+/// Makes a directory at `path` (mode 0777 less the umask), as Rust's `fs::create_dir`.
+pub fn create_dir(path: &str) -> PathOp { return path_op(PATH_MKDIR, path, "", 511 as u32); }
+
+/// Renames `from` to `to`, replacing `to` if it exists, as Rust's `fs::rename`.
+pub fn rename(from: &str, to: &str) -> PathOp { return path_op(PATH_RENAME, from, to, 0 as u32); }
+
+impl Future for PathOp {
+    type Output = Result<(), IoError>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), IoError>> {
+        let me: &mut PathOp = unsafe { self.get_unchecked_mut() };
+        if me.nul { return Poll::Ready(Result::Err(nul_path_error())); }
+        let kind: i32 = me.kind;
+        let a: *const u8 = me.a.as_ptr();
+        let b: *const u8 = me.b.as_ptr();
+        let mode: u32 = me.mode;
+        let p: Poll<i32> = unsafe {
+            me.op.poll_op(cx, |sqe: *mut u8| {
+                unsafe {
+                    if kind == PATH_UNLINK { logos_io_uring_prep_unlinkat(sqe, a, 0); }
+                    else if kind == PATH_RMDIR { logos_io_uring_prep_unlinkat(sqe, a, AT_REMOVEDIR); }
+                    else if kind == PATH_MKDIR { logos_io_uring_prep_mkdirat(sqe, a, mode); }
+                    else { logos_io_uring_prep_renameat(sqe, a, b); }
+                }
+            })
+        };
+        match p {
+            Poll::Ready(res) => {
+                if res < 0 { return Poll::Ready(Result::Err(io_error_from_errno(0 - res))); }
+                return Poll::Ready(Result::Ok(()));
+            }
+            Poll::Pending => { return Poll::Pending; }
+        }
+    }
+}
+
+// ── Vectored reads and writes ─────────────────────────────────────────────
+
+/// One buffer of a vectored operation, as the kernel's `struct iovec`.
+pub struct Iovec {
+    base: *mut u8,
+    len:  u64,
+}
+
+fn iovecs_mut(bufs: &mut [&mut [u8]]) -> Vec<Iovec> {
+    let mut v: Vec<Iovec> = Vec::with_capacity(bufs.len());
+    let mut i: usize = 0;
+    while i < bufs.len() {
+        v.push(Iovec { base: bufs[i].as_mut_ptr(), len: bufs[i].len() as u64 });
+        i = i + 1;
+    }
+    return v;
+}
+
+fn iovecs(bufs: &[&[u8]]) -> Vec<Iovec> {
+    let mut v: Vec<Iovec> = Vec::with_capacity(bufs.len());
+    let mut i: usize = 0;
+    while i < bufs.len() {
+        v.push(Iovec { base: bufs[i].as_ptr() as *mut u8, len: bufs[i].len() as u64 });
+        i = i + 1;
+    }
+    return v;
+}
+
+/// A future reading into several borrowed buffers in order (IORING_OP_READV).
+/// It holds the `iovec` array, made when it is created.
+pub struct ReadVectoredOp<'a> {
+    op:  IoOp,
+    fd:  i32,
+    iov: Vec<Iovec>,
+    off: i64,           // -1: a socket or pipe (no offset)
+    _b:  PhantomData<&'a mut [u8]>,
+}
+
+/// Reads `f` at `offset` into `bufs`, filling each before the next: the total read.
+pub fn read_vectored_at<'a, 'b>(f: &File, bufs: &'a mut [&'b mut [u8]], offset: u64) -> ReadVectoredOp<'a> {
+    return ReadVectoredOp { op: io_op(), fd: f.raw_fd(), iov: iovecs_mut(bufs), off: offset as i64,
+                            _b: PhantomData::<&'a mut [u8]> {} };
+}
+
+/// Receives from `s` into `bufs`, filling each before the next: the total received.
+pub fn recv_vectored<'a, 'b>(s: &TcpStream, bufs: &'a mut [&'b mut [u8]]) -> ReadVectoredOp<'a> {
+    return ReadVectoredOp { op: io_op(), fd: s.raw_fd(), iov: iovecs_mut(bufs), off: 0 - 1 as i64,
+                            _b: PhantomData::<&'a mut [u8]> {} };
+}
+
+impl<'a> Future for ReadVectoredOp<'a> {
+    type Output = Result<usize, IoError>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<usize, IoError>> {
+        let me: &mut ReadVectoredOp<'a> = unsafe { self.get_unchecked_mut() };
+        let fd: i32 = me.fd;
+        let iov: *mut u8 = me.iov.as_mut_ptr() as *mut u8;
+        let nr: i32 = sqe_len(me.iov.len());
+        let off: i64 = me.off;
+        let p: Poll<i32> = unsafe {
+            me.op.poll_op(cx, |sqe: *mut u8| { unsafe { logos_io_uring_prep_readv(sqe, fd, iov, nr, off); } })
+        };
+        return p.map(|res: i32| io_count(res));
+    }
+}
+
+/// A future writing several borrowed buffers in order (IORING_OP_WRITEV).
+pub struct WriteVectoredOp<'a> {
+    op:  IoOp,
+    fd:  i32,
+    iov: Vec<Iovec>,
+    off: i64,
+    _b:  PhantomData<&'a [u8]>,
+}
+
+/// Writes `bufs` to `f` at `offset`, in order: the total written (may be short).
+pub fn write_vectored_at<'a, 'b>(f: &File, bufs: &'a [&'b [u8]], offset: u64) -> WriteVectoredOp<'a> {
+    return WriteVectoredOp { op: io_op(), fd: f.raw_fd(), iov: iovecs(bufs), off: offset as i64,
+                             _b: PhantomData::<&'a [u8]> {} };
+}
+
+/// Sends `bufs` to `s`, in order: the total sent (may be short).
+pub fn send_vectored<'a, 'b>(s: &TcpStream, bufs: &'a [&'b [u8]]) -> WriteVectoredOp<'a> {
+    return WriteVectoredOp { op: io_op(), fd: s.raw_fd(), iov: iovecs(bufs), off: 0 - 1 as i64,
+                             _b: PhantomData::<&'a [u8]> {} };
+}
+
+impl<'a> Future for WriteVectoredOp<'a> {
+    type Output = Result<usize, IoError>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<usize, IoError>> {
+        let me: &mut WriteVectoredOp<'a> = unsafe { self.get_unchecked_mut() };
+        let fd: i32 = me.fd;
+        let iov: *const u8 = me.iov.as_ptr() as *const u8;
+        let nr: i32 = sqe_len(me.iov.len());
+        let off: i64 = me.off;
+        let p: Poll<i32> = unsafe {
+            me.op.poll_op(cx, |sqe: *mut u8| { unsafe { logos_io_uring_prep_writev(sqe, fd, iov, nr, off); } })
+        };
+        return p.map(|res: i32| io_count(res));
+    }
+}
+
+// ── UDP ───────────────────────────────────────────────────────────────────
+
+/// A datagram's header, as the kernel's `struct msghdr` (LP64: glibc and Bionic).
+pub struct MsgHdr {
+    name:       *mut u8,
+    namelen:    u32,
+    _p0:        u32,
+    iov:        *mut u8,
+    iovlen:     u64,
+    control:    *mut u8,
+    controllen: u64,
+    flags:      i32,
+    _p1:        i32,
+}
+
+fn msghdr_empty() -> MsgHdr {
+    return MsgHdr { name: 0 as *mut u8, namelen: 0 as u32, _p0: 0 as u32, iov: 0 as *mut u8,
+                    iovlen: 0 as u64, control: 0 as *mut u8, controllen: 0 as u64, flags: 0, _p1: 0 };
+}
+
+/// A future receiving one datagram and its sender (IORING_OP_RECVMSG). The
+/// header points into the future, so it is filled in at the first poll, when
+/// the future is pinned.
+pub struct RecvFromOp<'a> {
+    op:   IoOp,
+    fd:   i32,
+    iov:  Iovec,
+    from: SockAddr4,
+    msg:  MsgHdr,
+    _b:   PhantomData<&'a mut [u8]>,
+}
+
+/// Receives a datagram on `s` into `buf`: its length (the rest of a longer one
+/// is dropped, as recvfrom's) and the sender's address.
+pub fn recv_from<'a>(s: &UdpSocket, buf: &'a mut [u8]) -> RecvFromOp<'a> {
+    return RecvFromOp { op: io_op(), fd: s.raw_fd(),
+                        iov: Iovec { base: buf.as_mut_ptr(), len: buf.len() as u64 },
+                        from: sockaddr4_empty(), msg: msghdr_empty(),
+                        _b: PhantomData::<&'a mut [u8]> {} };
+}
+
+impl<'a> Future for RecvFromOp<'a> {
+    type Output = Result<(usize, SockAddr4), IoError>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(usize, SockAddr4), IoError>> {
+        let me: &mut RecvFromOp<'a> = unsafe { self.get_unchecked_mut() };
+        if !me.op.is_in_flight() {
+            me.msg.name = &mut me.from as *mut SockAddr4 as *mut u8;
+            me.msg.namelen = 16 as u32;
+            me.msg.iov = &mut me.iov as *mut Iovec as *mut u8;
+            me.msg.iovlen = 1 as u64;
+        }
+        let fd: i32 = me.fd;
+        let msg: *mut u8 = &mut me.msg as *mut MsgHdr as *mut u8;
+        let p: Poll<i32> = unsafe {
+            me.op.poll_op(cx, |sqe: *mut u8| { unsafe { logos_io_uring_prep_recvmsg(sqe, fd, msg, 0); } })
+        };
+        match p {
+            Poll::Ready(res) => {
+                if res < 0 { return Poll::Ready(Result::Err(io_error_from_errno(0 - res))); }
+                return Poll::Ready(Result::Ok((res as usize, me.from)));
+            }
+            Poll::Pending => { return Poll::Pending; }
+        }
+    }
+}
+
+/// A future sending one datagram to an address (IORING_OP_SENDMSG).
+pub struct SendToOp<'a> {
+    op:  IoOp,
+    fd:  i32,
+    iov: Iovec,
+    to:  SockAddr4,
+    msg: MsgHdr,
+    _b:  PhantomData<&'a [u8]>,
+}
+
+/// Sends `buf` as one datagram from `s` to `to`: the count sent.
+pub fn send_to<'a>(s: &UdpSocket, buf: &'a [u8], to: SockAddr4) -> SendToOp<'a> {
+    return SendToOp { op: io_op(), fd: s.raw_fd(),
+                      iov: Iovec { base: buf.as_ptr() as *mut u8, len: buf.len() as u64 },
+                      to: to, msg: msghdr_empty(), _b: PhantomData::<&'a [u8]> {} };
+}
+
+impl<'a> Future for SendToOp<'a> {
+    type Output = Result<usize, IoError>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<usize, IoError>> {
+        let me: &mut SendToOp<'a> = unsafe { self.get_unchecked_mut() };
+        if !me.op.is_in_flight() {
+            me.msg.name = &mut me.to as *mut SockAddr4 as *mut u8;
+            me.msg.namelen = 16 as u32;
+            me.msg.iov = &mut me.iov as *mut Iovec as *mut u8;
+            me.msg.iovlen = 1 as u64;
+        }
+        let fd: i32 = me.fd;
+        let msg: *const u8 = &me.msg as *const MsgHdr as *const u8;
+        let p: Poll<i32> = unsafe {
+            me.op.poll_op(cx, |sqe: *mut u8| { unsafe { logos_io_uring_prep_sendmsg(sqe, fd, msg, 0); } })
+        };
+        return p.map(|res: i32| io_count(res));
+    }
+}
+
+// ── Readiness and child processes ─────────────────────────────────────────
+
+/// A future waiting until a descriptor is ready (IORING_OP_POLL_ADD, one shot).
+pub struct ReadyOp {
+    op:   IoOp,
+    fd:   i32,
+    mask: i32,
+}
+
+/// Waits until `fd` is readable, or hung up or in error (the next read says
+/// which). The descriptor is not owned: it must stay open while this waits.
+pub fn readable(fd: i32) -> ReadyOp { return ReadyOp { op: io_op(), fd: fd, mask: POLLIN }; }
+
+/// Waits until `fd` is writable, or in error.
+pub fn writable(fd: i32) -> ReadyOp { return ReadyOp { op: io_op(), fd: fd, mask: POLLOUT }; }
+
+impl Future for ReadyOp {
+    type Output = Result<(), IoError>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), IoError>> {
+        let me: &mut ReadyOp = unsafe { self.get_unchecked_mut() };
+        let fd: i32 = me.fd;
+        let mask: i32 = me.mask;
+        let p: Poll<i32> = unsafe {
+            me.op.poll_op(cx, |sqe: *mut u8| { unsafe { logos_uring_prep_poll_add(sqe, fd, mask); } })
+        };
+        match p {
+            Poll::Ready(res) => {
+                if res < 0 { return Poll::Ready(Result::Err(io_error_from_errno(0 - res))); }
+                return Poll::Ready(Result::Ok(()));
+            }
+            Poll::Pending => { return Poll::Pending; }
+        }
+    }
+}
+
+/// A future waiting for a child process to exit and reaping it, as tokio's
+/// `Child::wait`: a pidfd of the child, polled on the reactor, then waitpid.
+pub struct ChildWaitOp<'a> {
+    op:    IoOp,
+    pidfd: i32,         // -1 until the first poll finds the child running
+    child: &'a mut Child,
+}
+
+/// Waits for `c` to exit; closes its pipes, as `Child::wait` does.
+pub fn wait_child<'a>(c: &'a mut Child) -> ChildWaitOp<'a> {
+    return ChildWaitOp { op: io_op(), pidfd: 0 - 1, child: c };
+}
+
+impl<'a> Future for ChildWaitOp<'a> {
+    type Output = Result<ExitStatus, IoError>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<ExitStatus, IoError>> {
+        let me: &mut ChildWaitOp<'a> = unsafe { self.get_unchecked_mut() };
+        if me.pidfd < 0 {
+            match me.child.try_wait() {
+                Some(st) => { return Poll::Ready(Result::Ok(st)); }
+                None => {}
+            }
+            let fd: i32 = me.child.pidfd();
+            if fd < 0 {
+                return Poll::Ready(Result::Err(io_error_from_errno(unsafe { logos_errno() })));
+            }
+            me.pidfd = fd;
+        }
+        let fd: i32 = me.pidfd;
+        let p: Poll<i32> = unsafe {
+            me.op.poll_op(cx, |sqe: *mut u8| { unsafe { logos_uring_prep_poll_add(sqe, fd, POLLIN); } })
+        };
+        match p {
+            Poll::Ready(res) => {
+                if res < 0 { return Poll::Ready(Result::Err(io_error_from_errno(0 - res))); }
+                match me.child.try_wait() {
+                    Some(st) => { return Poll::Ready(Result::Ok(st)); }
+                    None => {
+                        return Poll::Ready(Result::Err(io_error_new(ErrorKind::Other,
+                            "the child's pidfd was readable but it could not be reaped")));
+                    }
+                }
+            }
+            Poll::Pending => { return Poll::Pending; }
+        }
+    }
+}
+
+impl<'a> Drop for ChildWaitOp<'a> {
+    fn drop(&mut self) {
+        self.op.settle();
+        if self.pidfd >= 0 { unsafe { close(self.pidfd); } }
     }
 }

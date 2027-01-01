@@ -1,0 +1,6 @@
+exit: 0
+stdout:
+create_dir true, again: already exists true
+created true, renamed true, old name gone true
+non-empty dir kept true, removed true, dir removed true, file gone true
+NUL path refused true

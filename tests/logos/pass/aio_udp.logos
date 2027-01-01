@@ -1,0 +1,83 @@
+// ADR 0069 R5: UDP on the reactor. A server task receives datagrams with recv_from and answers each
+// sender with send_to; two client sockets send and read the reply; a recv_from dropped while waiting
+// is cancelled and leaves its buffer untouched.
+package aio_udp;
+use logos.std.fmt;
+use logos.std.time;
+use logos.std.rt.fiber;
+use logos.std.io.net;
+use logos.std.io.aio;
+use logos.std.io.error;
+use logos.lcm.fiber;
+
+let PORT: u16 = 23480;
+
+async fn server(s: UdpSocket, n: i64) -> i64 {
+    let mut buf: [u8; 32] = [0u8; 32];
+    let mut k: i64 = 0;
+    while k < n {
+        let (len, from): (usize, SockAddr4) = match recv_from(&s, &mut buf).await {
+            Result::Ok(p) => p,
+            Result::Err(_) => { println!("recv_from failed"); return k; }
+        };
+        buf[0] = buf[0] - 32u8;                                 // capitalise the first letter
+        match send_to(&s, &buf[0..len], from).await {
+            Result::Ok(m) => { if m != len { println!("short send"); } }
+            Result::Err(_) => { println!("send_to failed"); }
+        }
+        k = k + 1;
+    }
+    k
+}
+
+async fn client(port: u16, msg: &'static str) -> bool {
+    let c: UdpSocket = udp_bind(ip4(127, 0, 0, 1), port);
+    if !c.is_valid() { println!("client bind failed"); return false; }
+    let sent: usize = send_to(&c, msg.as_bytes(), sockaddr4(ip4(127, 0, 0, 1), PORT)).await.unwrap_or(0);
+    let mut buf: [u8; 32] = [0u8; 32];
+    let (n, from): (usize, SockAddr4) = match recv_from(&c, &mut buf).await {
+        Result::Ok(p) => p,
+        Result::Err(_) => { return false; }
+    };
+    let b: &[u8] = msg.as_bytes();
+    let mut same: bool = n == b.len() && buf[0] == b[0] - 32u8;
+    let mut i: usize = 1;
+    while i < n { if buf[i] != b[i] { same = false; } i = i + 1; }
+    println!("client {}: sent {}, reply {} from port {} ip ok {}: {}", port, sent, n, from.port(),
+             from.ip() == ip4(127, 0, 0, 1), same);
+    let mut c2: UdpSocket = c;
+    c2.close();
+    same
+}
+
+async fn cancelled() -> bool {
+    let s: UdpSocket = udp_bind(ip4(127, 0, 0, 1), PORT + 10u16);
+    let mut buf: [u8; 4] = [7u8; 4];
+    let r: bool = match timeout(duration_from_millis(20), recv_from(&s, &mut buf)).await {
+        Result::Ok(_) => false,
+        Result::Err(_) => true,
+    };
+    println!("recv_from timed out {}, buffer untouched {}", r, buf[0] == 7u8 && buf[3] == 7u8);
+    let mut s2: UdpSocket = s;
+    s2.close();
+    r
+}
+
+fn main() -> i32 {
+    let s: *mut Scheduler = sched_new();
+    unsafe { sched_set_current(s); }
+    let r: *mut Reactor = unsafe { reactor_new(64) };
+    unsafe { reactor_set_current(r); }
+    let sock: UdpSocket = udp_bind(ip4(127, 0, 0, 1), PORT);
+    if !sock.is_valid() { println!("bind failed"); return 1; }
+    let srv: JoinHandle<i64> = spawn_task(server(sock, 2));
+    let _m: JoinHandle<()> = spawn_task(async move {
+        let a: bool = client(PORT + 1u16, "hello, datagram").await;
+        let b: bool = client(PORT + 2u16, "udp on the reactor").await;
+        println!("clients {} {}, server answered {}", a, b, srv.await);
+        let c: bool = cancelled().await;
+        println!("cancel {}", c);
+    });
+    unsafe { reactor_run(s, r); }
+    0
+}

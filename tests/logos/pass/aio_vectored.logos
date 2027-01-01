@@ -1,0 +1,99 @@
+// ADR 0069 R5: vectored reads and writes on the reactor. Three buffers are written to a file in one
+// writev and read back into two buffers of other sizes in one readv; over a socket pair made by
+// accept and connect, send_vectored and recv_vectored move one message split over buffers.
+package aio_vectored;
+use logos.std.fmt;
+use logos.std.rt.fiber;
+use logos.std.io.fs;
+use logos.std.io.net;
+use logos.std.io.aio;
+use logos.std.io.error;
+use logos.lcm.fiber;
+use logos.mem.string;
+
+extern fn getpid() -> i32;
+extern fn unlink(path: *const u8) -> i32;
+
+let PORT: u16 = 23474;
+
+async fn file_side(path: String) -> bool {
+    let f: File = match create_file(path.as_str()).await {
+        Result::Ok(f) => f,
+        Result::Err(_) => { println!("create failed"); return false; }
+    };
+    let a: [u8; 3] = [49u8, 50u8, 51u8];            // "123"
+    let b: [u8; 2] = [52u8, 53u8];                  // "45"
+    let c: [u8; 4] = [54u8, 55u8, 56u8, 57u8];      // "6789"
+    let parts: [&[u8]; 3] = [&a, &b, &c];
+    let w: usize = write_vectored_at(&f, &parts, 10u64).await.unwrap_or(0);
+    let mut x: [u8; 4] = [0u8; 4];
+    let mut y: [u8; 8] = [0u8; 8];
+    let r: usize = {
+        let mut into: [&mut [u8]; 2] = [&mut x, &mut y];
+        read_vectored_at(&f, &mut into, 10u64).await.unwrap_or(0)
+    };
+    println!("file: wrote {}, read {}: {} {}", w, r, x[0] == 49u8 && x[3] == 52u8,
+             y[0] == 53u8 && y[4] == 57u8 && y[5] == 0u8);
+    let _: bool = match close_file(f).await { Result::Ok(()) => true, Result::Err(_) => false };
+    w == 9 && r == 9
+}
+
+async fn sock_side(l: TcpListener) -> bool {
+    let cl: JoinHandle<bool> = spawn_task(async move {
+        let s: TcpStream = match connect(ip4(127, 0, 0, 1), PORT).await {
+            Result::Ok(s) => s,
+            Result::Err(_) => { return false; }
+        };
+        let h: &str = "head:";
+        let t: &str = "tail";
+        let parts: [&[u8]; 2] = [h.as_bytes(), t.as_bytes()];
+        let n: usize = send_vectored(&s, &parts).await.unwrap_or(0);
+        let mut s2: TcpStream = s;
+        s2.close();
+        n == 9
+    });
+    let s: TcpStream = match accept(&l).await {
+        Result::Ok(s) => s,
+        Result::Err(_) => { return false; }
+    };
+    let mut p: [u8; 5] = [0u8; 5];
+    let mut q: [u8; 16] = [0u8; 16];
+    let mut got: usize = 0;
+    while got < 9 {
+        let n: usize = if got == 0 {
+            let mut into: [&mut [u8]; 2] = [&mut p, &mut q];
+            recv_vectored(&s, &mut into).await.unwrap_or(0)
+        } else {
+            recv(&s, &mut q[got - 5..]).await.unwrap_or(0)
+        };
+        if n == 0 { break; }
+        got = got + n;
+    }
+    let sent: bool = cl.await;
+    println!("socket: sent {}, received {}: {} {}", sent, got, p[0] == 104u8 && p[4] == 58u8,
+             q[0] == 116u8 && q[3] == 108u8);
+    let mut s2: TcpStream = s;
+    s2.close();
+    got == 9
+}
+
+fn main() -> i32 {
+    let s: *mut Scheduler = sched_new();
+    unsafe { sched_set_current(s); }
+    let r: *mut Reactor = unsafe { reactor_new(64) };
+    unsafe { reactor_set_current(r); }
+    let path: String = format!("/tmp/logos_aio_vec_{}", unsafe { getpid() });
+    let l: TcpListener = tcp_listen(ip4(127, 0, 0, 1), PORT, 4);
+    if !l.is_valid() { println!("listen failed"); return 1; }
+    let fh: JoinHandle<bool> = spawn_task(file_side(path.clone()));
+    let _m: JoinHandle<()> = spawn_task(async move {
+        let a: bool = fh.await;
+        let b: bool = sock_side(l).await;
+        println!("vectored {} {}", a, b);
+    });
+    unsafe { reactor_run(s, r); }
+    let mut c: String = path.clone();
+    c.push_u8(0u8);
+    unsafe { unlink(c.as_ptr()); }
+    0
+}
