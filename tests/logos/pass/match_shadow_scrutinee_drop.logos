@@ -1,0 +1,26 @@
+// A binding that shadows the scrutinee it moves out of (`match w { Some(w) => consume(w) }`, also
+// under `if let`) left the outer `w` unmarked: the marks were made after the arm's bindings were in
+// scope, by name, so they went to the inner binding and died with the arm, and the outer `w` was
+// dropped again at its scope's end (a double drop). Found by ADR 0069 R4's task waker. Each value
+// here is dropped once, the guarded-out one at the end of its scope.
+package match_shadow_scrutinee_drop;
+use logos.std.fmt;
+struct Noisy { id: i64 }
+impl Drop for Noisy { fn drop(&mut self) { println!("drop {}", self.id); } }
+fn consume(n: Noisy) { println!("consume {}", n.id); }
+fn a() { let w: Option<Noisy> = Option::Some(Noisy { id: 1 }); if let Option::Some(x) = w { consume(x); } println!("end a"); }
+fn b() { let w: Option<Noisy> = Option::Some(Noisy { id: 2 }); match w { Option::Some(x) => { println!("keep {}", x.id); } Option::None => {} } println!("end b"); }
+fn c() { let w: Option<Noisy> = Option::Some(Noisy { id: 3 }); match w { Option::Some(x) => consume(x), Option::None => {} } println!("end c"); }
+fn d() { let w: Result<Noisy, i64> = Result::Ok(Noisy { id: 4 }); match w { Result::Ok(x) => { consume(x); } Result::Err(_) => {} } println!("end d"); }
+struct P { n: Noisy }
+fn e() { let w = P { n: Noisy { id: 5 } }; match w { P { n } => { consume(n); } } println!("end e"); }
+
+fn f() { let w: Option<Noisy> = Option::Some(Noisy { id: 6 }); if let Option::Some(w) = w { consume(w); } println!("end f"); }
+fn g() { let mut w: Option<Noisy> = Option::Some(Noisy { id: 7 }); while let Option::Some(w2) = w { consume(w2); w = Option::None; } println!("end g"); }
+fn h() { let w: Option<Noisy> = Option::Some(Noisy { id: 8 }); match w { Option::Some(w) if w.id > 100 => { consume(w); } _ => { println!("fallback"); } } println!("end h"); }
+
+impl Noisy { fn consume_self(self) { println!("consume self {}", self.id); } }
+fn i() { let w: Option<Noisy> = Option::Some(Noisy { id: 9 }); match w { Option::Some(w) => { w.consume_self(); } Option::None => {} } println!("end i"); }
+fn sink<T>(t: T) {}
+fn j<T>(t: T) { let w: Option<T> = Option::Some(t); match w { Option::Some(w) => { sink(w); } Option::None => {} } println!("end j"); }
+fn main() { a(); b(); c(); d(); e(); f(); g(); h(); i(); j(Noisy { id: 10 }); }

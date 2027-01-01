@@ -1,7 +1,7 @@
 # ADR 0069. async / .await as in Rust, at home on fibers
 
 Status: PROPOSED (User asked for async that works well with fibers, 2026-12-31; Q1-Q3 answered the same
-day, folded into D2, D4 and D5). R1, R2 and R3 are implemented (Progress, below).
+day, folded into D2, D4 and D5). R1 to R4 are implemented (Progress, below).
 
 ## Problem
 
@@ -197,3 +197,34 @@ kernel writes into freed memory.
     the layout gate checks only codegen's answer for a future; a non-generic async fn of a precompiled
     library held by value in another module needs its body there (untested).
   - Polling a completed future panics in `poll`, as rustc's; a state the body does not know traps.
+- R4, series async-exec (2026-12-31): the executor on the fiber scheduler (logos.lcm.fiber, task.logos).
+  - `spawn_task(f) -> JoinHandle<T>` puts the future on the heap as a task of this thread's executor: one
+    fiber per scheduler, spawned by the first `spawn_task` and gone when no task is left. It polls the
+    tasks ready at the start of a round, then yields to the other fibers of the thread (a task that wakes
+    itself each poll cannot starve them); with none ready it parks. `JoinHandle` is a future (so a task
+    awaits it, and a fiber waits with `get()`); dropping it detaches the task, which runs to completion,
+    as tokio's. `is_finished()`. Panics with no scheduler on the thread.
+  - A task's waker: states idle / scheduled / running / notified / done; a wake while the task runs
+    queues it again after the poll. Woken on its own thread it goes to the executor's FIFO and resumes
+    the executor fiber if that parked; woken on another worker of the pool it goes to a lock-free stack
+    of the executor and, if the executor parked, through `logos_xwake` to its thread, as `get()`'s does.
+    The executor and a remote waker race on one `idle` flag by read-modify-writes (the pair the thread
+    pool's `sleeping` flag needed in R1). A waker woken on another thread of a task whose thread is not a
+    pool worker panics: nothing could wake it.
+  - Memory: a task is counted (the handle, each waker, one reference while queued or running), in one
+    allocation with its output; the output is kept for the handle. A pending task that nothing can wake
+    any more (no waker, no handle) is freed and its future dropped, as a dropped future is.
+  - `on_fiber(g)` (D3): runs `g` on a fiber of its own, started at the first poll, and completes with its
+    value; dropping the future does not stop the fiber (its value is then dropped). A task that calls
+    fiber-blocking code directly parks the executor fiber and the thread's other tasks with it (D4).
+  - D4's warning for a blocking call off any fiber belongs to the executor without fibers (R7): on the
+    fiber scheduler every task runs on a fiber.
+  - Fixed on the way: a match or `if let` binding that shadows the scrutinee it moves out of (`match w {
+    Some(w) => consume(w) }`) double-dropped the outer `w`: its moved marks were made by name after the
+    arm's bindings were in scope, so they went to the inner binding; they are now found by the
+    variable's slot. `RawWakerVTable::new(..)` in a static was initialized at run time in the executable,
+    and a library's metacall JIT found no definition: with no `const fn` yet the table's fields are
+    public and the stdlib spells its tables as literals (constant data). The layout gate's exemption for a
+    future (R3) covers every aggregate holding one by value (the task cell). `AtomicI64::swap`.
+  - Not yet: a `JoinHandle::abort` (tokio) / cancel; `spawn_task` across threads (`submit_to`); a blocking
+    `block_on` off fibers (R7); `Send` checks on what a task captures (R6's analysis).

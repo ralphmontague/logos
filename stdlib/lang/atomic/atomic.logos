@@ -334,6 +334,10 @@ impl AtomicI64 {
                                     success: Ordering, failure: Ordering) -> bool {
         unsafe { return logos_atomic_cas64_ord(self.val.get(), expected, desired, success, failure); }
     }
+    /// Atomically replaces the value with `v`, returning the previous value.
+    pub fn swap(&self, v: i64) -> i64 {
+        unsafe { return logos_atomic_swap64(self.val.get(), v); }
+    }
 }
 
 // ── AtomicU64 ─────────────────────────────────────────────────────────────────

@@ -62,8 +62,8 @@ unsafe fn fiber_wake(p: *const u8) {
     unsafe { fiber_wake_drop(p); }
 }
 
-static FIBER_WAKER_VTABLE: RawWakerVTable = RawWakerVTable::new(
-    fiber_wake_clone, fiber_wake, fiber_wake_by_ref, fiber_wake_drop);
+static FIBER_WAKER_VTABLE: RawWakerVTable = RawWakerVTable {
+    clone: fiber_wake_clone, wake: fiber_wake, wake_by_ref: fiber_wake_by_ref, drop: fiber_wake_drop };
 
 /// Waits on the current fiber for `f`'s value: polls it, parking the fiber
 /// while it is pending. Panics off a fiber.

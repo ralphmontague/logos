@@ -121,6 +121,10 @@ pub struct Scheduler {
     stack_pool_cap: i64,
 
     sched_ctx: FiberCtx,
+
+    // The executor of async tasks on this scheduler (task.logos), 0 until the
+    // first `spawn_task`; never freed (a task's waker may outlive everything).
+    executor: i64,
 }
 
 // ── Internal queue helpers ─────────────────────────────────────────────────
@@ -222,6 +226,7 @@ pub fn sched_new() -> *mut Scheduler {
         s.sched_ctx.w4 = 0;
         s.sched_ctx.w5 = 0;
         s.sched_ctx.w6 = 0;
+        s.executor = 0;
     }
     return s;
 }

@@ -1,0 +1,508 @@
+// Logos stdlib — fiber/task: async tasks on the fiber scheduler (ADR 0069 R4, D4).
+//
+// `spawn_task(f)` puts the future `f` on the heap as a task and returns its
+// `JoinHandle`, itself a future (and so `handle.get()` on a fiber). The tasks of
+// a thread are polled by one executor fiber on that thread's scheduler: it runs
+// the ready tasks, yields to the other fibers after each round, and parks when
+// none is ready. A task stays on the thread that spawned it (shared nothing, as
+// Seastar); its waker may be woken from any thread: from another worker of the
+// pool it goes to the task's thread through a lock-free stack and `logos_xwake`.
+//
+// A task that calls fiber-blocking code parks the executor fiber, and the other
+// tasks of the thread wait with it (D4); `on_fiber(g)` is the explicit way to
+// wait for such code without that: `g` runs on a fiber of its own and the
+// returned future completes with its value. No fiber is started behind a task's
+// back.
+//
+// Memory: a task is counted (its handle, each waker, and one reference while it
+// is queued or running). A pending task that nothing can wake any more (no
+// waker, no handle) is freed, dropping its future, as a dropped future is. A
+// dropped handle detaches the task; it still runs to completion.
+
+package logos.lcm.fiber;
+
+use logos.lang.alloc;
+use logos.lang.atomic;
+use logos.lang.pin;
+use logos.lang.task;
+use logos.lang.future;
+
+// Task states. A wake moves IDLE to SCHEDULED (and queues the task) or RUNNING
+// to NOTIFIED (the executor queues it again after the poll); it leaves the
+// other states alone.
+let TS_IDLE: i32 = 0;
+let TS_SCHEDULED: i32 = 1;
+let TS_RUNNING: i32 = 2;
+let TS_NOTIFIED: i32 = 3;
+let TS_DONE: i32 = 4;
+
+// `Executor.fiber` while its fiber is spawned but has not run yet.
+let EXEC_STARTING: i64 = -1;
+
+// The task types are public only as the types of the handles' fields (the ABI
+// spec records every type a public type names); their fields are private.
+
+/// The type-erased operations of a task, one table per future type.
+pub struct TaskVTable {
+    /// Polls the future once; on completion stores the output, drops the
+    /// future and returns true.
+    poll:    fn(*mut TaskHeader, *mut Context<'_>) -> bool,
+    /// Drops what the task still holds (the future if it never completed, the
+    /// output if nobody took it) and frees it.
+    dealloc: fn(*mut TaskHeader),
+}
+
+/// What every task begins with, whatever its future.
+pub struct TaskHeader {
+    refs:       AtomicI64,
+    state:      AtomicI32,
+    lock:       AtomicI32,      // guards `join_waker` and the output's hand-off
+    next:       i64,            // *mut TaskHeader: the queue it is on
+    exec:       *mut Executor,
+    vt:         *const TaskVTable,
+    join_waker: Option<Waker>,
+    taken:      bool,           // the output went to the handle
+}
+
+/// The header and the output: all a `JoinHandle<T>` knows of a task.
+pub struct TaskHead<T> {
+    hdr: TaskHeader,
+    out: Option<T>,
+}
+
+/// A task: header, output, future, in one allocation. The future is pinned
+/// here from the first poll until it is dropped.
+pub struct TaskCell<F, T> {
+    head: TaskHead<T>,
+    fut:  F,
+}
+
+/// The tasks of one scheduler and the fiber that polls them.
+pub struct Executor {
+    sched:  *mut Scheduler,
+    thr:    i64,            // *mut Thread of the pool worker, 0 off the pool
+    fiber:  i64,            // the executor fiber; 0 none, EXEC_STARTING spawned
+    idle:   AtomicI32,      // 1 while the executor fiber is parked for work
+    head:   i64,            // local FIFO of ready tasks (this thread only)
+    tail:   i64,
+    remote: AtomicI64,      // LIFO of tasks woken from other threads
+    live:   AtomicI64,      // tasks not completed and not freed
+}
+
+fn task_lock(h: *mut TaskHeader) {
+    while !unsafe { h.lock.compare_exchange(0i32, 1i32) } {}
+}
+
+fn task_unlock(h: *mut TaskHeader) {
+    unsafe { h.lock.store(0i32); }
+}
+
+// Drops one reference; the last frees the task.
+fn task_release(h: *mut TaskHeader) {
+    if unsafe { h.refs.fetch_sub(1) } == 1 {
+        let vt: *const TaskVTable = unsafe { h.vt };
+        let free: fn(*mut TaskHeader) = unsafe { vt.dealloc };
+        free(h);
+    }
+}
+
+fn task_poll_impl<F: Future<Output = T>, T>(h: *mut TaskHeader, cx: *mut Context<'_>) -> bool {
+    let c: *mut TaskCell<F, T> = h as *mut TaskCell<F, T>;
+    let p: Pin<&mut F> = unsafe { Pin::new_unchecked(&mut (*c).fut) };
+    match p.poll(unsafe { &mut *cx }) {
+        Poll::Ready(v) => {
+            unsafe { logos.lang.ptr::drop_in_place(&mut (*c).fut as *mut F); }
+            task_lock(h);
+            unsafe {
+                (*c).head.out = Option::Some(v);
+                h.state.store(TS_DONE);
+            }
+            let w: Option<Waker> = unsafe { h.join_waker.take() };
+            task_unlock(h);
+            match w { Option::Some(w) => { w.wake(); } Option::None => {} }
+            true
+        }
+        Poll::Pending => false,
+    }
+}
+
+fn task_dealloc_impl<F: Future<Output = T>, T>(h: *mut TaskHeader) {
+    let c: *mut TaskCell<F, T> = h as *mut TaskCell<F, T>;
+    unsafe {
+        if h.state.load() != TS_DONE {
+            logos.lang.ptr::drop_in_place(&mut (*c).fut as *mut F);
+            let e: *mut Executor = h.exec;
+            e.live.fetch_sub(1);
+        }
+        logos.lang.ptr::drop_in_place(&mut (*c).head.out as *mut Option<T>);
+        logos.lang.ptr::drop_in_place(&mut h.join_waker as *mut Option<Waker>);
+        dealloc(c as *mut u8, Layout::new::<TaskCell<F, T>>());
+    }
+}
+
+fn task_vtable<F: Future<Output = T>, T>() -> TaskVTable {
+    TaskVTable { poll: task_poll_impl::<F, T>, dealloc: task_dealloc_impl::<F, T> }
+}
+
+// ── Queues ────────────────────────────────────────────────────────────────
+
+fn local_push(e: *mut Executor, h: *mut TaskHeader) {
+    unsafe {
+        h.next = 0;
+        if e.tail == 0 { e.head = h as i64; } else { let t: *mut TaskHeader = e.tail as *mut TaskHeader; t.next = h as i64; }
+        e.tail = h as i64;
+    }
+}
+
+fn local_pop(e: *mut Executor) -> *mut TaskHeader {
+    unsafe {
+        let h: *mut TaskHeader = e.head as *mut TaskHeader;
+        if h == 0 as *mut TaskHeader { return h; }
+        e.head = h.next;
+        if e.head == 0 { e.tail = 0; }
+        h.next = 0;
+        h
+    }
+}
+
+fn remote_push(e: *mut Executor, h: *mut TaskHeader) {
+    loop {
+        let top: i64 = unsafe { e.remote.load() };
+        unsafe { h.next = top; }
+        if unsafe { e.remote.compare_exchange(top, h as i64) } { return; }
+    }
+}
+
+// Moves the tasks woken from other threads to the local FIFO, oldest first.
+fn remote_drain(e: *mut Executor) {
+    let mut top: i64 = unsafe { e.remote.swap(0) };
+    let mut rev: i64 = 0;
+    while top != 0 {
+        let h: *mut TaskHeader = top as *mut TaskHeader;
+        top = unsafe { h.next };
+        unsafe { h.next = rev; }
+        rev = h as i64;
+    }
+    while rev != 0 {
+        let h: *mut TaskHeader = rev as *mut TaskHeader;
+        rev = unsafe { h.next };
+        local_push(e, h);
+    }
+}
+
+// Queues a task that holds its queued reference, from any thread, and wakes
+// the executor fiber if it is parked for work.
+fn schedule(h: *mut TaskHeader) {
+    let e: *mut Executor = unsafe { h.exec };
+    let here: *mut Scheduler = unsafe { logos_sched_get() } as *mut Scheduler;
+    if here == unsafe { e.sched } {
+        local_push(e, h);
+        if unsafe { e.idle.swap(0i32) } == 1i32 {
+            unsafe { sched_enqueue(e.sched, e.fiber); }
+        }
+        return;
+    }
+    let thr: i64 = unsafe { e.thr };
+    let hook: i64 = unsafe { logos_xwake_get() };
+    if thr == 0 || hook == 0 {
+        logos.lang.panic::panic("a task's waker woken on another thread, but the task's thread is not a worker of a thread pool: nothing can wake it (ADR 0069 R4)");
+    }
+    remote_push(e, h);
+    if unsafe { e.idle.swap(0i32) } == 1i32 {
+        let xwake: fn(i64, i64) -> () = unsafe { hook as fn(i64, i64) -> () };
+        xwake(thr, unsafe { e.fiber });
+    }
+}
+
+// ── The task's waker ──────────────────────────────────────────────────────
+
+unsafe fn task_waker_clone(p: *const u8) -> RawWaker {
+    let h: *mut TaskHeader = p as *mut TaskHeader;
+    unsafe { h.refs.fetch_add(1); }
+    RawWaker::new(p, &TASK_WAKER_VTABLE)
+}
+
+unsafe fn task_waker_wake_by_ref(p: *const u8) {
+    let h: *mut TaskHeader = p as *mut TaskHeader;
+    loop {
+        let s: i32 = unsafe { h.state.load() };
+        if s == TS_IDLE {
+            if unsafe { h.state.compare_exchange(TS_IDLE, TS_SCHEDULED) } {
+                unsafe { h.refs.fetch_add(1); }   // the queued reference
+                schedule(h);
+                return;
+            }
+        } else if s == TS_RUNNING {
+            if unsafe { h.state.compare_exchange(TS_RUNNING, TS_NOTIFIED) } { return; }
+        } else {
+            return;   // queued already, or completed
+        }
+    }
+}
+
+unsafe fn task_waker_drop(p: *const u8) {
+    task_release(p as *mut TaskHeader);
+}
+
+unsafe fn task_waker_wake(p: *const u8) {
+    unsafe { task_waker_wake_by_ref(p); }
+    task_release(p as *mut TaskHeader);
+}
+
+static TASK_WAKER_VTABLE: RawWakerVTable = RawWakerVTable {
+    clone: task_waker_clone, wake: task_waker_wake, wake_by_ref: task_waker_wake_by_ref, drop: task_waker_drop };
+
+// ── The executor fiber ────────────────────────────────────────────────────
+
+// Polls a queued task once; it arrives with its queued reference.
+fn run_task(h: *mut TaskHeader) {
+    unsafe { h.state.store(TS_RUNNING); }
+    let done: bool = {
+        unsafe { h.refs.fetch_add(1); }   // the waker, dropped at the block's end
+        let waker: Waker = unsafe { Waker::from_raw(RawWaker::new(h as *const u8, &TASK_WAKER_VTABLE)) };
+        let mut cx: Context<'_> = Context::from_waker(&waker);
+        let vt: *const TaskVTable = unsafe { h.vt };
+        let poll: fn(*mut TaskHeader, *mut Context<'_>) -> bool = unsafe { vt.poll };
+        poll(h, &mut cx as *mut Context<'_>)
+    };
+    if done {
+        let e: *mut Executor = unsafe { h.exec };
+        unsafe { e.live.fetch_sub(1); }
+        task_release(h);
+        return;
+    }
+    if unsafe { h.state.compare_exchange(TS_RUNNING, TS_IDLE) } {
+        task_release(h);   // waits for a waker now
+        return;
+    }
+    // Woken during its poll: queued again, keeping its queued reference.
+    unsafe { h.state.store(TS_SCHEDULED); }
+    local_push(unsafe { h.exec }, h);
+}
+
+fn executor_main(arg: i64) {
+    let e: *mut Executor = arg as *mut Executor;
+    unsafe { e.fiber = current_fiber(); }
+    loop {
+        remote_drain(e);
+        if unsafe { e.head } != 0 {
+            // One round: the tasks ready now. Those woken during it wait for the
+            // next round, after the other fibers of the thread have run.
+            let last: i64 = unsafe { e.tail };
+            loop {
+                let h: *mut TaskHeader = local_pop(e);
+                run_task(h);
+                if h as i64 == last || unsafe { e.head } == 0 { break; }
+            }
+            yield_fiber();
+            continue;
+        }
+        if unsafe { e.live.load() } == 0 {
+            unsafe { e.fiber = 0; }
+            return;
+        }
+        // Park for work. A waker that sees `idle` set takes it back and resumes
+        // this fiber once; one that queued work before `idle` was set is seen
+        // by the check below.
+        let _: i32 = unsafe { e.idle.swap(1i32) };
+        if unsafe { e.remote.load() } != 0 || unsafe { e.head } != 0 {
+            if unsafe { e.idle.swap(0i32) } == 1i32 { continue; }
+        }
+        park_fiber();
+    }
+}
+
+fn executor_here() -> *mut Executor {
+    let s: *mut Scheduler = unsafe { logos_sched_get() } as *mut Scheduler;
+    if s == 0 as *mut Scheduler {
+        logos.lang.panic::panic("`spawn_task` with no fiber scheduler on this thread: tasks run on the scheduler's executor fiber (ADR 0069 D4)");
+    }
+    let mut e: *mut Executor = unsafe { s.executor } as *mut Executor;
+    if e == 0 as *mut Executor {
+        e = unsafe { alloc(Layout::new::<Executor>()) } as *mut Executor;
+        unsafe {
+            logos.lang.ptr::write(e, Executor {
+                sched: s,
+                thr: logos_thread_get() as i64,
+                fiber: 0,
+                idle: atomic_i32_new(0),
+                head: 0,
+                tail: 0,
+                remote: atomic_i64_new(0),
+                live: atomic_i64_new(0),
+            });
+            s.executor = e as i64;
+        }
+    }
+    if unsafe { e.fiber } == 0 {
+        unsafe { e.fiber = EXEC_STARTING; }
+        spawn(executor_main, e as i64);
+    }
+    e
+}
+
+// ── Public API ────────────────────────────────────────────────────────────
+
+/// A spawned task's handle: a future of the task's output. Dropping it
+/// detaches the task, which still runs to completion.
+pub struct JoinHandle<T> {
+    head: *mut TaskHead<T>,
+}
+
+unsafe impl<T: Send> Send for JoinHandle<T> {}
+
+/// Spawns `f` as a task on this thread's executor (ADR 0069 D4): it is polled
+/// by the scheduler's executor fiber, from the next time the scheduler runs it.
+/// Panics with no fiber scheduler on this thread.
+pub fn spawn_task<F: Future<Output = T>, T>(f: F) -> JoinHandle<T> {
+    let e: *mut Executor = executor_here();
+    let c: *mut TaskCell<F, T> = unsafe { alloc(Layout::new::<TaskCell<F, T>>()) } as *mut TaskCell<F, T>;
+    let vt: *mut TaskVTable = unsafe { alloc(Layout::new::<TaskVTable>()) } as *mut TaskVTable;
+    unsafe {
+        logos.lang.ptr::write(vt, task_vtable::<F, T>());
+        logos.lang.ptr::write(c, TaskCell {
+            head: TaskHead {
+                hdr: TaskHeader {
+                    refs: atomic_i64_new(2),   // the handle, the queued reference
+                    state: atomic_i32_new(TS_SCHEDULED),
+                    lock: atomic_i32_new(0),
+                    next: 0,
+                    exec: e,
+                    vt: vt as *const TaskVTable,
+                    join_waker: Option::None,
+                    taken: false,
+                },
+                out: Option::None,
+            },
+            fut: f,
+        });
+        e.live.fetch_add(1);
+    }
+    let h: *mut TaskHeader = c as *mut TaskHeader;
+    schedule(h);
+    JoinHandle { head: c as *mut TaskHead<T> }
+}
+
+impl<T> JoinHandle<T> {
+    /// True once the task has completed (its output may be taken already).
+    pub fn is_finished(&self) -> bool {
+        let h: *mut TaskHeader = self.head as *mut TaskHeader;
+        let s: i32 = unsafe { h.state.load() };
+        s == TS_DONE
+    }
+}
+
+impl<T> Future for JoinHandle<T> {
+    type Output = T;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
+        let hd: *mut TaskHead<T> = self.get_mut().head;
+        let h: *mut TaskHeader = hd as *mut TaskHeader;
+        task_lock(h);
+        if unsafe { h.state.load() } == TS_DONE {
+            if unsafe { h.taken } {
+                task_unlock(h);
+                logos.lang.panic::panic("`JoinHandle` polled after it returned the task's output");
+            }
+            unsafe { h.taken = true; }
+            let v: Option<T> = unsafe { (*hd).out.take() };
+            task_unlock(h);
+            return Poll::Ready(v.unwrap());
+        }
+        unsafe { h.join_waker = Option::Some(cx.waker().clone()); }
+        task_unlock(h);
+        Poll::Pending
+    }
+}
+
+impl<T> Drop for JoinHandle<T> {
+    fn drop(&mut self) {
+        task_release(self.head as *mut TaskHeader);
+    }
+}
+
+// ── on_fiber ──────────────────────────────────────────────────────────────
+
+pub struct OnFiberState<G, T> {
+    g:       Option<G>,
+    out:     Option<T>,
+    waker:   Option<Waker>,
+    done:    bool,
+    started: bool,
+    refs:    i64,   // the future, and the fiber while it runs: one thread
+}
+
+/// The future `on_fiber` returns. It stays on the thread that polls it.
+pub struct OnFiber<G, T> {
+    st: *mut OnFiberState<G, T>,
+}
+
+fn on_fiber_release<G, T>(st: *mut OnFiberState<G, T>) {
+    unsafe {
+        st.refs = st.refs - 1;
+        if st.refs == 0 {
+            logos.lang.ptr::drop_in_place(st);
+            dealloc(st as *mut u8, Layout::new::<OnFiberState<G, T>>());
+        }
+    }
+}
+
+fn on_fiber_entry<G: FnOnce() -> T, T>(arg: i64) {
+    let st: *mut OnFiberState<G, T> = arg as *mut OnFiberState<G, T>;
+    let g: G = unsafe { st.g.take() }.unwrap();
+    let v: T = g();
+    unsafe {
+        st.out = Option::Some(v);
+        st.done = true;
+    }
+    let w: Option<Waker> = unsafe { st.waker.take() };
+    match w { Option::Some(w) => { w.wake(); } Option::None => {} }
+    on_fiber_release(st);
+}
+
+/// Runs `g` on a fiber of its own, started at the first poll, and completes
+/// with its value (ADR 0069 D3): how a task waits for fiber-blocking code
+/// without parking the executor fiber and the other tasks with it. Dropping the
+/// future does not stop the fiber; its value is then dropped. Polling panics
+/// with no fiber scheduler on the thread.
+pub fn on_fiber<G: FnOnce() -> T, T>(g: G) -> OnFiber<G, T> {
+    let st: *mut OnFiberState<G, T> = unsafe { alloc(Layout::new::<OnFiberState<G, T>>()) } as *mut OnFiberState<G, T>;
+    unsafe {
+        logos.lang.ptr::write(st, OnFiberState {
+            g: Option::Some(g), out: Option::None, waker: Option::None,
+            done: false, started: false, refs: 1,
+        });
+    }
+    OnFiber { st: st }
+}
+
+impl<G: FnOnce() -> T, T> Future for OnFiber<G, T> {
+    type Output = T;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
+        let st: *mut OnFiberState<G, T> = self.get_mut().st;
+        if !unsafe { st.started } {
+            if unsafe { logos_sched_get() } as i64 == 0 {
+                logos.lang.panic::panic("`on_fiber` polled with no fiber scheduler on this thread (ADR 0069 D3)");
+            }
+            unsafe {
+                st.started = true;
+                st.refs = st.refs + 1;
+            }
+            spawn(on_fiber_entry::<G, T>, st as i64);
+        }
+        if unsafe { st.done } {
+            let v: Option<T> = unsafe { st.out.take() };
+            match v {
+                Option::Some(v) => return Poll::Ready(v),
+                Option::None => logos.lang.panic::panic("`on_fiber` future polled after it returned its value"),
+            }
+        }
+        unsafe { st.waker = Option::Some(cx.waker().clone()); }
+        Poll::Pending
+    }
+}
+
+impl<G, T> Drop for OnFiber<G, T> {
+    fn drop(&mut self) {
+        on_fiber_release(self.st);
+    }
+}

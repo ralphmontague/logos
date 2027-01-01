@@ -24195,11 +24195,18 @@ lir::LExprPtr SemaChecker::lower_closure_expr(TinyMapView node) {
             for (auto& r : body_returns)
                 if (r.type && !has_infer_var_(r.type)) { infer_unify_(inferred, r.type); break; }
         if (inferred) inferred = zonk_(inferred);
-        // An async body with no return that names a type ends in `()`: its
-        // cancel path's `return coroutine_cancel()` (ADR 0069 R3) is `()` too, as
-        // rustc unifies every return with the one return type.
+        // An async body that falls off its end (no tail, no final `return`) and
+        // has no return that names a type is `()`: its cancel path's `return
+        // coroutine_cancel()` (ADR 0069 R3) is `()` too, as rustc unifies every
+        // return with the one return type.
+        const bool falls_off = [&] {
+            if (body.empty()) return true;
+            auto br = stmt_ref_of(body.back());
+            return !br || br.kind() != lir_schema::stmt::Code::Return;
+        }();
         if (const auto ho = hir_origin_(node);
-            !inferred && (ho == hir::Origin::AsyncBlock || ho == hir::Origin::AsyncFn)) {
+            (!inferred || (falls_off && has_infer_var_(inferred))) &&
+            (ho == hir::Origin::AsyncBlock || ho == hir::Origin::AsyncFn)) {
             bool any_concrete = false;
             for (auto& r : body_returns)
                 if (r.type && !has_infer_var_(r.type) && TypeRef(r.type).kind() != LogosType::Kind::Never &&

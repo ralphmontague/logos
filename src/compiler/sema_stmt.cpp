@@ -8580,6 +8580,19 @@ void SemaChecker::mark_match_scrutinee_moved(const lir::LExprPtr& scrut,
                                               TypeRef scrut_type,
                                               lir_view::PatRef pat, bool variant_exact) {
     namespace ec = lir_schema::expr;
+    // The scrutinee variable's key NOW. The marks are made after the arm's
+    // bindings are in scope, and a binding that shadows the scrutinee (`match w
+    // { Some(w) => .. }`) has moved the outer one to its hidden key: marking the
+    // spelled name marked the inner binding, whose records die with the arm, and
+    // the outer `w` was dropped again at its scope's end. Found by its slot.
+    auto var_key = [&](lir_view::EVarRefView v) {
+        const uint32_t slot = v.var_slot();
+        if (slot != 0xFFFFFFFFu)
+            for (size_t fi = scope_.size(); fi-- > 0;)
+                for (auto& [k, info] : scope_[fi].vars)
+                    if (info.slot == slot) return k;
+        return std::string(v.name());
+    };
     // The scrutinee may be a plain VAR (`match o`) or a PLACE — a struct field
     // (`match s.o`) / tuple element (`match a.1`) / an element behind an index
     // or a deref. Enum value-repr makes the payload INLINE in the parent's
@@ -8754,7 +8767,7 @@ void SemaChecker::mark_match_scrutinee_moved(const lir::LExprPtr& scrut,
             lir_view::is_place_expr(expr_ref_of(scrut))) {
             std::string base =
                 expr_ref_of(scrut).kind() == ec::Code::VarRef
-                    ? std::string(lir_view::EVarRefView{expr_ref_of(scrut)}.name())
+                    ? var_key(lir_view::EVarRefView{expr_ref_of(scrut)})
                     : move_path_of(expr_ref_of(scrut));
             const bool is_arr = TypeRef(scrut_type).kind() == LogosType::Kind::Array;
             lir_view::PatSliceView sv{pat};
@@ -8813,7 +8826,7 @@ void SemaChecker::mark_match_scrutinee_moved(const lir::LExprPtr& scrut,
             for (auto& n : names) if (n.size() > 1 && n[0] == '_' && n[1] == '_') synth = true;
             if (!synth && tys.size() == names.size()) {
                 std::string base = expr_ref_of(scrut).kind() == ec::Code::VarRef
-                    ? std::string(lir_view::EVarRefView{expr_ref_of(scrut)}.name())
+                    ? var_key(lir_view::EVarRefView{expr_ref_of(scrut)})
                     : move_path_of(expr_ref_of(scrut));
                 if (!base.empty()) {
                     std::vector<std::string> leaves;
@@ -8841,7 +8854,7 @@ void SemaChecker::mark_match_scrutinee_moved(const lir::LExprPtr& scrut,
         }
     }
     if (expr_ref_of(scrut).kind() == ec::Code::VarRef)
-        mark_moved(std::string(lir_view::EVarRefView{expr_ref_of(scrut)}.name()));
+        mark_moved(var_key(lir_view::EVarRefView{expr_ref_of(scrut)}));
     else
         mark_moved_expr(expr_ref_of(scrut));
 }

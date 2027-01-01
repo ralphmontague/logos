@@ -169,6 +169,10 @@ stdlib/lang/writ/objdata.logos	WritObjectData	-
 stdlib/lang/writ/row.logos	RowBuf	-
 stdlib/lcm/canon/idl.logos	Served	-
 stdlib/lcm/rt/fiber/get.logos	FiberWake	-
+stdlib/lcm/rt/fiber/task.logos	Executor	-
+stdlib/lcm/rt/fiber/task.logos	TaskCell	-
+stdlib/lcm/rt/fiber/task.logos	TaskHead	-
+stdlib/lcm/rt/fiber/task.logos	TaskHeader	-
 stdlib/mem/bt/memstore.logos	CtrInstance	-
 stdlib/mem/bt/memstore.logos	MemorySnapshot	-
 stdlib/mem/bt/memstore.logos	SnapDesc	-
@@ -188,6 +192,13 @@ stdlib/std/rt/fiber/thread.logos	Thread	-
 # its reference count and sets `notified` through a shared pointer, so its atomic
 # fields are written through shared access by design. Only ever reached through
 # `*mut FiberWake`; no `&FiberWake` parameter exists. No axis.
+#
+# — `Executor`, `TaskHeader`, `TaskHead`, `TaskCell` (logos.lcm.fiber, ADR 0069 R4)
+# APPEAR here. REVIEWED and intended. A task's header and its executor are shared
+# with wakers on any thread: the reference count, the task state, the join lock and
+# the executor's remote stack, `idle` flag and live count are atomics written through
+# shared access by design. Reached through raw pointers only (the handle and the
+# waker data hold `*mut`); no `&TaskHeader` / `&Executor` parameter exists. No axis.
 #
 # — `SpscRing`, `Thread` (std.rt.fiber.thread) APPEAR here (series async-core).
 # REVIEWED and intended. The inbox indices and the worker's `sleeping` flag became
