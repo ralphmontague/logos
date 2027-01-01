@@ -601,8 +601,8 @@ impl Future for PathOp {
 
 // ── Vectored reads and writes ─────────────────────────────────────────────
 
-// `struct iovec`.
-struct Iovec {
+/// One buffer of a vectored operation, as the kernel's `struct iovec`.
+pub struct Iovec {
     base: *mut u8,
     len:  u64,
 }
@@ -702,8 +702,8 @@ impl<'a> Future for WriteVectoredOp<'a> {
 
 // ── UDP ───────────────────────────────────────────────────────────────────
 
-// `struct msghdr` (LP64: glibc and Bionic).
-struct MsgHdr {
+/// A datagram's header, as the kernel's `struct msghdr` (LP64: glibc and Bionic).
+pub struct MsgHdr {
     name:       *mut u8,
     namelen:    u32,
     _p0:        u32,
