@@ -1,5 +1,6 @@
 // Logos project — https://github.com/victor-smirnov/logos
 
+#include <logos/core/thread_stack.hpp>
 #include <mutex>
 #include <logos/compiler/op_lang_items.hpp>
 #include "target.hpp"
@@ -2527,6 +2528,17 @@ lir::LExprPtr SemaChecker::lower_cast(TinyMapView expr) {
 // inner node_line_ updates remain in effect *during* lowering for sub-expr
 // diagnostics; only the post-return value is restored.
 lir::LExprPtr SemaChecker::lower_expr(TinyMapView expr) {
+    // The hub of the recursion over an expression's tree, whose depth the text decides
+    // (`1 + 1 + .. + 1` is a left-deep tree the parser reads in a loop). Past a quarter of
+    // the thread's stack (logosc runs on a large one, main.cpp) the expression is refused,
+    // once; the rest of the stack is for the passes after sema, which run only on what
+    // sema accepted.
+    if (logos::thread_stack_past(1, 4)) {
+        if (!nested_too_deep_reported_)
+            error("expression nested too deeply: its tree recurses past a quarter of the compiler's stack");
+        nested_too_deep_reported_ = true;
+        return error_expr();
+    }
     // An operand resolves its own names by scope, not under its parent's head pin
     // — nor under its parent call's package path (`p.q::f(T::m(x))`: `T::m` is
     // not looked up in `p.q`; the path names the callee's package only).

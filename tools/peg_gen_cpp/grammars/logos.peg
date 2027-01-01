@@ -15,6 +15,12 @@
     // logosc's metaprogram paths address AST nodes by flat offsets into the first chunk
     // (View::offset refuses a node past it).
     arena_initial: "64M"
+    // The rules run on a heap frame stack; a parse's frames may hold 64 MiB, some 8000
+    // levels of nesting. What the parser admits, sema and the passes after it walk
+    // recursively on logosc's large stack (main.cpp; sema refuses past a quarter of it),
+    // so this limit is part of what keeps a deep text an error rather than a crash
+    // (tests/logos/deep_nesting_gate.sh).
+    frame_limit: "64M"
 }
 
 // Packrat-memoized rules: the expression precedence ladder and types are

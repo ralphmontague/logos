@@ -486,6 +486,7 @@ private:
             else if (k == "prefix")    meta.put(ast::GPREFIX,   ref).get();
             else if (k == "quiet")     meta.put(ast::QUIET,     ref).get();
             else if (k == "arena_initial") meta.put(ast::ARENA_INITIAL, ref).get();
+            else if (k == "frame_limit") meta.put(ast::FRAME_LIMIT, ref).get();
             else if (k == "mode") {
                 if (unquote(val.text) != "ast" && unquote(val.text) != "value")
                     error(val, "mode is \"ast\" (the default) or \"value\"");

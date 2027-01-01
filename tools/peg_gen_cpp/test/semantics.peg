@@ -1,11 +1,12 @@
 // peg_gen_cpp_semantics: run-time PEG semantics of a generated C++ parser
 // (test/semantics_test.cpp). Each rule exercises one behaviour.
 %meta { name: "sem" namespace: "sem" output: "sem_parser" }
-%export { plus_null nullable_tail zero_width }
+%export { plus_null nullable_tail zero_width nest nest_or_flat memo_nest }
 // IDENT and SRC_LINE: the C++ backend's lexer and node builder assume both.
-%tokens { A = "a"  B = "b"  C = "c"  IDENT = /[a-zA-Z_][a-zA-Z0-9_]*/  %skip = /[ \t\r\n]+/ }
+%tokens { A = "a"  B = "b"  C = "c"  LP = "("  RP = ")"  PLUS = "+"  IDENT = /[a-zA-Z_][a-zA-Z0-9_]*/  %skip = /[ \t\r\n]+/ }
 %fields { CODE = 0  VALUE = 1  SRC_LINE = 2 }
-%nodes { DONE = 1 }
+%nodes { DONE = 1  NEST = 2  FLAT = 3  ADD = 4 }
+%memo { memo_nest }
 %rules {
     // `(A B)` has no action, so each iteration's value is null: `+` counts the
     // iterations, not the non-null values.
@@ -18,4 +19,16 @@
 
     // `(&A)*` matches zero-width: the repetition must stop, not loop forever.
     zero_width <- (&A)* A => { CODE: DONE }
+
+    // The rules below recurse once per parenthesis. They run on the heap frame stack
+    // (logos/writ/peg_frames.hpp): the system stack stays flat, and past the frame
+    // limit the parse fails as nested too deeply.
+    nest <- LP nest RP => { CODE: NEST, VALUE: $2 } / A => { CODE: DONE }
+    // Past the limit no other alternative is tried: the second one would read any
+    // nesting flat, as a run of parentheses around `a`.
+    nest_or_flat <- LP nest_or_flat RP => { CODE: NEST, VALUE: $2 } / A => { CODE: DONE }
+                  / LP+ A RP+ => { CODE: FLAT }
+    // A memoized recursive rule (a cache hit needs no frame), with a fold tail.
+    memo_nest <- memo_atom (PLUS memo_atom => { CODE: ADD, VALUE: $0 })*
+    memo_atom <- LP memo_nest RP / A => { CODE: DONE }
 }
