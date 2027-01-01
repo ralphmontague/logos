@@ -2996,6 +2996,20 @@ mlir::Value MLIRGenImpl::gen_expr_kind(lir_view::ECallView v, TypeRef ret_logos_
                 suffix.compare(0, name.size(), name) == 0 &&
                 suffix.compare(name.size(), 4, "__g_") == 0);
     };
+    // ADR 0069 R3: an async body's resume and await point (logos.lang.future).
+    {
+        // `logos.lang.future$<name>`, a mono instance's `__g__…` / `__f__…` after it.
+        auto future_intr = [&](std::string_view name) {
+            const std::string full = std::string("logos.lang.future$") + std::string(name);
+            const auto at = callee.find(full);
+            if (at == std::string::npos || (at != 0 && callee[at - 1] != '.')) return false;
+            const auto end = at + full.size();
+            return end == callee.size() || callee.compare(end, 2, "__") == 0;
+        };
+        if (future_intr("coroutine_resume")) return gen_coro_resume_(arg_les, ret_logos_type);
+        if (future_intr("coroutine_suspend")) return gen_coro_suspend_();
+        if (future_intr("coroutine_drop")) return gen_coro_drop_(arg_les);
+    }
     if (is_wrapping_intr("wrapping_add") || is_wrapping_intr("wrapping_sub") || is_wrapping_intr("wrapping_mul")) {
         std::string_view base_op =
             is_wrapping_intr("wrapping_add") ? "wrapping_add" :

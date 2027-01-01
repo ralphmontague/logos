@@ -1,0 +1,69 @@
+// ADR 0069 R3: the captures of an async block are the future's. Not started, dropping the future
+// drops them; run, its body drops them at its end. A `move` block that reads only a Copy field of
+// a binding captures the field, not the binding (RFC 2229, as rustc), which then drops with its
+// scope. An async fn that builds a Vec across awaits returns it.
+package async_capture_drops;
+use logos.std.fmt;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.pin.Pin;
+use logos.lang.future.Future;
+use logos.mem.collections.vec.Vec;
+
+struct YieldOnce { v: i64, done: bool }
+impl Future for YieldOnce {
+    type Output = i64;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<i64> {
+        let this: &mut YieldOnce = unsafe { self.get_unchecked_mut() };
+        if this.done { Poll::Ready(this.v) } else { this.done = true; Poll::Pending }
+    }
+}
+fn yield_once(v: i64) -> YieldOnce { YieldOnce { v: v, done: false } }
+
+struct Noisy { id: i64 }
+impl Drop for Noisy { fn drop(&mut self) { println!("drop {}", self.id); } }
+
+fn poll_once<F: Future>(f: Pin<&mut F>) -> bool {
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(&w);
+    match f.poll(&mut cx) { Poll::Ready(_) => true, Poll::Pending => false }
+}
+
+fn block_on<F: Future>(f: F) -> F::Output {
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(&w);
+    let mut f: F = f;
+    loop {
+        let p = unsafe { Pin::new_unchecked(&mut f) };
+        match p.poll(&mut cx) { Poll::Ready(v) => return v, Poll::Pending => {} }
+    }
+}
+
+async fn make_vec(n: i64) -> Vec<i64> {
+    let mut v: Vec<i64> = Vec::new();
+    let mut i = 0;
+    while i < n { v.push(yield_once(i).await); i = i + 1; }
+    v
+}
+
+fn main() {
+    {
+        let a = Noisy { id: 1 };
+        let f = async move { println!("never {}", a.id); };
+        println!("unpolled");
+    }   // drop 1 (state 0: the captures)
+    {
+        let b = Noisy { id: 2 };
+        let f = async move { let t = yield_once(1).await; println!("ran {} {}", b.id, t); };
+        block_on(f);
+        println!("after completion");
+    }   // b dropped once, at the body's end
+    {
+        let c = Noisy { id: 3 };
+        let mut f = async move { let t = yield_once(1).await; println!("resumed {} {}", c.id, t); };
+        let p = unsafe { Pin::new_unchecked(&mut f) };
+        println!("first poll ready {}", poll_once(p));
+        println!("dropping mid-way");
+    }   // suspended: not dropped yet (R3 Progress)
+    let v = block_on(make_vec(4));
+    println!("vec {} {}", v.len(), v[3]);
+}

@@ -115,6 +115,7 @@ mlir::OwningOpRef<mlir::ModuleOp> MLIRGenImpl::generate(const LProgram& prog) {
     attach_target_data_layout(mod);
 
     prog_   = &prog;
+    coro_mod_ = mod;
     link_name_cache_.clear();
     str_fat_globals_.clear();   // one module per generate(): its literal globals are its own
     mirror_ = prog.mirror_table.get();
@@ -305,6 +306,13 @@ mlir::OwningOpRef<mlir::ModuleOp> MLIRGenImpl::generate(const LProgram& prog) {
             return nullptr;
         }
     pt.tick("pass0 register_struct");
+    // ADR 0069 R3: an async body's future is laid out when its body is generated,
+    // after the functions are declared (below). A type registered before then with
+    // a future inside it by value was sized without the future's frame.
+    if (coro_early_answered_) {
+        user_error_("an enum or union holding an async body's future by value is not supported yet (ADR 0069 R3)");
+        coro_early_answered_ = false;
+    }
 
     for (auto& tav : prog.type_aliases)  // Stage E: TypeAliasView over the Writ mirror
         type_aliases_[std::string(tav.name())] =
@@ -415,6 +423,15 @@ mlir::OwningOpRef<mlir::ModuleOp> MLIRGenImpl::generate(const LProgram& prog) {
     for (auto& sd : prog.structs) sd.each_method(declare);
     for (auto& fn : prog.functions) declare(fn);
     pt.tick("pass1 forward_declare");
+
+    // Pass 1a (ADR 0069 R3): lay out every async body's future — generate its
+    // resume function — now that every function it calls is declared, and
+    // before a vtable or a body asks the future's size.
+    coro_early_ = false;
+    coro_early_answered_ = false;
+    for (auto& sd : prog.structs)
+        if (TypeRef coro_f = coro_closure_of_def_(sd)) coro_ensure_(coro_f);
+    pt.tick("pass1a async bodies");
 
     // Pass 1b: emit vtable globals for trait impls (&dyn Trait support).
     emit_trait_vtables(mod, prog);
@@ -803,6 +820,8 @@ mlir::OwningOpRef<mlir::ModuleOp> MLIRGenImpl::generate(const LProgram& prog) {
             " the failure, never the measurement\n",
             main_source_.c_str());
     }
+
+    if (user_errors_) return nullptr;   // reported as they were found (user_error_)
 
     if (mlir::failed(mlir::verify(mod))) {
         // The module goes to a FILE, not to stderr. Dumping it inline buries

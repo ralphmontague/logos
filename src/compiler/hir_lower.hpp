@@ -110,8 +110,9 @@ public:
     // position). `stmt` says whether `node` itself sits in statement position.
     // `async_fn`: `node` is an `async fn`'s body, lowered as `async move { node }` whose
     // closure returns `async_ret` (the fn's written return type; null: `()`), ADR 0069 R2.
+    // `async_params`: the async fn's PARAMS, each moved into the body whole (ADR 0069 R3).
     writ::AnyVal lower_body(writ::AnyVal node, bool stmt = false, bool fragment = false,
-                            bool async_fn = false, writ::AnyVal async_ret = {});
+                            bool async_fn = false, writ::AnyVal async_ret = {}, writ::AnyVal async_params = {});
 
     // A node code (with its shape) that must not reach sema once its body went
     // through lower_body — the surface-code gate asks this.

@@ -1,0 +1,102 @@
+// ADR 0069 R3: what lives across an await point lives in the future's frame: locals that own
+// (dropped at the body's end, in reverse order), a borrow of a local, a call's arguments
+// evaluated before an await in a later one, `?` after `.await`, a generic async fn, an async
+// method through `&self`, an async block that borrows, nested async blocks, and a future moved
+// before its first poll.
+package async_locals_across_await;
+use logos.std.fmt;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.pin.Pin;
+use logos.lang.future.Future;
+use logos.mem.collections.vec.Vec;
+use logos.mem.string.String;
+
+struct YieldOnce { v: i64, done: bool }
+impl Future for YieldOnce {
+    type Output = i64;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<i64> {
+        let this: &mut YieldOnce = unsafe { self.get_unchecked_mut() };
+        if this.done { Poll::Ready(this.v) } else { this.done = true; Poll::Pending }
+    }
+}
+fn yield_once(v: i64) -> YieldOnce { YieldOnce { v: v, done: false } }
+
+struct Noisy { id: i64 }
+impl Drop for Noisy { fn drop(&mut self) { println!("drop {}", self.id); } }
+
+fn block_on<F: Future>(f: F) -> F::Output {
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(&w);
+    let mut f: F = f;
+    loop {
+        let p = unsafe { Pin::new_unchecked(&mut f) };
+        match p.poll(&mut cx) { Poll::Ready(v) => return v, Poll::Pending => {} }
+    }
+}
+
+async fn drops() -> i64 {
+    let a = Noisy { id: 1 };
+    let x = yield_once(10).await;
+    let b = Noisy { id: 2 };
+    let y = yield_once(20).await;
+    println!("body end {}", a.id + b.id);
+    x + y
+}
+
+async fn borrows() -> usize {
+    let mut v: Vec<i64> = Vec::new();
+    v.push(1); v.push(2);
+    let r = &v;
+    yield_once(0).await;
+    let n = r.len();
+    v.push(3);
+    n + v.len()
+}
+
+fn add3(a: i64, b: i64, c: i64) -> i64 { a * 100 + b * 10 + c }
+
+async fn args() -> i64 {
+    let one = 1;
+    add3(one, yield_once(2).await, yield_once(3).await)
+}
+
+async fn tryit(ok: bool) -> Result<i64, String> {
+    let v = yield_once(5).await;
+    let r: Result<i64, String> = if ok { Ok(v) } else { Err(String::from("bad")) };
+    let w = r?;
+    Ok(w + yield_once(1).await)
+}
+
+async fn generic<T: Copy>(t: T, n: i64) -> T {
+    yield_once(n).await;
+    t
+}
+
+struct Acc { base: i64 }
+impl Acc {
+    async fn add(&self, x: i64) -> i64 { self.base + yield_once(x).await }
+}
+
+fn main() {
+    println!("drops {}", block_on(drops()));
+    println!("borrows {}", block_on(borrows()));
+    println!("args {}", block_on(args()));
+    match block_on(tryit(true)) { Ok(v) => println!("try ok {}", v), Err(e) => println!("try err {}", e) }
+    match block_on(tryit(false)) { Ok(v) => println!("try ok {}", v), Err(e) => println!("try err {}", e) }
+    println!("generic {} {}", block_on(generic(3.5f64, 1)), block_on(generic(true, 2)));
+    let acc = Acc { base: 40 };
+    println!("method {}", block_on(acc.add(2)));
+    let s = String::from("hello");
+    let by_ref = async { let n = yield_once(1).await; s.len() as i64 + n };
+    println!("by ref {}", block_on(by_ref));
+    println!("still {}", s);
+    let nested = async move {
+        let inner = async { yield_once(4).await * 2 };
+        inner.await + 1
+    };
+    println!("nested {}", block_on(nested));
+    let f = drops();
+    let g = f;   // moved before the first poll
+    println!("moved {}", block_on(g));
+    println!("size {}", logos.lang.mem::size_of::<YieldOnce>());
+}

@@ -422,8 +422,12 @@ fi
 # call without its type argument or without its (name, arity) literals. mlir_gen_expr.cpp 25 -> 29.
 #, added (ADR 0060 R7, `type_of_val`): the `typeof_val` intercept reports a `Type` struct with no
 # layout or no field `d`. mlir_gen_expr.cpp 29 -> 31.
+#, added (ADR 0069 R3, the coroutine transform): mlir_gen_coro.cpp reports an async body with no body
+# function or no literal, a frame not laid out by generating the body, a body transformed twice or without
+# a body, and an alloca of no constant count (0 -> 6).
 REPORT_PIN=$(cat <<'REPORTS'
 mlir_gen.cpp 8
+mlir_gen_coro.cpp 6
 mlir_gen_dyn.cpp 10
 mlir_gen_expr.cpp 31
 mlir_gen_fn.cpp 1

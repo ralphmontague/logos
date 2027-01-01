@@ -1,0 +1,36 @@
+// ADR 0069 R2 / R3: the program R2 type-checked and refused at the coroutine transform now runs.
+// Every kind of `.await`: an async fn's, an async block's, a generic one's, a method's through
+// `&self`, `?` after `.await`.
+package async_fn_typed_runs;
+use logos.std.fmt;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.pin.Pin;
+use logos.lang.future.Future;
+struct S { v: i64 }
+impl S {
+    async fn get(&self) -> i64 { self.v }
+}
+async fn id<T>(t: T) -> T { t }
+async fn parse(ok: bool) -> Result<i64, String> {
+    if ok { Ok(1) } else { Err(String::from("no")) }
+}
+async fn all() -> Result<i64, String> {
+    let s = S { v: 4 };
+    let a: i64 = s.get().await;
+    let b: i64 = async { a + 1 }.await;
+    let c: i64 = id(b).await;
+    let d: i64 = parse(true).await?;
+    Ok(a + b + c + d)
+}
+fn block_on<F: Future>(f: F) -> F::Output {
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(&w);
+    let mut f: F = f;
+    loop {
+        let p = unsafe { Pin::new_unchecked(&mut f) };
+        match p.poll(&mut cx) { Poll::Ready(v) => return v, Poll::Pending => {} }
+    }
+}
+fn main() {
+    match block_on(all()) { Ok(v) => println!("all {}", v), Err(e) => println!("err {}", e) }
+}

@@ -11418,7 +11418,7 @@ private:
     // the pass's to see (hir_lower.hpp).
     // `async_fn` / `async_ret`: an `async fn`'s body and its written return type (ADR 0069 R2).
     writ::TinyMapView hir_body_(writ::AnyVal body, bool fragment = true, bool async_fn = false,
-                                writ::AnyVal async_ret = {}) {
+                                writ::AnyVal async_ret = {}, writ::AnyVal async_params = {}) {
         hir_.set_file(file_);
         hir_.set_lang_paths([this](std::string_view l) -> std::string {
             const LangItem* li = lang_item(l);
@@ -11462,7 +11462,7 @@ private:
             if (enter) hir_block_scopes_.push_back(std::make_unique<BlockItemScope>(*this, b, std::string(), false, false));
             else hir_block_scopes_.pop_back();
         });
-        writ::AnyVal core = hir_.lower_body(body, /*stmt=*/false, fragment, async_fn, async_ret);
+        writ::AnyVal core = hir_.lower_body(body, /*stmt=*/false, fragment, async_fn, async_ret, async_params);
         hir_report_();
         return map_of(core);
     }
@@ -11483,7 +11483,8 @@ private:
         using namespace sema_detail;
         const bool async_fn = fn_node_is_async_(node);
         return hir_body_(node.get(la::BODY.code), /*fragment=*/false, async_fn,
-                         async_fn && node.has_key(la::RET_TYPE) ? node.get(la::RET_TYPE.code) : writ::AnyVal{});
+                         async_fn && node.has_key(la::RET_TYPE) ? node.get(la::RET_TYPE.code) : writ::AnyVal{},
+                         async_fn && node.has_key(la::PARAMS) ? node.get(la::PARAMS.code) : writ::AnyVal{});
     }
     // A bound on the lang-item trait `lang` (no arguments), by identity: a user's
     // homonym in scope does not capture it. Empty trait_name when it is not declared.
@@ -11498,8 +11499,6 @@ private:
     }
     // ADR 0069 R2: an async block (the HIR's ASYNC_BLOCK over its closure) typed as an
     // opaque `impl Future<Output = R>`; refused until the coroutine transform (R3).
-    lir::LExprPtr lower_async_block_(writ::TinyMapView node);
-    uint32_t async_block_counter_ = 0;
     static bool lookup_type_by_name_prim_(std::string_view n) { return is_builtin_type_name(n); }
     // ADR 0030 Q1: the written name of a nominal impl target (`pkg.path.S` →
     // `S`). `denoted`: the item a qualified path or a renamed import names, as

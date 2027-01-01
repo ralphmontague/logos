@@ -1,0 +1,18 @@
+ready false
+drop at first await
+drop 101
+drop 10
+drop 2
+drop 1
+--
+drop 101
+drop 1
+drop at second await
+drop 102
+drop 10
+drop 2
+--
+drop unstarted
+drop 1
+drop 2
+end

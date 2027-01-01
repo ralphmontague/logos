@@ -2204,7 +2204,51 @@ private:
     mlir::Value gen_expr_kind(lir_view::ETupleLitView v, TypeRef type);
     mlir::Value gen_expr_kind(lir_view::ETupleIndexView v, TypeRef type);
     mlir::Value gen_expr_kind(lir_view::EClosureBoxView v, TypeRef type);
-    mlir::Value gen_closure(lir_view::EClosureBoxView v, TypeRef);
+    // `body_only`: emit the literal's body function and nothing at the site (ADR 0069 R3:
+    // an async body generated where its future's size is first asked).
+    mlir::Value gen_closure(lir_view::EClosureBoxView v, TypeRef, bool body_only = false);
+
+    // ── ADR 0069 R3: the coroutine transform (mlir_gen_coro.cpp) ──
+    // An async body is the closure `|__task_context: ResumeTy| -> R` that the lang
+    // `AsyncBlock<F>` holds as its first field; after mono, codegen turns its body
+    // function into the future's resume function: a switch over the state on entry,
+    // each await point (a `coroutine_suspend` call) a return with the state set and a
+    // resume block, every local and every SSA value live across an await point in the
+    // frame, which the future's LLVM type carries after its declared fields.
+    mlir::ModuleOp coro_mod_;
+    bool coro_early_ = true;            // before pass 1a: no body can be generated yet
+    bool coro_early_answered_ = false;  // a layout was answered without a frame meanwhile
+    mlir::Value    coro_cx_arg_;                    // the resume context, while an async body is lowered
+    std::unordered_set<std::string> coro_active_;   // bodies being generated (a cycle: E0733)
+    std::unordered_set<std::string> coro_recursive_; // bodies found in a cycle (reported once)
+    // A user-facing error found in codegen (not a malfunction): printed as an
+    // `error:` and the compile fails (ADR 0069 R3's E0733: the future's layout
+    // is codegen's).
+    mutable size_t user_errors_ = 0;
+    void user_error_(const std::string& m) const {
+        ++user_errors_;
+        std::fprintf(stderr, "%s: error: %s\n", main_source_.c_str(), m.c_str());
+    }
+    void coro_recursion_(TypeRef closure_t);
+    // F of `AsyncBlock<F>` (a closure type), else null.
+    TypeRef coro_closure_of_(TypeRef t);
+    // The same from a registered struct definition (an AsyncBlock instance).
+    TypeRef coro_closure_of_def_(lir_view::StructView sd);
+    // Whether the closure body function is an async body (its one parameter the lang ResumeTy).
+    bool coro_body_(lir_view::FunctionView cfn);
+    // The frame type of the async body `closure_t` (identified; its body set by the transform).
+    mlir::LLVM::LLVMStructType coro_frame_type_(TypeRef closure_t);
+    // Lay out the future of `closure_t` now if it is not yet: generate its body function.
+    bool coro_ensure_(TypeRef closure_t);
+    bool coro_begin_(TypeRef closure_t);
+    void coro_end_(TypeRef closure_t);
+    bool coro_transform_(mlir::LLVM::LLVMFuncOp fn, TypeRef closure_t, mlir::LLVM::LLVMStructType env_ty);
+    // The intrinsics: `coroutine_resume(&mut AsyncBlock<F>, ResumeTy) -> R` calls the
+    // resume function; `coroutine_suspend(cx) -> ResumeTy` marks an await point.
+    mlir::Value gen_coro_resume_(const std::vector<lir_view::ExprRef>& args, TypeRef ret);
+    mlir::Value gen_coro_suspend_();
+    // `coroutine_drop(&mut AsyncBlock<F>)`: the resume function with a null context.
+    mlir::Value gen_coro_drop_(const std::vector<lir_view::ExprRef>& args);
     mlir::Value gen_expr_kind(lir_view::EClosureCallView v, TypeRef type);
     mlir::Value gen_expr_kind(lir_view::EFnPtrCallView v, TypeRef type);
     mlir::Value gen_expr_kind(lir_view::ESliceLitView v, TypeRef);

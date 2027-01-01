@@ -1,7 +1,7 @@
 # ADR 0069. async / .await as in Rust, at home on fibers
 
 Status: PROPOSED (User asked for async that works well with fibers, 2026-12-31; Q1-Q3 answered the same
-day, folded into D2, D4 and D5). R1 and R2 are implemented (Progress, below).
+day, folded into D2, D4 and D5). R1, R2 and R3 are implemented (Progress, below).
 
 ## Problem
 
@@ -155,3 +155,45 @@ kernel writes into freed memory.
     rvalue in a `match` scrutinee (`Future::poll(Pin::new(&mut opaque), cx)`) is not lowered through the
     bound; `.await` on a non-future says `IntoFuture` is not implemented rather than rustc's "is not a
     future".
+- R3, series async-coro (2026-12-31): the coroutine transform; async code runs.
+  - Where (R0's open question): after mono, in codegen, on the CFG of the async body's closure function,
+    before LLVM — where every type is concrete and the control flow is explicit, as rustc's transform
+    runs on MIR. Not LLVM's coroutine intrinsics (D2). The future is the lang struct
+    `AsyncBlock<F> { body: AsyncBody<F>, state: u32 }` (logos.lang.future) over the body closure F the
+    HIR builds (`AsyncBlock::new(|mut __task_context: ResumeTy| -> R { B })`); codegen appends the
+    frame to its LLVM type after the declared fields. `Future::poll` is ordinary Logos code calling the
+    intrinsic `coroutine_resume`, which codegen expands into a call of the body's resume function with
+    the future as the closure's `self` (the env is the future's first field, at offset 0).
+  - The transform (mlir_gen_coro.cpp): a new entry block switches on the state (0 the start, 3 + k the
+    block after the k-th await point, anything else traps); each await point (`coroutine_suspend`, the
+    HIR's yield) stores its state and returns, the rest of its block resuming; each return stores
+    state 1; every alloca of the body moves into the frame, and every SSA value whose definition no
+    longer dominates a use (live across an await point) is stored to a frame slot after its definition
+    and loaded before the use (a constant, or an address computed from the arguments alone, is computed
+    again instead). A body without an await point keeps its locals on the stack. The frame is one
+    struct, its size known once the body is generated; codegen generates every async body right after
+    declaring the functions (its callees are then declared) and before vtables and bodies ask its size,
+    and on demand when one future's frame holds another's (a cycle is E0733: recursion needs boxing).
+  - Drop: the body is an FnOnce body (its captures are dropped at its end, the ones it moved excepted);
+    not started, dropping the future drops the captures; suspended, `Drop` resumes the body with a null
+    context (`coroutine_drop`), and each await point leaves on it as a `return` does (`if
+    coroutine_cancelled(cx) { return coroutine_cancel(); }`, the HIR's), so sema's drop elaboration drops
+    what is live there in the order a return would; returned, nothing. An `async fn`'s parameters are
+    moved into the body whole (`let p = p;` first, as rustc), so the future owns them even when the body
+    reads only a Copy field of one (RFC 2229 would capture the field).
+  - Pin: locals and the awaited futures live in the future, which is pinned once polled; a borrow
+    across an await point is a pointer into it.
+  - The async block's type is no longer an opaque `impl Future<Output = R>` (R2) but `AsyncBlock<F>`, whose
+    `Future` impl gives the same bound; an async fn stays the RPIT over it. An async body whose returns
+    name no type and whose tail is `()` has `()` returns (the cancel path's `return coroutine_cancel()`),
+    as rustc unifies every return with the one return type.
+  - The layout gate: sema's and mono's engines size `AsyncBlock<F>` from its declared fields, codegen
+    with the frame; for a future only codegen's answer is checked against `llvm::DataLayout`.
+  - Not done yet (R3 follow-ups): an enum or union holding a future by value (`Option<F>` of an async
+    block's future) is refused — codegen lays enums out before it can generate async bodies; every local
+    is in the frame, not only those live across an await point, and states do not share storage (rustc
+    overlaps them); an async fn's pattern parameters and a by-value `self` are not moved into the body
+    whole; a future's size in a const context (sema's and mono's engines) does not count its frame, and
+    the layout gate checks only codegen's answer for a future; a non-generic async fn of a precompiled
+    library held by value in another module needs its body there (untested).
+  - Polling a completed future panics in `poll`, as rustc's; a state the body does not know traps.

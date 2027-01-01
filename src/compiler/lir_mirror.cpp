@@ -2760,6 +2760,7 @@ lir_view::FunctionView lir_emit_closure_body_fn(lir::LProgram& prog, lir_view::E
     f.block(dk::BODY, v.body());
     auto fv = f.view<lir_view::FunctionView>();
     prog.closure_bodies.push_back(fv);
+    if (auto b = v.body()) prog.closure_box_by_body[b.addr()] = box;
     return fv;
 }
 } // namespace logos::compiler

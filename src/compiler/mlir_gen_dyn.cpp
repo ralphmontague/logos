@@ -1669,9 +1669,12 @@ mlir::Value MLIRGenImpl::gen_fn_object_call_(lir_view::EClosureCallView v, TypeR
     return result;
 }
 
-mlir::Value MLIRGenImpl::gen_closure(lir_view::EClosureBoxView v, TypeRef closure_t) {
+mlir::Value MLIRGenImpl::gen_closure(lir_view::EClosureBoxView v, TypeRef closure_t, bool body_only) {
     DebugScopeSuspend _dbg(this);  // -g: closure body is its own function, not the caller's scope
-    auto parent_mod = builder_.getBlock()->getParent()->getParentOfType<mlir::ModuleOp>();
+    // ADR 0069 R3: an async body's future may be laid out (its body generated)
+    // where no function is being lowered; the module is then the generator's.
+    auto parent_mod = builder_.getBlock() ? builder_.getBlock()->getParent()->getParentOfType<mlir::ModuleOp>()
+                                          : coro_mod_;
     auto save_pt = builder_.saveInsertionPoint();
 
     // ADR 0029 S3.1: the literal's body is a function of the program; its
@@ -1821,7 +1824,7 @@ mlir::Value MLIRGenImpl::gen_closure(lir_view::EClosureBoxView v, TypeRef closur
     // available_externally parent it is available_externally too: the archive that
     // defines the parent defines it.
     bool parent_ae = false;
-    mlir::Operation* parent = builder_.getBlock()->getParentOp();
+    mlir::Operation* parent = builder_.getBlock() ? builder_.getBlock()->getParentOp() : nullptr;
     while (parent && !llvm::isa<mlir::func::FuncOp, mlir::LLVM::LLVMFuncOp>(parent)) parent = parent->getParentOp();
     if (auto lf = llvm::dyn_cast_or_null<mlir::LLVM::LLVMFuncOp>(parent))
         parent_ae = lf.getLinkage() == mlir::LLVM::Linkage::AvailableExternally;
@@ -1830,6 +1833,10 @@ mlir::Value MLIRGenImpl::gen_closure(lir_view::EClosureBoxView v, TypeRef closur
     FnSig sig = fn_sig(param_types, ret_t, /*leading_ptrs=*/1);
     auto fn = closure_body_decl_(closure_t, sig);
     if (!fn) return nullptr;
+    // ADR 0069 R3: an async body is its future's resume function (the
+    // coroutine transform below); `self` is the future, its env at offset 0.
+    const bool coro = coro_body_(cfn);
+    if (fn.isExternal() && coro && !coro_begin_(closure_t)) return nullptr;
     if (fn.isExternal()) {
         fn.setLinkage(parent_ae ? mlir::LLVM::Linkage::AvailableExternally : mlir::LLVM::Linkage::WeakODR);
         auto* entry = fn.addEntryBlock(builder_);
@@ -1927,6 +1934,11 @@ mlir::Value MLIRGenImpl::gen_closure(lir_view::EClosureBoxView v, TypeRef closur
 
         // Bind params (argument 0 is self).
         bind_closure_params(entry, sig);
+        // The context an await point resumes with is the resume call's argument.
+        auto saved_coro_cx = coro_cx_arg_;
+        coro_cx_arg_ = {};
+        if (coro && !sig.arg_of_param.empty() && sig.arg_of_param[0] >= 0)
+            coro_cx_arg_ = entry->getArgument(unsigned(sig.arg_of_param[0]));
 
         bool saved_in_llvm = in_llvm_func_;
         in_llvm_func_ = true;
@@ -1942,13 +1954,25 @@ mlir::Value MLIRGenImpl::gen_closure(lir_view::EClosureBoxView v, TypeRef closur
         in_llvm_func_ = saved_in_llvm;
         closure_once_sym_ = saved_once_sym;
         closure_once_env_ = saved_once_self;
+        coro_cx_arg_ = saved_coro_cx;
+        if (coro && !coro_transform_(fn, closure_t, self_struct)) {
+            restore_var_scope(saved_vars);
+            cur_ret_type_       = saved_ret;
+            loop_stack_         = saved_loop_stack;
+            cur_entry_block_    = saved_entry_block;
+            coro_end_(closure_t);
+            builder_.restoreInsertionPoint(save_pt);
+            return nullptr;
+        }
 
         restore_var_scope(saved_vars);
         cur_ret_type_       = saved_ret;
         loop_stack_         = saved_loop_stack;
         cur_entry_block_    = saved_entry_block;
+        if (coro) coro_end_(closure_t);
     }
     builder_.restoreInsertionPoint(save_pt);
+    if (body_only) return nullptr;   // the caller asks the frame whether it was laid out
 
     // At the creation site: the struct, each field from its SOURCE — a binding
     // of the creating scope, or a projection of an enclosing closure body's

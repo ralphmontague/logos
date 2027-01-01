@@ -1,0 +1,9 @@
+unpolled
+drop 1
+ran 2 1
+after completion
+drop 2
+first poll ready false
+dropping mid-way
+drop 3
+vec 4 3

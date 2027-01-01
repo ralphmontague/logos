@@ -421,6 +421,9 @@ bool MLIRGenImpl::register_struct(lir_view::StructView sd) {
         info.fields.push_back({f.name, ft, uint32_t(info.fields.size()), fsname, {}, false});
         field_types.push_back(ft);
     }
+    // ADR 0069 R3: an async body's future carries its frame after the declared
+    // fields (no field names it; the coroutine transform sets its body).
+    if (TypeRef coro_f = coro_closure_of_def_(sd)) field_types.push_back(coro_frame_type_(coro_f));
     // §6.1: union layout per Rust `items.union.common-storage` —
     // size = max(field sizes), align = max(field aligns). LLVM body
     // = `{ <max-aligned field type>, [pad x i8] }` so the struct's
@@ -514,8 +517,18 @@ MLIRGenImpl::Layout MLIRGenImpl::struct_def_layout(
     std::vector<lay::L> ml;
     ml.reserve(sv_fields.size());
     for (auto f : sv_fields) ml.push_back(aggregate_member_layout(f.type(lo_pool), seen));
+    // ADR 0069 R3: an async body's future, and after its fields its frame, whose
+    // size is known once the body is generated (now, if it was not).
+    if (TypeRef coro_f = coro_closure_of_def_(sv)) {
+        // Before the functions are declared (mlir_gen.cpp, pass 1a) the body
+        // cannot be generated: the answer is the future without its frame, a
+        // lower bound (a declaration's `dereferenceable`, a zero-width test).
+        auto frame = coro_frame_type_(coro_f);
+        if (!frame.isInitialized() && coro_early_) coro_early_answered_ = true;
+        else if (coro_ensure_(coro_f)) ml.push_back({mlir_abi_size(frame), mlir_abi_align(frame)});
+    }
     auto ans = lay::aggregate_layout(
-        lay::agg_shape(sv.repr_transparent(), sv.is_union(), sv_fields.size()), ml);
+        lay::agg_shape(sv.repr_transparent(), sv.is_union(), ml.size()), ml);
     if (layout_ledger_open_)
         lay::record("layout_of", lay::type_key(sv.pkg(), sv.name()), ans);
     return { ans.layout.size, ans.layout.align };
@@ -1597,6 +1610,11 @@ void MLIRGenImpl::verify_layout_engines() {
     const bool canary_b = canary && std::strcmp(canary, "mlir_abi_size") == 0;
     const bool canary_a = canary && std::strcmp(canary, "layout_of") == 0;
 
+    // ADR 0069 R3: an async body's future, whose frame only codegen lays out:
+    // mono and sema size its declared fields (they are never asked its size for a
+    // place that is written), so only codegen's answer is checked against the
+    // backend for it.
+    std::unordered_set<std::string> coro_keys;
     for (const StructInfo* info : infos) {
         auto st = info->llvm_type;
         if (!st || (st.isIdentified() && !st.isInitialized())) continue;
@@ -1652,6 +1670,7 @@ void MLIRGenImpl::verify_layout_engines() {
         // keeps the `union` cell of the matrix non-empty.
         std::unordered_set<std::string> seen;
         Layout a = struct_def_layout(dit->second, seen);
+        if (coro_closure_of_def_(dit->second)) coro_keys.insert(info->name);
         if (dit->second.is_union()) continue;
         // An unsized struct has no static size: `layout_of` (the sized PREFIX) and the LLVM stand-in
         // aggregate answer different questions. Any field, not only the tail: a `#[self_describing]`
@@ -1786,6 +1805,9 @@ void MLIRGenImpl::verify_layout_engines() {
         };
         take(layout::ledger());
         if (auto* u = layout::unit_records()) take(u->ledger);
+        for (auto& key : coro_keys)
+            if (auto it = by_key.find(key); it != by_key.end())
+                std::erase_if(it->second, [](const auto& kv) { return kv.first != "layout_of"; });
         for (auto& [key, ans] : by_key) {
             auto tit = truth.find(key);
             const bool has_truth = tit != truth.end();

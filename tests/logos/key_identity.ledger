@@ -877,7 +877,10 @@ sema_impl.hpp	current_type_bounds_	D	2	std::string(TypeRef(t).type_var_name())
 # signature and an async block's type are minted as `impl Future<Output = R>` (sema_collect.cpp, sema_expr.cpp): the
 # ASSOCIATED TYPE of the trait `lang_trait_bound_("future_trait")` names by lang-item identity; no entity is resolved
 # by the string.
-#ARGSCAN emplace_back 5 02ac057b
+#, series async-coro: emplace_back 5 -> 4, the async block's opaque `impl Future<Output = R>` (sema_expr.cpp) is
+# gone: an async block is the lang struct `AsyncBlock<F>` over its body closure (ADR 0069 R3); the async fn's
+# signature keeps its `Output = R`.
+#ARGSCAN emplace_back 4 e33ff42d
 # 2026-09-26: count() 9 -> 10: lower_impl_block's default-method loop saves `current_type_params_.count("Self")` to
 #   restore it after each default — `Self` is the type-parameter slot's own name, the same key the struct-method
 #   save/restore in the same file already reads; no entity is resolved by it.
