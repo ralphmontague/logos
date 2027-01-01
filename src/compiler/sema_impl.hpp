@@ -11969,6 +11969,7 @@ private:
         if (!trait_ret || !impl_ret || d > 24) return;
         using K = LogosType::Kind;
         if (trait_ret.kind() == K::TypeVar && std::string_view(trait_ret.struct_name()).starts_with("impl#")) {
+            // KEY-IDENTITY: the trait opaque type's key `impl#<qualified method>#n` (make_opaque_), not a name.
             auto dit = opaque_defs_.find(std::string(trait_ret.struct_name()));
             if (dit == opaque_defs_.end()) return;
             SemaSubst ps;
@@ -11983,7 +11984,7 @@ private:
             // The impl's own `impl Trait` answers a bound on the same trait by its written arguments and
             // associated types (`impl Future<Output = i64>` does not meet `Future<Output = i32>`).
             bool mismatch = false, assoc_mismatch = false;   // rustc: E0277, or E0271 for an associated type
-            if (own_opaque)
+            if (own_opaque)   // KEY-IDENTITY: the impl opaque type's key (make_opaque_), not a name.
                 if (auto iit = opaque_defs_.find(std::string(impl_ret.struct_name())); iit != opaque_defs_.end())
                     for (auto& want : tp.bounds)
                         for (auto& have : iit->second.bounds) {
@@ -12008,6 +12009,7 @@ private:
                     }
                     return r;
                 };
+                // KEY-IDENTITY: the impl opaque type's key (make_opaque_), as above.
                 error(std::format("{} is `{}` in the impl, but the trait declares `{}` ({})", what,
                                   shown(opaque_defs_[std::string(impl_ret.struct_name())].bounds), shown(tp.bounds),
                                   assoc_mismatch ? "E0271" : "E0277"));

@@ -823,6 +823,10 @@ sema_impl.hpp	opaque_defs_	D	1	std::string(t.struct_name())
 #, ADR 0058 R1: an opaque alias (`type X = impl B`) is keyed `impl#<package-qualified alias>#i`
 # (make_opaque_); tait_written_ret_ and lower_fn read its definition and its hidden type by that key.
 sema_impl.hpp	opaque_defs_	D	1	std::string(ret.struct_name())
+#, ADR 0069 R6 (series async-trait): check_rpitit_impl_ reads the trait method's opaque result and the impl
+# method's own opaque result by the same key `impl#<qualified defining fn>#n`, to compare their bounds.
+sema_impl.hpp	opaque_defs_	D	1	std::string(trait_ret.struct_name())
+sema_impl.hpp	opaque_defs_	D	2	std::string(impl_ret.struct_name())
 sema_impl.hpp	tait_defs_	D	1	std::string(ret.struct_name())
 sema_decl.cpp	tait_rec_	D	1	std::string(tait_uses[0].struct_name())
 #, ADR 0058 R2: tait_reveal_ reads the hidden type of an alias the item defines by the same key.
@@ -880,7 +884,10 @@ sema_impl.hpp	current_type_bounds_	D	2	std::string(TypeRef(t).type_var_name())
 #, series async-coro: emplace_back 5 -> 4, the async block's opaque `impl Future<Output = R>` (sema_expr.cpp) is
 # gone: an async block is the lang struct `AsyncBlock<F>` over its body closure (ADR 0069 R3); the async fn's
 # signature keeps its `Output = R`.
-#ARGSCAN emplace_back 4 e33ff42d
+#, series async-trait: emplace_back 4 -> 5, `assoc_eqs.emplace_back("Output", ..)` where a trait's `async fn`
+# is declared as `impl Future<Output = R>` (sema_collect.cpp): the ASSOCIATED TYPE of the trait
+# `lang_trait_bound_("future_trait")` names by lang-item identity; no entity is resolved by the string.
+#ARGSCAN emplace_back 5 02ac057b
 # 2026-09-26: count() 9 -> 10: lower_impl_block's default-method loop saves `current_type_params_.count("Self")` to
 #   restore it after each default — `Self` is the type-parameter slot's own name, the same key the struct-method
 #   save/restore in the same file already reads; no entity is resolved by it.
