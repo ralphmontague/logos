@@ -1,0 +1,8 @@
+// ADR 0069 R3: an enum holding an async body's future by value is laid out before the future is
+// (codegen sizes enums first): refused until R3 lays such enums out after the futures.
+package async_future_in_enum_refused;
+async fn one() -> i64 { 1 }
+fn main() {
+    let o = Option::Some(one());
+    match o { Option::Some(_f) => {}, Option::None => {} }
+}

@@ -1,0 +1,18 @@
+body end 3
+drop 2
+drop 1
+drops 30
+borrows 5
+args 123
+try ok 6
+try err bad
+generic 3.5 true
+method 42
+by ref 6
+still hello
+nested 9
+body end 3
+drop 2
+drop 1
+moved 30
+size 16

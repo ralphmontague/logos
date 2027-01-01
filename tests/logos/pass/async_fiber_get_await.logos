@@ -1,0 +1,59 @@
+// ADR 0069 R3 with D3: a fiber waits with `get()` on an async fn whose awaits pend until another
+// fiber sets a value and wakes the waker the future kept: the consumer parks at each one.
+package async_fiber_get_await;
+use logos.std.fmt;
+use logos.lang.pin;
+use logos.lang.task;
+use logos.lang.future;
+use logos.lcm.fiber;
+
+// Shared between a producer fiber and the futures a consumer awaits.
+struct Cell { value: i64, ready: bool, waker: Option<Waker> }
+struct WaitCell { c: *mut Cell }
+impl Future for WaitCell {
+    type Output = i64;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<i64> {
+        let c: *mut Cell = self.get_mut().c;
+        if unsafe { c.ready } { unsafe { c.ready = false; } return Poll::Ready(unsafe { c.value }); }
+        unsafe { c.waker = Option::Some(cx.waker().clone()); }
+        Poll::Pending
+    }
+}
+
+async fn sum_three(c: *mut Cell) -> i64 {
+    let a = WaitCell { c: c }.await;
+    println!("got {}", a);
+    let b = WaitCell { c: c }.await;
+    println!("got {}", b);
+    let d = WaitCell { c: c }.await;
+    a + b + d
+}
+
+fn consumer(arg: i64) {
+    let c: *mut Cell = arg as *mut Cell;
+    let r = sum_three(c).get();
+    println!("sum {}", r);
+}
+fn producer(arg: i64) {
+    let c: *mut Cell = arg as *mut Cell;
+    let mut i: i64 = 1;
+    while i <= 3 {
+        yield_fiber();
+        unsafe {
+            c.value = i * 10;
+            c.ready = true;
+            match c.waker.take() { Option::Some(w) => { w.wake(); } Option::None => {} }
+        }
+        i = i + 1;
+    }
+}
+
+fn main() {
+    let s: *mut Scheduler = sched_new();
+    unsafe { sched_set_current(s); }
+    let mut cell: Cell = Cell { value: 0, ready: false, waker: Option::None };
+    spawn(consumer, &mut cell as *mut Cell as i64);
+    spawn(producer, &mut cell as *mut Cell as i64);
+    unsafe { sched_run(s); }
+    println!("done");
+}

@@ -11,6 +11,9 @@ use logos.lang.clone;
 use logos.lang.option;
 use logos.lang.ops;        // FnMut
 use logos.lang.panic;
+use logos.lang.drop;
+use logos.lang.mem;        // forget
+use logos.lang.ptr;        // drop_in_place
 
 /// A value that will be ready later; `poll` makes progress, and on Pending
 /// has arranged for `cx.waker()` to be called when polling again is useful.
@@ -96,3 +99,83 @@ impl<T, F: FnMut(&mut Context<'_>) -> Poll<T>> Future for PollFn<F> {
     }
 }
 pub fn poll_fn<T, F: FnMut(&mut Context<'_>) -> Poll<T>>(f: F) -> PollFn<F> { PollFn { f: f } }
+
+/// The future of an `async` block or `async fn` body (rustc's coroutine, ADR
+/// 0069 D2): the body closure (its captures are the future's), the state the
+/// coroutine transform keeps, and — appended by codegen after the declared
+/// fields — the frame that holds the body's locals across await points. State 0:
+/// not started; 1: returned; 3 + k: suspended at the body's k-th await point.
+/// The body is resumed in place, so the future is pinned once polled.
+#[lang = "async_block"]
+pub struct AsyncBlock<F> { body: AsyncBody<F>, state: u32 }
+/// The body closure of an `AsyncBlock`, which the future's `Drop` drops by state,
+/// not by its own glue. Public as the future's field type; its field is not.
+#[no_auto_drop]
+pub struct AsyncBody<F> { f: F }
+impl<F> !Unpin for AsyncBlock<F> {}
+
+impl<F> AsyncBlock<F> {
+    /// The future of the async body `f`, not started. The compiler's expansion
+    /// of `async { .. }`; `f` is the body closure it builds.
+    pub fn new(f: F) -> AsyncBlock<F> { AsyncBlock { body: AsyncBody { f: f }, state: 0u32 } }
+}
+
+impl<F: FnOnce(ResumeTy) -> R, R> Future for AsyncBlock<F> {
+    type Output = R;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<R> {
+        let this: &mut AsyncBlock<F> = unsafe { self.get_unchecked_mut() };
+        if this.state == 1u32 { logos.lang.panic::panic("`async fn` resumed after completion"); }
+        let rcx = ResumeTy { cx: cx as *mut Context<'_> as *mut Context<'static> };
+        // The body runs to its next await point or to its end; only at the end
+        // (state 1) is its result a value.
+        let r: R = unsafe { coroutine_resume::<F, R>(this, rcx) };
+        if this.state == 1u32 { Poll::Ready(r) } else { logos.lang.mem::forget(r); Poll::Pending }
+    }
+}
+
+impl<F> Drop for AsyncBlock<F> {
+    fn drop(&mut self) {
+        // Not started: the body's captures are still the closure's. Returned: the
+        // body dropped them. Suspended: the body is resumed to be dropped, and
+        // leaves from its await point dropping what is live there.
+        if self.state == 0u32 { unsafe { logos.lang.ptr::drop_in_place(&mut self.body.f as *mut F); } }
+        else if self.state >= 3u32 { unsafe { coroutine_drop::<F>(self); } }
+    }
+}
+
+/// Runs the async body of `c` from its state with the context `cx`; codegen
+/// expands the call into the body's resume function (ADR 0069 D2). Its result
+/// is a value only when the body returned (state 1).
+#[lang = "coroutine_resume"]
+pub unsafe fn coroutine_resume<F, R>(c: &mut AsyncBlock<F>, cx: ResumeTy) -> R {
+    logos.lang.panic::panic("coroutine_resume: the intrinsic was not expanded (compiler bug)")
+}
+
+/// An await point of an async body (rustc's `yield`): the body suspends here and
+/// is resumed with the next poll's context. Codegen splits the body at the call.
+#[lang = "coroutine_suspend"]
+pub fn coroutine_suspend(cx: ResumeTy) -> ResumeTy { cx }
+
+/// Resumes the body of `c`, suspended at an await point, to be dropped: it
+/// leaves from there as a `return` does (`coroutine_cancelled`), dropping its
+/// live locals and its captures. Codegen expands the call (ADR 0069 R3).
+#[lang = "coroutine_drop"]
+pub unsafe fn coroutine_drop<F>(c: &mut AsyncBlock<F>) {
+    logos.lang.panic::panic("coroutine_drop: the intrinsic was not expanded (compiler bug)")
+}
+
+/// Whether an await point was resumed to drop the future (a null context).
+#[lang = "coroutine_cancelled"]
+pub fn coroutine_cancelled(cx: ResumeTy) -> bool { cx.cx.is_null() }
+
+/// The value a dropped async body returns from its await point: never read, so
+/// all zeroes will do.
+#[lang = "coroutine_cancel"]
+pub unsafe fn coroutine_cancel<T>() -> T {
+    let sz: usize = logos.lang.mem::size_of::<T>();
+    let n: usize = if sz == 0usize { 1usize } else { sz };
+    let p: *mut u8 = unsafe { logos.lang.mem::__logos_alloc_zeroed(n, 16usize) };
+    let v: T = unsafe { logos.lang.ptr::read(p as *const T) };
+    unsafe { logos.lang.mem::__logos_dealloc(p, n, 16usize); }
+    v
+}

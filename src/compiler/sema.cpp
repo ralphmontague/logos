@@ -6097,6 +6097,8 @@ bool SemaChecker::known_lang_item(std::string_view lang) noexcept {
         // what `async` and `.await` lower to (ADR 0069 R2): rustc's names, `into_future` on the
         // trait here (rustc's is its method)
         "future_trait", "into_future", "Poll", "ResumeTy", "get_context",
+        "async_block", "coroutine_resume", "coroutine_suspend", "coroutine_drop", "coroutine_cancelled",
+        "coroutine_cancel",
     };
     for (auto n : kNames) if (n == lang) return true;
     return false;

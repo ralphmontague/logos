@@ -3244,13 +3244,9 @@ lir::LExprPtr SemaChecker::lower_expr_inner(TinyMapView expr) {
     case la::BLOCK:       return lower_block_expr(expr);
     case la::MATCH:       return lower_match_expr(expr);
     case la::CLOSURE_EXPR: return lower_closure_expr(expr);
-    case la::ASYNC_BLOCK:
-        if (expr.has_key(la::BODY)) { hir_gate_(expr); return error_expr(); }   // the surface form
-        return lower_async_block_(expr);
-    // ADR 0069 R2: an `.await`'s suspension point; its value, the ResumeTy the
-    // body resumes with, is the one it suspended with until R3 gives it its own.
-    case la::AWAIT_YIELD: return lower_expr(map_of(expr.get(la::VALUE.code)));
-    case la::AWAIT_EXPR:   // lowered by the HIR pass
+    case la::ASYNC_BLOCK:  // lowered by the HIR pass (to `AsyncBlock::new(closure)`)
+    case la::AWAIT_YIELD:
+    case la::AWAIT_EXPR:
         hir_gate_(expr);
         return error_expr();
 
@@ -23633,36 +23629,6 @@ std::vector<ClosureLit>& closure_literals_() { static std::vector<ClosureLit> v;
 std::mutex& closure_literals_mu_() { static std::mutex m; return m; }
 }
 
-// ADR 0069 R2: `async [move] { B }` — the HIR's ASYNC_BLOCK { VALUE: the closure
-// `[move] |mut __task_context: ResumeTy| -> R { B } }`. The closure is typed as any
-// closure (captures, returns, `?`); the block's type is an opaque
-// `impl Future<Output = R>` keyed per block, so `.await` on it, an async fn's
-// hidden type and a caller's obligations answer from the bound. Its value is
-// the state machine the coroutine transform lays out (R3); until then the block
-// is refused here, after its body type-checked.
-lir::LExprPtr SemaChecker::lower_async_block_(TinyMapView node) {
-    lir::LExprPtr clo = lower_closure_expr(map_of(node.get(la::VALUE.code)));
-    TypeRef ct = expr_type(clo);
-    if (!ct || ct.kind() != LogosType::Kind::Closure || !ct.closure_ret()) return clo;
-    TraitBound tb = lang_trait_bound_("future_trait");
-    if (tb.trait_name.empty()) {
-        error("`async` needs the lang item `future_trait` (logos.lang.future::Future)");
-        return error_expr();
-    }
-    TypeRef out = ct.closure_ret();
-    tb.assoc_eqs.emplace_back("Output", out);
-    const std::string key = std::format("impl#{}::async{}#0", cur_package_, async_block_counter_++);
-    opaque_defs_[key] = OpaqueDef{{}, {std::move(tb)}, "Future", true};
-    TypeRef op = make_opaque_(key, {});
-    if (hir_origin_(node) == hir::Origin::AsyncFn)
-        error("`async fn` does not compile yet: its body type-checks, but the coroutine transform "
-              "that lays out its future is ADR 0069 R3");
-    else
-        error("`async` blocks do not compile yet: the body type-checks, but the coroutine transform "
-              "that lays out the future is ADR 0069 R3");
-    return builder().lit_int(0, op);
-}
-
 lir::LExprPtr SemaChecker::lower_closure_expr(TinyMapView node) {
     std::string closure_id = "__closure_" + std::to_string(closure_counter_++);
     if (!node.is_null()) {
@@ -24229,6 +24195,22 @@ lir::LExprPtr SemaChecker::lower_closure_expr(TinyMapView node) {
             for (auto& r : body_returns)
                 if (r.type && !has_infer_var_(r.type)) { infer_unify_(inferred, r.type); break; }
         if (inferred) inferred = zonk_(inferred);
+        // An async body with no return that names a type ends in `()`: its
+        // cancel path's `return coroutine_cancel()` (ADR 0069 R3) is `()` too, as
+        // rustc unifies every return with the one return type.
+        if (const auto ho = hir_origin_(node);
+            !inferred && (ho == hir::Origin::AsyncBlock || ho == hir::Origin::AsyncFn)) {
+            bool any_concrete = false;
+            for (auto& r : body_returns)
+                if (r.type && !has_infer_var_(r.type) && TypeRef(r.type).kind() != LogosType::Kind::Never &&
+                    TypeRef(r.type).kind() != LogosType::Kind::Void && TypeRef(r.type).kind() != LogosType::Kind::Error)
+                    any_concrete = true;
+            if (!any_concrete) {
+                for (auto& r : body_returns)
+                    if (r.type && has_infer_var_(r.type)) infer_unify_(r.type, void_t());
+                inferred = nullptr;
+            }
+        }
         // Every return has the one inferred type: `return 1; … return 2.5;`
         // is rustc's E0308 (it reached the backend as two return types).
         for (auto& r : body_returns) {
@@ -25132,6 +25114,11 @@ lir::LExprPtr SemaChecker::lower_closure_expr(TinyMapView node) {
         if (ec->capture_body_moved[i]) { closure_kind_value = 2; break; }
         if (ec->mut_captures[i]) closure_kind_value = 1;
     }
+    // ADR 0069 R3: an async body runs once, across its resumes, and owns its
+    // environment as an FnOnce body does: at its end it drops the captures it
+    // did not move out (rustc's coroutine upvars).
+    if (const auto o = hir_origin_(node); o == hir::Origin::AsyncBlock || o == hir::Origin::AsyncFn)
+        closure_kind_value = 2;
     // ADR 0029 S2: THE CAPTURE TYPES ARE COMPUTED BEFORE THE TYPE IS MINTED,
     // so the literal's type can carry its own env — the same move #440 forced
     // on the Fn-family one commit earlier, for the same reason: the fact is

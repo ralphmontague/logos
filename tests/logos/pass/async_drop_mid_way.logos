@@ -1,0 +1,64 @@
+// ADR 0069 R3: dropping a future suspended at an await point drops what is live there, in the
+// order a `return` from that point would: the awaited future (and what it holds), the locals,
+// then the async fn's parameters, which the body owns whole (`let p = p;` first, as rustc).
+package async_drop_mid_way;
+use logos.std.fmt;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.pin.Pin;
+use logos.lang.future.Future;
+
+struct YieldOnce { v: i64, done: bool }
+impl Future for YieldOnce {
+    type Output = i64;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<i64> {
+        let this: &mut YieldOnce = unsafe { self.get_unchecked_mut() };
+        if this.done { Poll::Ready(this.v) } else { this.done = true; Poll::Pending }
+    }
+}
+fn yield_once(v: i64) -> YieldOnce { YieldOnce { v: v, done: false } }
+
+struct Noisy { id: i64 }
+impl Drop for Noisy { fn drop(&mut self) { println!("drop {}", self.id); } }
+fn consume(n: Noisy) -> i64 { n.id }
+
+fn poll_once<F: Future>(f: Pin<&mut F>) -> bool {
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(&w);
+    match f.poll(&mut cx) { Poll::Ready(_) => true, Poll::Pending => false }
+}
+
+async fn inner(n: i64) -> i64 {
+    let guard = Noisy { id: 100 + n };
+    let v = yield_once(n).await;
+    v + guard.id
+}
+
+async fn outer(a: Noisy, b: Noisy) -> i64 {
+    let local = Noisy { id: 10 };
+    let x = inner(1).await;
+    let y = consume(a);
+    let z = inner(2).await;
+    x + y + z + b.id + local.id
+}
+
+fn main() {
+    {
+        let mut f = outer(Noisy { id: 1 }, Noisy { id: 2 });
+        let p = unsafe { Pin::new_unchecked(&mut f) };
+        println!("ready {}", poll_once(p));
+        println!("drop at first await");
+    }
+    println!("--");
+    {
+        let mut f = outer(Noisy { id: 1 }, Noisy { id: 2 });
+        let mut n = 0;
+        loop { n = n + 1; let p = unsafe { Pin::new_unchecked(&mut f) }; if poll_once(p) || n == 2 { break; } }
+        println!("drop at second await");
+    }
+    println!("--");
+    {
+        let f = outer(Noisy { id: 1 }, Noisy { id: 2 });
+        println!("drop unstarted");
+    }
+    println!("end");
+}

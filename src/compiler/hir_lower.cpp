@@ -120,7 +120,8 @@ bool Lowering::is_surface(TinyMapView n) noexcept {
     return false;
 }
 
-AnyVal Lowering::lower_body(AnyVal node, bool stmt, bool fragment, bool async_fn, AnyVal async_ret) {
+AnyVal Lowering::lower_body(AnyVal node, bool stmt, bool fragment, bool async_fn, AnyVal async_ret,
+                            AnyVal async_params) {
     fragment_ = fragment;
     loops_.clear(); barriers_.clear(); item_depth_ = 0; labeled_body_ = false; valued_loops_.clear();
     async_.clear();
@@ -131,6 +132,31 @@ AnyVal Lowering::lower_body(AnyVal node, bool stmt, bool fragment, bool async_fn
     if (async_fn) {
         TinyMapView at = map_of(node);
         AnyVal ret = async_ret.is_null() ? this->node(la::TUPLE_TYPE.code, at, Origin::AsyncFn, {}) : async_ret;
+        // ADR 0069 R3: each parameter is moved into the body whole, `let p = p;`
+        // first, as rustc lowers an async fn: the future owns the arguments, and a
+        // body that reads one field of one does not leave the rest to the caller.
+        std::vector<AnyVal> moves;
+        if (TinyMapView pl = map_of(async_params); !pl.is_null() && pl.has_key(la::ITEMS)) {
+            writ::ArrayView items(pl.get(la::ITEMS.code), nullptr);
+            for (uint64_t i = 0; i < items.size(); ++i) {
+                TinyMapView p = map_of(items.get(i));
+                if (p.is_null() || !p.has_key(la::NAME) || p.has_key(la::IS_REF) || p.has_key(la::IS_VARIADIC) ||
+                    p.has_key(la::IMPLIED_SELF))
+                    continue;
+                AnyVal nm = p.get(la::NAME.code);
+                const std::string_view pn = text_of(p, la::NAME.code);
+                if (!nm.is_pointer() || pn.empty() || pn == "self" || pn == "_") continue;
+                AnyVal val = this->node(la::VAR_REF.code, at, Origin::AsyncFn, {{la::NAME.code, nm}});
+                moves.push_back(p.has_key(la::IS_MUT)
+                    ? this->node(la::LET.code, at, Origin::AsyncFn,
+                                 {{la::NAME.code, nm}, {la::VALUE.code, val}, {la::IS_MUT.code, AnyVal::from_value(true)}})
+                    : this->node(la::LET.code, at, Origin::AsyncFn, {{la::NAME.code, nm}, {la::VALUE.code, val}}));
+            }
+        }
+        if (!moves.empty()) {
+            moves.push_back(this->node(la::TAIL_EXPR.code, at, Origin::AsyncFn, {{la::VALUE.code, node}}));
+            node = block(moves, at, Origin::AsyncFn);
+        }
         AnyVal ab = this->node(la::ASYNC_BLOCK.code, at, Origin::AsyncFn,
                                {{la::IS_MOVE.code, AnyVal::from_value<int32_t>(1)}, {la::BODY.code, node},
                                 {la::RET_TYPE.code, ret}});
@@ -748,7 +774,10 @@ AnyVal Lowering::async_block(TinyMapView n) {
                         {la::PARAMS.code, list_map({param})},
                         {la::RET_TYPE.code, n.has_key(la::RET_TYPE) ? n.get(la::RET_TYPE.code) : AnyVal{}},
                         {la::BODY.code, as_block(n.get(la::BODY.code), n, o)}});
-    return node(la::ASYNC_BLOCK.code, n, o, {{la::VALUE.code, clos}});
+    // The future is the lang `AsyncBlock<F>` over the closure: `AsyncBlock::new(clos)`.
+    return node(la::STATIC_CALL.code, n, o,
+                {{la::RECEIVER.code, str(lang_item_path(n, "async_block"))}, {la::NAME.code, str("new")},
+                 {la::ARGS.code, list_map({clos})}});
 }
 
 // ADR 0069 R2: `e.await`, as rustc lowers it (hir_lower_expr's make_lowered_await):
@@ -760,7 +789,7 @@ AnyVal Lowering::async_block(TinyMapView n) {
 //               Poll::Ready(r) => break r,
 //               Poll::Pending => {}
 //           }
-//           __task_context = AWAIT_YIELD(__task_context);
+//           __task_context = coroutine_suspend(__task_context);
 //       }
 //   }
 // The awaited future lives in `aw` across the suspension, which is why the
@@ -808,10 +837,28 @@ AnyVal Lowering::await_expr(TinyMapView n) {
                              {la::BODY.code, block({node(la::BREAK.code, n, o, {{la::VALUE.code, var(r)}})}, n, o)}});
     AnyVal arm_pending = node(la::MATCH_ARM.code, n, o, {{la::LHS.code, pending}, {la::BODY.code, block({}, n, o)}});
     AnyVal step = node(la::MATCH.code, n, o, {{la::VALUE.code, unsafe_poll}, {la::ITEMS.code, array({arm_ready, arm_pending})}});
-    AnyVal resume = node(la::ASSIGN.code, n, o,
-                         {{la::NAME.code, str(cx)},
-                          {la::VALUE.code, node(la::AWAIT_YIELD.code, n, o, {{la::VALUE.code, var(cx)}})}});
-    AnyVal loop = node(la::LOOP.code, n, o, {{la::BODY.code, block({let_pin, let_cx, step, resume}, n, o)}});
+    const std::string suspend = lang_item_path(n, "coroutine_suspend");
+    const auto ssep = suspend.rfind("::");
+    AnyVal yield = node(la::CALL.code, n, o,
+                        {{la::CALLEE.code, str(ssep == std::string::npos ? suspend : suspend.substr(ssep + 2))},
+                         {la::ARGS.code, array({var(cx)})}, {la::RES.code, str("fn:" + suspend)}});
+    AnyVal resume = node(la::ASSIGN.code, n, o, {{la::NAME.code, str(cx)}, {la::VALUE.code, yield}});
+    // Resumed to be dropped (ADR 0069 R3): the future is dropped at this await
+    // point, and the body leaves from here as a `return` does, dropping what is
+    // live; the value it returns is never read.
+    auto lang_call = [&](const char* lang, std::vector<AnyVal> a) {
+        const std::string path = lang_item_path(n, lang);
+        const auto sep = path.rfind("::");
+        return node(la::CALL.code, n, o,
+                    {{la::CALLEE.code, str(sep == std::string::npos ? path : path.substr(sep + 2))},
+                     {la::ARGS.code, array(a)}, {la::RES.code, str("fn:" + path)}});
+    };
+    AnyVal cancel = node(la::IF.code, n, o,
+                         {{la::COND.code, lang_call("coroutine_cancelled", {var(cx)})},
+                          {la::THEN.code, block({node(la::RETURN.code, n, o,
+                                                      {{la::VALUE.code, unsafe_of(lang_call("coroutine_cancel", {}))}})},
+                                                n, o)}});
+    AnyVal loop = node(la::LOOP.code, n, o, {{la::BODY.code, block({let_pin, let_cx, step, resume, cancel}, n, o)}});
     AnyVal bind = node(la::PAT_WILD.code, n, o, {{la::NAME.code, str(aw)}, {la::IS_MUT.code, AnyVal::from_value(true)}});
     AnyVal arm = node(la::MATCH_ARM.code, n, o, {{la::LHS.code, bind}, {la::EXPR.code, loop}});
     return node(la::MATCH.code, n, o,

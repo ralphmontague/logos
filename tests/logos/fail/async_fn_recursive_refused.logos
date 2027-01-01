@@ -1,0 +1,6 @@
+// ADR 0069 R3: an async fn that awaits itself has a future that contains itself (rustc E0733).
+package async_fn_recursive_refused;
+async fn count(n: i64) -> i64 {
+    if n == 0 { 0 } else { count(n - 1).await + 1 }
+}
+fn main() { let _f = count(3); }

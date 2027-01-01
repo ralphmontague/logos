@@ -844,6 +844,10 @@ struct LProgram {
     // through its literal, which is where codegen emits it and where the
     // borrow checker checks it with its parent.
     std::vector<LFunctionPtr>    closure_bodies;
+    // ADR 0069 R3: each closure body's literal, by the address of the block they
+    // share: codegen lays out an async body's future where its size is first
+    // asked, which may be before it meets the literal.
+    std::unordered_map<const uint8_t*, lir_view::ExprRef> closure_box_by_body;
     std::vector<lir_view::ImplView> impls;
     std::vector<lir_view::InstAnnotView> inst_annotations; // explicit instantiation declarations (Stage E: decl mirrors)
     std::vector<lir_view::DispatchEntryView> dispatch_entries; // tag-dispatch table entries (Stage E: decl mirrors)

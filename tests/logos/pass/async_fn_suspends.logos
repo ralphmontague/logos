@@ -1,0 +1,58 @@
+// ADR 0069 R3: async fns and an async block that suspend and resume. A hand-written future is
+// pending once, then ready; `block_on` polls with a no-op waker and counts the polls: each await
+// point is one more poll, in a loop too, and a local lives across each one (in the frame).
+package async_fn_suspends;
+use logos.std.fmt;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.pin.Pin;
+use logos.lang.future.Future;
+
+// Pending on the first poll, ready with `v` on the second.
+struct YieldOnce { v: i64, done: bool }
+impl Future for YieldOnce {
+    type Output = i64;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<i64> {
+        let this: &mut YieldOnce = unsafe { self.get_unchecked_mut() };
+        if this.done { Poll::Ready(this.v) } else { this.done = true; cx.waker().wake_by_ref(); Poll::Pending }
+    }
+}
+fn yield_once(v: i64) -> YieldOnce { YieldOnce { v: v, done: false } }
+
+async fn step(x: i64) -> i64 {
+    let a = yield_once(x).await;
+    let b = yield_once(a * 2).await;
+    a + b
+}
+
+async fn sum_to(n: i64) -> i64 {
+    let mut s = 0;
+    let mut i = 0;
+    while i < n {
+        s = s + step(i).await;
+        i = i + 1;
+    }
+    s
+}
+
+fn block_on<F: Future>(f: F) -> F::Output {
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(&w);
+    let mut f: F = f;
+    let mut polls = 0;
+    loop {
+        polls = polls + 1;
+        let p = unsafe { Pin::new_unchecked(&mut f) };
+        match p.poll(&mut cx) {
+            Poll::Ready(v) => { println!("polls {}", polls); return v; }
+            Poll::Pending => {}
+        }
+    }
+}
+
+fn main() {
+    println!("step {}", block_on(step(5)));
+    println!("sum {}", block_on(sum_to(4)));
+    let k = 7;
+    let blk = async move { let t = yield_once(k).await; t + k };
+    println!("block {}", block_on(blk));
+}
