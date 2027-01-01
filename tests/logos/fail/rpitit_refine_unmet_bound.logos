@@ -1,0 +1,8 @@
+// ADR 0041 D6 (series async-trait): a concrete return in the impl must meet the trait's `impl Get` (E0277).
+package rpitit_refine_unmet_bound;
+trait Get { fn get(&self) -> i64; }
+struct N {}
+trait Mk { fn mk(&self) -> impl Get; }
+struct A {}
+impl Mk for A { fn mk(&self) -> N { N {} } }
+fn main() {}

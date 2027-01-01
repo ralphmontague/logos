@@ -1,0 +1,6 @@
+// ADR 0069 R6: an impl's `async fn` must produce the trait's output type (rustc: E0053).
+package async_fn_trait_output_mismatch;
+trait Svc { async fn call(&self) -> i32; }
+struct S {}
+impl Svc for S { async fn call(&self) -> i64 { 1 } }
+fn main() {}

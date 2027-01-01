@@ -1,0 +1,90 @@
+// ADR 0069 R6: `async fn` in traits, as Rust 1.75's. A trait's `async fn m(..) -> R` is an RPITIT
+// `fn m(..) -> impl Future<Output = R>`; an impl supplies it with an `async fn` or with a plain fn
+// returning a future. Called through a bound, on the concrete type, by path (`Tr::m`, `<T as Tr>::m`);
+// a default async body; generic methods and borrowed results; `self: Box<Self>` and an associated async
+// fn; a trait future awaited across a timer on the reactor and spawned as a task.
+package async_fn_in_trait;
+use logos.std.fmt;
+use logos.std.rt.fiber;
+use logos.std.io.aio;
+use logos.lcm.fiber;
+
+trait Greet {
+    fn name(&self) -> i32;
+    async fn twice(&self) -> i32 { self.name() * 2 }
+    async fn thrice(&self) -> i32;
+}
+struct A { v: i32 }
+impl Greet for A {
+    fn name(&self) -> i32 { self.v }
+    async fn thrice(&self) -> i32 { self.twice().await + self.v }
+}
+struct B { v: i32 }
+impl Greet for B {
+    fn name(&self) -> i32 { self.v + 100 }
+    async fn twice(&self) -> i32 { 7 }
+    fn thrice(&self) -> impl Future<Output = i32> { async move { self.v * 3 } }
+}
+async fn show<G: Greet>(g: &G) -> i32 { g.twice().await * 100 + g.thrice().await }
+
+trait Store<K> {
+    async fn get<'a>(&'a self, k: &K) -> Option<&'a str>;
+    async fn put(&mut self, k: K, v: &'static str);
+    async fn map<T, F: FnOnce(usize) -> T>(&self, f: F) -> T;
+}
+struct VecStore { ks: Vec<i32>, vs: Vec<&'static str> }
+impl Store<i32> for VecStore {
+    async fn get<'a>(&'a self, k: &i32) -> Option<&'a str> {
+        let mut i: usize = 0;
+        while i < self.ks.len() { if self.ks[i] == *k { return Some(self.vs[i]); } i = i + 1; }
+        None
+    }
+    async fn put(&mut self, k: i32, v: &'static str) {
+        sleep_ms(5).await;                          // the future suspends on the reactor mid-way
+        self.ks.push(k);
+        self.vs.push(v);
+    }
+    async fn map<T, F: FnOnce(usize) -> T>(&self, f: F) -> T { f(self.ks.len()) }
+}
+async fn use_store<S: Store<i32>>(s: &mut S) {
+    s.put(1, "one").await;
+    s.put(2, "two").await;
+    let a = s.get(&2).await.unwrap_or("none");
+    let b = s.get(&3).await.unwrap_or("none");
+    let n = s.map(|n: usize| n * 10).await;
+    println!("store: {} {} {}", a, b, n);
+}
+
+trait Make { async fn eat(self: Box<Self>) -> i32; async fn zero() -> i32; }
+struct M { v: i32 }
+impl Make for M { async fn eat(self: Box<Self>) -> i32 { self.v } async fn zero() -> i32 { 9 } }
+async fn make_it<T: Make>(t: Box<T>) -> i32 { t.eat().await + T::zero().await }
+
+trait Job { async fn run(&self, n: i32) -> i32; fn id(&self) -> i32 { 1 } }
+struct J { k: i32 }
+impl Job for J { async fn run(&self, n: i32) -> i32 { self.k * n } }
+struct Owned<T: Job> { j: T }
+impl<T: Job> Owned<T> { async fn go(self) -> i32 { self.j.run(3).await + self.j.id() } }
+
+fn main() -> i32 {
+    let s: *mut Scheduler = sched_new();
+    unsafe { sched_set_current(s); }
+    let r: *mut Reactor = unsafe { reactor_new(16) };
+    unsafe { reactor_set_current(r); }
+    let _h: JoinHandle<()> = spawn_task(async {
+        let a = A { v: 5 };
+        let b = B { v: 6 };
+        println!("greet: {} {}", show(&a).await, show(&b).await);
+        let mut v = VecStore { ks: Vec::new(), vs: Vec::new() };
+        use_store(&mut v).await;
+        println!("box self: {}", make_it(Box::new(M { v: 3 })).await);
+        let j = J { k: 2 };
+        let x = Job::run(&j, 5).await;
+        let y = <J as Job>::run(&j, 6).await;
+        let z = j.run(7).await;
+        let t: JoinHandle<i32> = spawn_task(Owned { j: J { k: 10 } }.go());
+        println!("paths: {} {} {}, spawned {}", x, y, z, t.await);
+    });
+    unsafe { reactor_run(s, r); }
+    0
+}

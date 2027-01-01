@@ -1,0 +1,15 @@
+// ADR 0069 R6: a trait's async fn future borrows `self` until it is awaited, as an RPITIT captures
+// the method's lifetimes in Rust 2024: writing to the receiver meanwhile is refused (E0506).
+package async_fn_trait_borrow_held;
+use logos.std.fmt;
+use logos.lcm.fiber;
+trait Svc { async fn call(&self) -> i32; }
+struct S { v: i32 }
+impl Svc for S { async fn call(&self) -> i32 { self.v } }
+async fn go() {
+    let mut s = S { v: 1 };
+    let f = s.call();
+    s.v = 2;
+    println!("{}", f.await);
+}
+fn main() { let _h: JoinHandle<()> = spawn_task(go()); }

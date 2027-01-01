@@ -1,0 +1,27 @@
+// ADR 0041 D6 (series async-trait): a trait method returning `impl Trait` with a default body is the
+// trait's opaque type too, each impl that keeps the default supplying its hidden type; an impl may
+// return a concrete type where the trait returns `impl Trait` (rustc's refining impl), and a caller of
+// the concrete impl sees that type. rustc 1.100 --edition 2024 prints the same lines.
+package rpitit_default_and_refine;
+use logos.std.fmt;
+trait Get { fn get(&self) -> i64; }
+struct C { v: i64 }
+impl Get for C { fn get(&self) -> i64 { self.v } }
+trait Mk {
+    fn base(&self) -> i64;
+    fn mk(&self) -> impl Get { C { v: self.base() } }
+    fn pair(&self) -> (impl Get, i64);
+}
+struct A {}
+impl Mk for A { fn base(&self) -> i64 { 4 } fn pair(&self) -> (impl Get, i64) { (C { v: 1 }, 2) } }
+struct R {}
+impl Mk for R {
+    fn base(&self) -> i64 { 0 }
+    fn mk(&self) -> C { C { v: 8 } }
+    fn pair(&self) -> (C, i64) { (C { v: 5 }, 6) }
+}
+fn via<M: Mk>(m: &M) -> i64 { let (g, n) = m.pair(); m.mk().get() * 100 + g.get() * 10 + n }
+fn main() {
+    println!("{} {}", via(&A {}), via(&R {}));
+    println!("{} {}", (R {}).mk().v, (R {}).pair().0.v);
+}
