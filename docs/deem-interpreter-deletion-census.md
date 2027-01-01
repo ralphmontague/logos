@@ -7893,8 +7893,9 @@ GONE-FILE  stdlib/lcm/deem/facthistory.logos  deleted at P5: FactHistory, the ep
 #                ALL 14821 -> 14828 (+7), NOIMPORTED 10261 -> 10268 (+7) — series async-io: pass aio_sleep, aio_tcp, aio_cancel, aio_file, aio_pool, closure_package_let, static_call_impl_region.
 #                ALL 14828 -> 14833 (+5), NOIMPORTED 10268 -> 10273 (+5) — series async-io2: pass aio_open, aio_udp, aio_vectored, aio_child, aio_paths.
 #                ALL 14833 -> 14839 (+6), NOIMPORTED 10273 -> 10279 (+6) — series async-trait: pass async_fn_in_trait, rpitit_default_and_refine; fail async_fn_trait_output_mismatch, rpitit_impl_bound_mismatch, rpitit_refine_unmet_bound, async_fn_trait_dyn_refused, async_fn_trait_borrow_held; removed fail async_fn_trait_impl_refused.
-REGISTRY-ALL         14839
-REGISTRY-NOIMPORTED  10279
+#                ALL 14839 -> 14850 (+11), NOIMPORTED 10279 -> 10290 (+11) — series async-closure: pass rpit_closure_arg_identity, async_closure_call, async_fn_bound; fail rpit_closure_arg_distinct, async_closure_future_outlives, async_closure_mut_calls_overlap, async_closure_capture_outlived, async_fn_mut_bound_overlap, async_fn_bound_future_outlives, async_fn_once_bound_lending, async_closure_lending_once; fail async_closure_refused renamed async_closure_fn_bound_lending.
+REGISTRY-ALL         14850
+REGISTRY-NOIMPORTED  10290
 REGISTRY-TIERCOMMIT  179
 RENAMED-FIXTURE  tests/imported/fail/regions/regions-creating-enums.logos  tests/imported/pass/regions/regions-creating-enums.logos  `&Ast::Num(3i64)` (no Box in the imported shape) is a promoted constant once const promotion takes enum values; rustc 1.98.1 compiles it, exit 0
 RENAMED-FIXTURE  tests/imported/admit/regions/outlives-with-missing.logos  tests/imported/fail/regions/outlives-with-missing.logos  2026-09-13f: the bc_admits row it carried (lifereg.R17) was CLOSED, so the program leaves the admit shelf and becomes an ordinary fail fixture pinning the undeclared where SUBJECT refused as an unknown type

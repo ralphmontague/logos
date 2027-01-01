@@ -1,0 +1,4 @@
+exit: 0
+stdout:
+sync: 11 101
+async: 4 101

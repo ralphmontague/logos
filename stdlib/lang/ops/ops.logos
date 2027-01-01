@@ -1001,6 +1001,29 @@ pub trait Fn<A...>: FnMut<A...> {
     fn call(&self, args: A...) -> Self::Output;
 }
 
+// ── AsyncFn / AsyncFnMut / AsyncFnOnce — async callables (ADR 0069 R6) ─────
+//
+// Mirror `core::ops::{AsyncFn, AsyncFnMut, AsyncFnOnce}` (Rust 2024) as bounds:
+// `F: AsyncFn(A) -> R` is met by an async closure (`async |a| e`) or by any
+// callable returning a future, and calling `f(a)` gives a future of `R` that
+// may borrow `f` (rustc's `CallRefFuture<'_>`). The compiler reads the bound as
+// the Fn-family one of the same level returning a future type of its own;
+// these declarations are the names the bound resolves to.
+
+/// An async callable consumed by the call.
+#[lang = "async_fn_once"]
+pub trait AsyncFnOnce<A...> {
+    type Output;
+}
+
+/// An async callable whose calls may mutate captured state.
+#[lang = "async_fn_mut"]
+pub trait AsyncFnMut<A...>: AsyncFnOnce<A...> {}
+
+/// An async callable whose calls only read captured state.
+#[lang = "async_fn"]
+pub trait AsyncFn<A...>: AsyncFnMut<A...> {}
+
 // ── Deref / DerefMut — pointer-like indirection traits ────────────────
 //
 // Mirrors `core::ops::{Deref, DerefMut}`. Rust uses an associated type

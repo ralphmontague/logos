@@ -1006,6 +1006,15 @@ LogosType::TypeUID compute_type_uid(const TypePoolImpl* impl,
         break;
     case K::TypeVar:
         put_str(buf, t.type_var_name);
+        // An opaque type's instance (ADR 0041) is its key and its arguments: its name spells the arguments
+        // by type_str, which does not tell two closure literals of one signature apart, so
+        // `impl Get@wrapc<|i32| -> i32>` over two literals interned as one type and the first one's hidden
+        // type answered for both. Hashed only when present, so every other TypeVar keeps its UID.
+        if (!t.type_args.empty()) {
+            put_byte(buf, uint8_t(0x4F));
+            put_str(buf, t.struct_name);
+            for (auto a : t.type_args) put_sub(buf, impl, a);
+        }
         break;
     case K::ConstVar:
         // The DECLARED TYPE is part of a const-param's identity: `<const N:
@@ -1181,7 +1190,9 @@ bool builder_equals_typeref(const LogosTypeBuilder& t, TypeRef r) noexcept {
     case K::TypeVar:
     case K::ConstVar:
         return t.type_var_name == r.type_var_name() &&
-               t.const_val == r.const_val();
+               t.const_val == r.const_val() &&
+               t.struct_name == r.struct_name() &&
+               vec_ptr_eq(t.type_args, r.type_args());   // an opaque type's instance (compute_type_uid)
     case K::AssocType:
         return t.pkg_name == r.pkg_name() &&      // #438: the trait's identity
                t.trait_name == r.trait_name() &&
@@ -6073,6 +6084,7 @@ bool SemaChecker::known_lang_item(std::string_view lang) noexcept {
         "copy", "clone", "drop", "hash", "deref", "deref_mut", "dispatch_from_dyn", "receiver", "coerce_unsized", "unsize",
         "index", "index_mut",
         "fn", "fn_mut", "fn_once", "sized", "send", "sync", "unpin", "fst",
+        "async_fn", "async_fn_mut", "async_fn_once",   // ADR 0069 R6
         "stable_layout", "self_describing", "iterator", "into_iterator", "default", "error",
         "eq", "partial_eq", "partial_ord", "ord", "try", "from_residual",
         "add", "sub", "mul", "div", "rem", "neg", "not", "bitand", "bitor", "bitxor", "shl", "shr",
@@ -7384,6 +7396,20 @@ void SemaChecker::read_trait_bound_args(TinyMapView bnode, TraitBound& tb) {
     // #438: the family is a LANG ITEM (`logos.lang.ops::Fn` / `FnMut` /
     // `FnOnce`), not a spelling and not "whoever owns the bare slot": a user's
     // own `trait FnMut` is a different trait and gets no family shortcut.
+    // ADR 0069 R6: `AsyncFn*(A) -> R` (the lang items) is the Fn-family bound of its level, marked
+    // async: desugar_async_fn_bounds_ gives it a future type of its own for `fn_ret`.
+    static constexpr std::pair<std::string_view, std::string_view> kAsyncFamily[] = {
+        {"AsyncFn", "async_fn"}, {"AsyncFnMut", "async_fn_mut"}, {"AsyncFnOnce", "async_fn_once"}};
+    for (auto [spelled, lang] : kAsyncFamily) {
+        const std::string& key = tb.canonical_trait.empty() ? tb.trait_name : tb.canonical_trait;
+        if (tb.trait_name != spelled || !trait_key_is_lang_item(key, lang)) continue;
+        tb.trait_name = tb.trait_name.substr(5);   // Fn / FnMut / FnOnce
+        tb.canonical_trait.clear();
+        tb.identity_trait.clear();
+        resolve_bound_trait_(tb);
+        tb.is_async_fn = true;
+        break;
+    }
     if (tb.trait_name == "Fn" || tb.trait_name == "FnMut" || tb.trait_name == "FnOnce") {
         const std::string& key = tb.canonical_trait.empty() ? tb.trait_name : tb.canonical_trait;
         if (trait_key_is_lang_item(key, fn_family_lang(tb.trait_name))) {

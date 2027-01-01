@@ -1,0 +1,11 @@
+exit: 0
+stdout:
+a 23
+b 9
+c 3
+d [1, 2]
+e 300
+f 5
+g owned
+h 7
+i 2

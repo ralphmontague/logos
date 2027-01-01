@@ -1,0 +1,35 @@
+// An opaque type's instance is its defining fn and its arguments: `wrap(a)` and `wrap(b)` over two
+// closure literals of one signature are two types, each revealing to its own hidden type. They interned
+// as one (the instance's name spelled a closure by its signature alone), so the first call's hidden
+// type answered for the second: `wrap(b).get()` called `a`. The same through an async fn's future.
+package rpit_closure_arg_identity;
+use logos.std.fmt;
+use logos.std.rt.fiber;
+use logos.lcm.fiber;
+
+trait Get { fn get(&self) -> i32; }
+struct C<F: Fn(i32) -> i32> { f: F }
+impl<F: Fn(i32) -> i32> Get for C<F> { fn get(&self) -> i32 { (self.f)(1) } }
+fn wrap<F: Fn(i32) -> i32>(f: F) -> impl Get { C { f: f } }
+
+async fn once<F: Fn(i32) -> Fut, Fut: Future<Output = i32>>(f: F) -> i32 { f(1).await }
+
+fn main() -> i32 {
+    let a = |x: i32| x + 10;
+    let b = |x: i32| x + 100;
+    let wa = wrap(a);
+    let wb = wrap(b);
+    println!("sync: {} {}", wa.get(), wb.get());
+    let s: *mut Scheduler = sched_new();
+    unsafe { sched_set_current(s); }
+    let name = String::from("abc");
+    let g = |x: i32| { let n = &name; async move { n.len() as i32 + x } };
+    let h = |x: i32| { let _n = &name; async move { x + 100 } };
+    let _t: JoinHandle<()> = spawn_task(async move {
+        let p = once(g).await;
+        let q = once(h).await;
+        println!("async: {} {}", p, q);
+    });
+    unsafe { sched_run(s); }
+    0
+}

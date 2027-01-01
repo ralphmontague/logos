@@ -1,0 +1,1 @@
+an async closure whose body moves a captured value out and borrows another from its environment is not supported yet (ADR 0069 R6)

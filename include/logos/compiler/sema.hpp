@@ -504,6 +504,21 @@ public:
         if (!cv) return 0;
         return uint32_t((uint64_t(*cv) & CLOSURE_ID_MASK) >> CLOSURE_ID_SHIFT);
     }
+    // ADR 0069 R6: an async closure literal (`async |..| e`): its call's future may borrow it. Bit 53.
+    static constexpr uint64_t CLOSURE_ASYNC_BIT = 1ull << 53;
+    bool closure_is_async() const noexcept {
+        if (kind() != LogosType::Kind::Closure) return false;
+        auto cv = const_val();
+        return cv && (uint64_t(*cv) & CLOSURE_ASYNC_BIT) != 0;
+    }
+    // …whose future borrows its environment (a LENDING async closure): it implements no Fn*
+    // trait, and the future of a call holds the call's borrow of it. Bit 54.
+    static constexpr uint64_t CLOSURE_LENDING_BIT = 1ull << 54;
+    bool closure_is_lending() const noexcept {
+        if (kind() != LogosType::Kind::Closure) return false;
+        auto cv = const_val();
+        return cv && (uint64_t(*cv) & CLOSURE_LENDING_BIT) != 0;
+    }
     FnFamily closure_fn_family() const noexcept {
         if (kind() != LogosType::Kind::Closure) return FnFamily::Unstated;
         auto cv = const_val();
@@ -830,6 +845,10 @@ struct TraitBound {
     // Its family, decided ONCE where the bound is minted (as a `dyn Fn*`'s is,
     // ADR 0029 D7): 0 Fn, 1 FnMut, 2 FnOnce. Read only when is_fn_family.
     uint8_t              fn_level = 0;
+    // ADR 0069 R6: written `AsyncFn*(A) -> R`, read as the Fn-family bound of the same level
+    // whose `fn_ret` is a future type parameter of its own (desugar_async_fn_bounds_): the
+    // callable's future may borrow it, so a lending async closure meets it.
+    bool                 is_async_fn = false;
     // Phase 1: `?Trait` relaxed-bound marker. Only `?Sized` is accepted by
     // sema; any other relaxed trait is a hard error at bound-collection time.
     // When set, the bound does NOT add a positive bound on the type param —

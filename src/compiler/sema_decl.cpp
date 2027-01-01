@@ -792,6 +792,7 @@ DeclBuilder SemaChecker::lower_fn(TinyMapView node, std::string_view struct_ctx,
     if (is_vararg) fn.flag(dk::IS_VARARG, true);
 
     auto node_tparams = read_type_params(node);
+    desugar_async_fn_bounds_(node_tparams);   // ADR 0069 R6: as collect_fn
     SemaFuncInfo* fi_ptr = nullptr;
     {
     // The declared parameter types are resolved here for their diagnostics

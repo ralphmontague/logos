@@ -372,6 +372,8 @@ inline constexpr Key RET_TIED_MASK     {"CL_RET_TIED_MASK", 22}; // u8
 // that expectation): it owns its environment for the call although its body
 // alone would make it `FnMut` or `Fn` (sparse).
 inline constexpr Key ONCE_BOUND        {"CL_ONCE_BOUND",    23}; // u8
+// ADR 0069 R6: an async closure, whose call's future borrows its environment (sparse).
+inline constexpr Key ASYNC             {"CL_ASYNC",         24}; // u8
 // Each parameter's binding SLOT (parallel to PARAM_NAMES): an SDrop resolves its
 // binding by slot, and a local shadowing a parameter must not answer for it.
 inline constexpr Key PARAM_SLOTS       {"CL_PARAM_SLOTS",   16}; // Array<u32>
@@ -715,7 +717,10 @@ enum FnHint : int64_t { HintInline = 1, HintAlways = 2, HintNever = 4, HintCold 
                         HintWeak = 64,                   // `#[linkage = "weak"]`: a weak definition
                         HintOverWeak = 128,              // defines a bare symbol an archive defines weakly: emitted
                         HintIntrinsic = 256,             // `#[rustc_intrinsic]`: codegen expands the call (no call)
-                        HintCrossCrate = 512 };          // ADR 0044 D7: body published as `#[inline]`'s, no inlinehint
+                        HintCrossCrate = 512,            // ADR 0044 D7: body published as `#[inline]`'s, no inlinehint
+                        // ADR 0069 R6: an async closure's body, whose result (the future) may borrow its
+                        // environment: not a code-generation hint, the one bit a closure body fn has room for.
+                        HintAsyncClosure = 1024 };
 } // namespace decl_keys
 
 // Function PARAM sub-map keys (own small key space — distinct map schema).

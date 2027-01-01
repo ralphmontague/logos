@@ -1,0 +1,19 @@
+// ADR 0069 R6: a future that borrows its async closure's state cannot come out of an
+// `Fn::call`, whose output is fixed by the closure and the arguments: rustc's refusal.
+package async_closure_fn_bound_lending;
+use logos.std.fmt;
+use logos.lcm.fiber;
+use logos.std.rt.fiber;
+fn apply<F: Fn(usize) -> Fut, Fut: Future<Output = usize>>(f: F) -> Fut { f(1) }
+async fn run() {
+    let owned = String::from("hello");
+    let fut = apply(async move |x: usize| owned.len() + x);
+    println!("{}", fut.await);
+}
+fn main() -> i32 {
+    let s: *mut Scheduler = sched_new();
+    unsafe { sched_set_current(s); }
+    let _h: JoinHandle<()> = spawn_task(run());
+    unsafe { sched_run(s); }
+    0
+}

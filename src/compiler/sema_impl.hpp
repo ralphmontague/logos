@@ -2111,7 +2111,8 @@ private:
                               uint32_t literal_id = 0,
                               std::vector<TypeRef> captures = {},
                               std::string def_path = {},
-                              std::vector<TypeRef> parent_args = {}) {
+                              std::vector<TypeRef> parent_args = {},
+                              bool async_closure = false, bool async_lending = false) {
         LogosTypeBuilder t; t.kind = LogosType::Kind::Closure;
         t.struct_name = std::move(def_path);   // ADR 0053 D3: a literal's def-path, `<item>$<index>`; the mangler's key
         t.type_args = std::move(parent_args);  // ADR 0053 N5: generic over its parent's parameters, as rustc's
@@ -2127,6 +2128,8 @@ private:
         if (literal_id)
             cv |= (uint64_t(literal_id) << TypeRef::CLOSURE_ID_SHIFT) &
                   TypeRef::CLOSURE_ID_MASK;
+        if (async_closure) cv |= TypeRef::CLOSURE_ASYNC_BIT;
+        if (async_lending) cv |= TypeRef::CLOSURE_LENDING_BIT;
         if (cv) t.const_val = int64_t(cv);
         return pool_->alloc(std::move(t));
     }
@@ -3298,6 +3301,10 @@ private:
         return fat;
     }
     TypeRef make_typevar(std::string_view name) {
+        // An opaque type's instance named again by its name (a bound's `Self`, a path's type parameter)
+        // is that instance, its key and arguments included (make_opaque_; compute_type_uid).
+        if (name.starts_with("impl "))
+            if (auto o = opaque_by_name_.find(name); o != opaque_by_name_.end()) return o->second;
         LogosTypeBuilder t; t.kind = LogosType::Kind::TypeVar;
         t.type_var_name = std::string(name);
         return pool_->alloc(t);
@@ -8085,6 +8092,31 @@ private:
     // what it denotes: the registry key, the impl-registry identity and the
     // DefId. Every TraitBound whose name was written in this scope goes through
     // here, so later passes never re-resolve the spelling in another scope.
+    // ADR 0069 R6: `F: AsyncFn*(A..) -> R` is `F: Fn*(A..) -> __asyncfut_F_k` with
+    // `__asyncfut_F_k: Future<Output = R>`, a type parameter of its own that the callable's return
+    // type solves at each use (rustc's `<F as AsyncFnMut>::CallRefFuture<'_>`; the borrow checker
+    // lets the future hold the call's borrow of `f`, by this name). Appended after the written ones,
+    // the same in every reader of a fn's parameters (collect_fn, the body's lowering).
+    void desugar_async_fn_bounds_(std::vector<TypeParam>& tps) {
+        std::vector<TypeParam> futs;
+        for (auto& tp : tps)
+            for (size_t k = 0; k < tp.bounds.size(); ++k) {
+                TraitBound& b = tp.bounds[k];
+                if (!b.is_async_fn || (b.fn_ret && TypeRef(b.fn_ret).kind() == LogosType::Kind::TypeVar &&
+                                       std::string_view(TypeRef(b.fn_ret).type_var_name()).starts_with("__asyncfut_")))
+                    continue;
+                TraitBound fb = lang_trait_bound_("future_trait");
+                if (fb.trait_name.empty()) continue;
+                fb.assoc_eqs.emplace_back("Output", b.fn_ret ? b.fn_ret : void_t());
+                TypeParam fut;
+                fut.name = std::format("__asyncfut_{}_{}", tp.name, k);
+                fut.implicit_sized = true;
+                fut.bounds.push_back(std::move(fb));
+                b.fn_ret = make_typevar(fut.name);
+                futs.push_back(std::move(fut));
+            }
+        for (auto& f : futs) tps.push_back(std::move(f));
+    }
     void resolve_bound_trait_(TraitBound& tb) {
         if (tb.trait_name.empty()) return;
         refuse_ambiguous_trait_(tb.trait_name);
@@ -11822,6 +11854,9 @@ private:
         }
     }
     logos::compiler::StrMap<OpaqueDef> opaque_defs_;
+    logos::compiler::StrMap<TypeRef> opaque_by_name_;
+    std::vector<std::pair<std::string, uint8_t>> async_body_caps_;   // the last async closure body's (name, repr)
+    std::vector<size_t> async_closure_frames_;   // ADR 0069 R6: each enclosing async closure's scope frame   // an instance's name -> the instance (make_typevar)
     // The hidden type an opaque type reveals to, its arguments substituted; null
     // while the defining fn's body is not lowered yet.
     TypeRef reveal_opaque_(TypeRef t) {
@@ -12054,7 +12089,10 @@ private:
         if (name.ends_with("#0")) name.resize(name.size() - 2);
         if (!args.empty()) {
             name += "<";
-            for (size_t i = 0; i < args.size(); ++i) name += (i ? ", " : "") + type_str(args[i]);
+            // Source form: a closure literal's identity is in its spelling, so two instances over two
+            // literals of one signature are two names (the name keys current_type_bounds_ and is the
+            // TypeVar's identity, compute_type_uid).
+            for (size_t i = 0; i < args.size(); ++i) name += (i ? ", " : "") + type_str(args[i], true);
             name += ">";
         }
         LogosTypeBuilder t; t.kind = LogosType::Kind::TypeVar;
@@ -12066,6 +12104,7 @@ private:
         for (auto& b : dit->second.bounds)
             if (bound_is_copy_lang_item(b.trait_name, b.canonical_trait)) t.mut_ptr = true;
         TypeRef r = pool_->alloc(std::move(t));
+        opaque_by_name_.try_emplace(name, r);
         if (!current_type_bounds_.count(name)) {
             SemaSubst s;
             auto ta = r.type_args();

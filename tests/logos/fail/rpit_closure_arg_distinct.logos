@@ -1,0 +1,14 @@
+// Two instances of one opaque type over two closure literals are two types (rustc E0308): the
+// instance's arguments, closure identity included, are part of it.
+package rpit_closure_arg_distinct;
+trait Get { fn get(&self) -> i32; }
+struct C<F> { f: F }
+impl<F> Get for C<F> { fn get(&self) -> i32 { 1 } }
+fn wrap<F>(f: F) -> impl Get { C { f: f } }
+fn main() -> i32 {
+    let a = |x: i32| x + 10;
+    let b = |x: i32| x + 100;
+    let mut x = wrap(a);
+    x = wrap(b);
+    x.get()
+}

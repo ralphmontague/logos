@@ -1,0 +1,19 @@
+// ADR 0069 R6: two live futures of one mutating async closure are two `&mut` borrows of it.
+package async_closure_mut_calls_overlap;
+use logos.std.fmt;
+use logos.lcm.fiber;
+use logos.std.rt.fiber;
+async fn run() {
+    let mut v: Vec<i32> = Vec::new();
+    let mut push = async |x: i32| { v.push(x); v.len() };
+    let a = push(1);
+    let b = push(2);
+    println!("{} {}", a.await, b.await);
+}
+fn main() -> i32 {
+    let s: *mut Scheduler = sched_new();
+    unsafe { sched_set_current(s); }
+    let _h: JoinHandle<()> = spawn_task(run());
+    unsafe { sched_run(s); }
+    0
+}

@@ -104,7 +104,7 @@ bool Lowering::is_surface(TinyMapView n) noexcept {
     if (c == la::TRY_EXPR.code) return true;
     if (c == la::AWAIT_EXPR.code) return true;
     if (c == la::ASYNC_BLOCK.code && n.has_key(la::BODY)) return true;   // the core form holds VALUE
-    if (c == la::CLOSURE_EXPR.code && n.has_key(la::IS_ASYNC)) return true;
+    if (c == la::CLOSURE_EXPR.code && n.has_key(la::IS_ASYNC) && origin_of(n) != Origin::AsyncClosure) return true;
     if (c == la::LIST_COMP.code || c == la::MAP_COMP.code || c == la::WRIT_LIST_COMP.code ||
         c == la::WRIT_MAP_COMP.code)
         return true;
@@ -494,19 +494,7 @@ AnyVal Lowering::desugar(AnyVal v, Ctx ctx) {
     if (is_assign_code(c)) return ctx == Ctx::Stmt ? v : block({v}, n, Origin::ExprAssign);
     if (c == la::AWAIT_EXPR.code) return await_expr(n);
     if (c == la::ASYNC_BLOCK.code) return async_block(n);
-    if (c == la::CLOSURE_EXPR.code) {   // `async |..| e` (IS_ASYNC): ADR 0069 R6
-        diags_.push_back({line_of(n), "async closures are not supported yet (ADR 0069 R6); "
-                                      "use a closure returning an `async move` block"});
-        auto* m = doc_.make_tiny_map(n.size()).get();
-        auto& ar = doc_.arena();
-        const uint64_t bits = n.bitmap();
-        for (uint8_t k = 0; k < writ::TinyObjectMap::MAX_KEYS; ++k)
-            if ((bits & (1ull << k)) && k != la::IS_ASYNC.code) m->put(k, n.get(k), ar).get();
-        m->set_schema_type_code(n.schema_type_code());
-        AnyVal out = v;
-        out.set_ref(m);
-        return out;
-    }
+    if (c == la::CLOSURE_EXPR.code) return async_closure(n, v);   // `async |..| e` (IS_ASYNC)
     // An `else if …` / a non-block else of an EXPRESSION yields its value from
     // a block tail; a missing else of an expression is recorded in ORIGIN so
     // sema refuses it with the construct's own sentence.
@@ -763,7 +751,8 @@ AnyVal Lowering::try_expr(TinyMapView n) {
 // with (rustc's `_task_context`). R is the async fn's return type for its body,
 // else inferred. Sema types the result as an opaque `impl Future<Output = R>`.
 AnyVal Lowering::async_block(TinyMapView n) {
-    const Origin o = origin_of(n) == Origin::AsyncFn ? Origin::AsyncFn : Origin::AsyncBlock;
+    const Origin o = origin_of(n) == Origin::AsyncFn ? Origin::AsyncFn
+                   : origin_of(n) == Origin::AsyncClosure ? Origin::AsyncClosure : Origin::AsyncBlock;
     AnyVal ty = node(la::TYPE_REF.code, n, o,
                      {{la::NAME.code, str("ResumeTy")}, {la::RES.code, str(lang_item_path(n, "ResumeTy"))}});
     AnyVal param = node(la::PARAM.code, n, o,
@@ -778,6 +767,53 @@ AnyVal Lowering::async_block(TinyMapView n) {
     return node(la::STATIC_CALL.code, n, o,
                 {{la::RECEIVER.code, str(lang_item_path(n, "async_block"))}, {la::NAME.code, str("new")},
                  {la::ARGS.code, list_map({clos})}});
+}
+
+// ADR 0069 R6: an async closure `async [move] |p..| [-> R] B` (Rust 2024) is the closure
+//   [move] |p..| AsyncBlock::new(|mut __task_context: ResumeTy| -> R { let p = p; ..; B })
+// whose call returns the future of its body, as rustc's coroutine-closure: the
+// parameters are moved into the future (`let p = p;`, as an async fn's), the
+// closure's captures are the body's by reference into its environment (sema:
+// AsyncClosure), so the future borrows the closure it was called on. `B` is lowered
+// already, its `.await`s inside this async body.
+AnyVal Lowering::async_closure(TinyMapView n, AnyVal v) {
+    const Origin o = Origin::AsyncClosure;
+    std::vector<AnyVal> moves;
+    if (n.has_key(la::PARAMS))
+        if (TinyMapView pl = map_of(n.get(la::PARAMS.code)); !pl.is_null() && pl.has_key(la::ITEMS)) {
+            writ::ArrayView items(pl.get(la::ITEMS.code), nullptr);
+            for (uint64_t i = 0; i < items.size(); ++i) {
+                TinyMapView p = map_of(items.get(i));
+                if (p.is_null() || p.has_key(la::PAT) || !p.has_key(la::NAME) || p.has_key(la::IS_REF)) continue;
+                AnyVal nm = p.get(la::NAME.code);
+                const std::string_view pn = text_of(p, la::NAME.code);
+                if (!nm.is_pointer() || pn.empty() || pn == "_") continue;
+                AnyVal val = node(la::VAR_REF.code, n, o, {{la::NAME.code, nm}});
+                moves.push_back(p.has_key(la::IS_MUT)
+                    ? node(la::LET.code, n, o, {{la::NAME.code, nm}, {la::VALUE.code, val},
+                                                {la::IS_MUT.code, AnyVal::from_value(true)}})
+                    : node(la::LET.code, n, o, {{la::NAME.code, nm}, {la::VALUE.code, val}}));
+            }
+        }
+    AnyVal body = n.has_key(la::BODY) ? n.get(la::BODY.code) : n.get(la::VALUE.code);
+    moves.push_back(node(la::TAIL_EXPR.code, n, o, {{la::VALUE.code, body}}));
+    AnyVal ab = node(la::ASYNC_BLOCK.code, n, o,
+                     {{la::BODY.code, block(moves, n, o)},
+                      {la::RET_TYPE.code, n.has_key(la::RET_TYPE) ? n.get(la::RET_TYPE.code) : AnyVal{}}});
+    AnyVal fut = async_block(map_of(ab));
+    // The closure keeps IS_ASYNC (sema's mark); its body is the future, its result inferred.
+    auto* m = doc_.make_tiny_map(n.size() + 2).get();
+    auto& ar = doc_.arena();
+    const uint64_t bits = n.bitmap();
+    for (uint8_t k = 0; k < writ::TinyObjectMap::MAX_KEYS; ++k)
+        if ((bits & (1ull << k)) && k != la::BODY.code && k != la::VALUE.code && k != la::RET_TYPE.code)
+            m->put(k, n.get(k), ar).get();
+    m->put(la::BODY.code, block({node(la::TAIL_EXPR.code, n, o, {{la::VALUE.code, fut}})}, n, o), ar).get();
+    m->put(la::ORIGIN.code, AnyVal::from_value<int64_t>(int64_t(o)), ar).get();   // lowered: not again
+    m->set_schema_type_code(n.schema_type_code());
+    AnyVal out = v;
+    out.set_ref(m);
+    return out;
 }
 
 // ADR 0069 R2: `e.await`, as rustc lowers it (hir_lower_expr's make_lowered_await):

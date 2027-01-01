@@ -631,6 +631,7 @@ struct EClosure {
     bool                            ret_tied = false;   // CL_RET_TIED
     uint8_t                         ret_tied_mask = 0;  // CL_RET_TIED_MASK: which params (bit i); 0 = all
     bool                            once_bound = false; // CL_ONCE_BOUND
+    bool                            is_async = false;   // CL_ASYNC: an async closure (ADR 0069 R6)
     std::vector<std::string>        captures;
     std::vector<TypeRef>   capture_types;
     // C5-cl-08: per-capture flag — set when the closure body mutates the
