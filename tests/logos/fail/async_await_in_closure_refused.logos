@@ -1,5 +1,5 @@
 // ADR 0069 R2: a closure inside an async body is not async itself: `.await` in it is E0728, as
-// rustc says (an async closure is R6).
+// rustc says (an async closure, `async |..| e`, is R6).
 package async_await_in_closure_refused;
 async fn g() -> i64 { 1 }
 async fn h() -> i64 {

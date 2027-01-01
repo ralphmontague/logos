@@ -1,0 +1,21 @@
+// ADR 0069 R6: through an `AsyncFn` bound, the call's future may borrow `f`.
+package async_fn_bound_future_outlives;
+use logos.std.fmt;
+use logos.lcm.fiber;
+use logos.std.rt.fiber;
+async fn bad<F: AsyncFn(i32) -> i32>(f: F) -> i32 {
+    let fut = f(1);
+    drop(f);
+    fut.await
+}
+async fn run() {
+    let s = String::from("ab");
+    println!("{}", bad(async move |x: i32| x + s.len() as i32).await);
+}
+fn main() -> i32 {
+    let s: *mut Scheduler = sched_new();
+    unsafe { sched_set_current(s); }
+    let _h: JoinHandle<()> = spawn_task(run());
+    unsafe { sched_run(s); }
+    0
+}

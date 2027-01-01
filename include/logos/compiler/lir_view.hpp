@@ -816,6 +816,9 @@ struct FunctionView {
     bool closure_ret_tied() const noexcept {
         return detail::read_bool(self, lir_schema::decl_keys::CLOSURE_RET_TIED.code);
     }
+    bool closure_is_async() const noexcept {   // ADR 0069 R6: an async closure's body (FN_HINTS)
+        return (detail::read_i64(self, lir_schema::decl_keys::FN_HINTS.code) & lir_schema::decl_keys::HintAsyncClosure) != 0;
+    }
     uint64_t closure_ret_tied_mask() const noexcept {   // 0 = every parameter
         return static_cast<uint64_t>(detail::read_i64(self, lir_schema::decl_keys::CLOSURE_RET_TIED_MASK.code));
     }
@@ -2378,6 +2381,12 @@ public:
         auto* m = cl_map();
         if (!m) return false;
         auto av = m->get(lir_schema::closure_keys::ONCE_BOUND.code);
+        return !av.is_null() && av.as_value<uint8_t>() != 0;
+    }
+    bool is_async() const noexcept {   // ADR 0069 R6: CL_ASYNC
+        auto* m = cl_map();
+        if (!m) return false;
+        auto av = m->get(lir_schema::closure_keys::ASYNC.code);
         return !av.is_null() && av.as_value<uint8_t>() != 0;
     }
 

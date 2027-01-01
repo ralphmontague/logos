@@ -95,6 +95,7 @@ enum class Origin : int64_t {
     AsyncFn         = 19,  // an `async fn`'s body, wrapped as `async move { B }` (ADR 0069 R2)
     AsyncBlock      = 20,  // `async [move] { B }` (ADR 0069 R2)
     Await           = 21,  // `e.await` (ADR 0069 R2)
+    AsyncClosure    = 22,  // an async closure's body, `async { let p = p; B }` (ADR 0069 R6)
 };
 
 struct Diag {
@@ -171,6 +172,7 @@ private:
     //                              Poll::Ready(r) => break r, Poll::Pending => {} }
     //                            __task_context = AWAIT_YIELD(__task_context); } }
     writ::AnyVal async_block(writ::TinyMapView n);
+    writ::AnyVal async_closure(writ::TinyMapView n, writ::AnyVal v);
     writ::AnyVal await_expr(writ::TinyMapView n);
     std::string lang_item_path(writ::TinyMapView at, std::string_view l);
 

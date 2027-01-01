@@ -1671,7 +1671,18 @@ void SemaChecker::check_type_bounds(const std::string& target_name,
             const bool has_sig = bound.is_fn_family && (!bound.fn_params.empty() || bound.fn_ret);
             // `where &T: Tr`: the subject is the reference.
             const TypeRef subject = bound.on_ref_subject ? make_ref(bound.is_ref_mut, concrete) : concrete;
-            const obl::Selection sel = obl::select(obl_table_now_(), obl_env_(), bound_identity_(bound), subject,
+            // ADR 0069 R6: an `AsyncFn` / `AsyncFnMut` bound is met by a lending async closure of its
+            // family (the call's future holds the call's borrow); every other bound sees it as no Fn*.
+            std::optional<obl::Env> async_env;
+            if (bound.is_async_fn && bound.fn_level < 2) {
+                async_env.emplace(obl_env_());
+                async_env->closure_level = [](TypeRef c) {
+                    if (c.closure_fn_family() != TypeRef::FnFamily::Unstated) return int(c.closure_fn_family()) - 1;
+                    return 0;
+                };
+            }
+            const obl::Selection sel = obl::select(obl_table_now_(), async_env ? *async_env : obl_env_(),
+                                                   bound_identity_(bound), subject,
                                                    bound_targs, has_sig ? &sig : nullptr);
             // B62/B63: region check — bound's universally-quantified lifetimes
             // must satisfy two properties when matched against an impl's
@@ -1882,13 +1893,30 @@ void SemaChecker::check_type_bounds(const std::string& target_name,
                 const int req = bound.fn_level;
                 if (cv.kind() == LogosType::Kind::Closure) {
                     const int ck = obl_env_().closure_level(cv);
-                    if (ck > req) {
+                    // ADR 0069 R6: a lending async closure meets an `AsyncFn` / `AsyncFnMut` bound by
+                    // its family (the call's future holds the borrow); an `AsyncFnOnce` call would
+                    // consume the environment its future points into.
+                    int lk = ck;
+                    if (ck == 3 && bound.is_async_fn && req < 2)
+                        lk = int(cv.closure_fn_family()) - 1;
+                    if (lk == 3 && bound.is_async_fn) {
+                        error("an async closure that borrows its environment cannot be called through "
+                              "`AsyncFnOnce` yet (ADR 0069 R6): its future would outlive the environment "
+                              "the call consumes");
+                        continue;
+                    }
+                    if (lk == 3) {   // rustc's sentence
+                        error(std::format("async closure does not implement `{}` because it captures state "
+                                          "from its environment", bound.trait_name));
+                        continue;
+                    }
+                    if (lk > req) {
                         error(std::format(
                             "closure does not implement `{}`: its body {} a "
                             "captured variable, so it is `{}`",
                             bound.trait_name,
-                            ck == 2 ? "moves out (consumes)" : "mutates",
-                            ck == 2 ? "FnOnce" : "FnMut"));
+                            lk == 2 ? "moves out (consumes)" : "mutates",
+                            lk == 2 ? "FnOnce" : "FnMut"));
                         continue;
                     }
                 }
@@ -2211,6 +2239,7 @@ const obl::Env& SemaChecker::obl_env_() {
     // of any family, so it meets any Fn-family bound. No family is borrowed
     // from other literals of the same signature (#90, the map that did is gone).
     e.closure_level = [](TypeRef c) {
+        if (c.closure_is_lending()) return 3;   // ADR 0069 R6: no Fn* trait (above FnOnce)
         if (c.closure_fn_family() != TypeRef::FnFamily::Unstated) return int(c.closure_fn_family()) - 1;
         return 0;
     };
@@ -8852,6 +8881,7 @@ void SemaChecker::collect_fn(TinyMapView node, std::string_view struct_ctx,
     // no-op there. Method-level docs are Phase A.2.
     info.doc = take_pending_doc();
     info.type_params = read_type_params(node);
+    desugar_async_fn_bounds_(info.type_params);   // ADR 0069 R6
     info.lifetime_params = read_lifetime_params(node);
     // B69: capture fn's declared outlives bounds (header + where) so
     // call-site cross-check can validate caller satisfies callee's

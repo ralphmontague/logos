@@ -1,0 +1,19 @@
+// ADR 0069 R6 (a divergence from rustc, DIVERGENCES A4): a body that moves one capture out
+// and borrows another from the closure is not supported yet.
+package async_closure_lending_once;
+use logos.std.fmt;
+use logos.lcm.fiber;
+use logos.std.rt.fiber;
+async fn run() {
+    let a = String::from("a");
+    let b = String::from("bb");
+    let c = async move || { drop(a); b.len() };
+    println!("{}", c().await);
+}
+fn main() -> i32 {
+    let s: *mut Scheduler = sched_new();
+    unsafe { sched_set_current(s); }
+    let _h: JoinHandle<()> = spawn_task(run());
+    unsafe { sched_run(s); }
+    0
+}

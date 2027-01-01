@@ -23659,6 +23659,10 @@ lir::LExprPtr SemaChecker::lower_closure_expr(TinyMapView node) {
     bool is_move = node.has_key(la::IS_MOVE) &&
                    !node.get(la::IS_MOVE.code).is_null() &&
                    node.get(la::IS_MOVE.code).as_value<int32_t>() != 0;
+    // ADR 0069 R6: an async closure (the HIR's `|p..| AsyncBlock::new(..)`, IS_ASYNC kept), and the body
+    // closure of its future (origin AsyncClosure).
+    const bool is_async_closure = node.has_key(la::IS_ASYNC) && !node.get(la::IS_ASYNC.code).is_null();
+    const bool is_async_closure_body = !is_async_closure && hir_origin_(node) == hir::Origin::AsyncClosure;
 
     // Parse parameters. C5-cl-03: `|ref x: T|` binds x: &T. The param
     // itself takes T by value under a synth name; a body prologue let
@@ -23991,6 +23995,7 @@ lir::LExprPtr SemaChecker::lower_closure_expr(TinyMapView node) {
     // them moved into its fields — dropping here would double-free).
     const size_t closure_frame = scope_.size();   // the frame adopt_upvar_ copies upvars into
     push_closure_scope();
+    if (is_async_closure) async_closure_frames_.push_back(closure_frame);
     for (auto& p : params) {
         // Skip mut-bind synths: the user name is defined mutable below; defining
         // the synth too would give move-type params double drop glue.
@@ -24144,9 +24149,17 @@ lir::LExprPtr SemaChecker::lower_closure_expr(TinyMapView node) {
     inside_unsafe_ = saved_unsafe;
     closure_returns_ = saved_closure_returns;
     pop_scope();
+    if (is_async_closure) async_closure_frames_.pop_back();
     // §7.1: which outer vars did the body itself move?
     StrSet body_moved_outer;
     for (const auto& nm : body_ever_moved_) body_moved_outer.insert(nm);
+    // ADR 0069 R6: the future of an async closure's call owns what the call owns — its arguments and
+    // the closure body's own bindings are moved into it (as an async fn's parameters are), whatever the
+    // body does with them; the closure's captures are reached through its environment.
+    if (is_async_closure_body && !async_closure_frames_.empty())
+        for (size_t fi = async_closure_frames_.back(); fi < scope_.size(); ++fi)
+            for (const auto& [nm, vi] : scope_[fi].vars)
+                if (!vi.upvar) body_moved_outer.insert(nm);
     for (const auto& nm : outer_ever_moved_pre) body_ever_moved_.insert(nm);
 
     // C5-cl-06: if no `-> R` annotation, scan body stmts (via the
@@ -24225,7 +24238,7 @@ lir::LExprPtr SemaChecker::lower_closure_expr(TinyMapView node) {
         }();
         if (const auto ho = hir_origin_(node);
             (!inferred || (falls_off && has_infer_var_(inferred))) &&
-            (ho == hir::Origin::AsyncBlock || ho == hir::Origin::AsyncFn)) {
+            (ho == hir::Origin::AsyncBlock || ho == hir::Origin::AsyncFn || is_async_closure_body)) {
             bool any_concrete = false;
             for (auto& r : body_returns)
                 if (r.type && !has_infer_var_(r.type) && TypeRef(r.type).kind() != LogosType::Kind::Never &&
@@ -25050,6 +25063,27 @@ lir::LExprPtr SemaChecker::lower_closure_expr(TinyMapView node) {
             whole_ref_uses.count(ec->captures[i]))
             ec->capture_field_reprs[i] = 1;
     }
+    // ADR 0069 R6: what an async closure's future holds of each place (its body closure's
+    // representation), for the closure to judge whether the future borrows its environment.
+    if (is_async_closure_body) {
+        async_body_caps_.clear();
+        for (size_t i = 0; i < ec->captures.size(); ++i)
+            async_body_caps_.emplace_back(ec->captures[i], ec->capture_field_reprs[i]);
+    }
+    // ADR 0069 R6: A LENDING ASYNC CLOSURE. Its future borrows the closure's environment when the
+    // body takes a reference to a place the environment holds — a value the closure owns, or a
+    // place it holds by `&mut` (a reborrow through `&'env mut`). A shared reference to a place the
+    // closure itself holds by shared reference is a reborrow at the outer region, and a place
+    // copied or moved into the future borrows nothing: those calls are plain Fn* calls (rustc
+    // implements the Fn traits for an async closure exactly when it is not lending).
+    bool async_lending = false;
+    if (is_async_closure)
+        for (auto& [nm, inner_repr] : async_body_caps_) {
+            if (inner_repr == 0) continue;
+            for (size_t i = 0; i < ec->captures.size(); ++i)
+                if (ec->captures[i] == nm && !(inner_repr == 1 && ec->capture_field_reprs[i] == 1))
+                    async_lending = true;
+        }
     // R0: the place each capture is taken from — its binding in the creating
     // scope (the closure's own scope is popped by now); a narrow capture's
     // place is that binding's `capture_paths` projection, built as the place
@@ -25147,7 +25181,8 @@ lir::LExprPtr SemaChecker::lower_closure_expr(TinyMapView node) {
     // ADR 0069 R3: an async body runs once, across its resumes, and owns its
     // environment as an FnOnce body does: at its end it drops the captures it
     // did not move out (rustc's coroutine upvars).
-    if (const auto o = hir_origin_(node); o == hir::Origin::AsyncBlock || o == hir::Origin::AsyncFn)
+    if (const auto o = hir_origin_(node); o == hir::Origin::AsyncBlock || o == hir::Origin::AsyncFn ||
+                                          is_async_closure_body)
         closure_kind_value = 2;
     // ADR 0029 S2: THE CAPTURE TYPES ARE COMPUTED BEFORE THE TYPE IS MINTED,
     // so the literal's type can carry its own env — the same move #440 forced
@@ -25174,7 +25209,14 @@ lir::LExprPtr SemaChecker::lower_closure_expr(TinyMapView node) {
       : closure_kind_value == 1 ? TypeRef::FnFamily::FnMut
                                 : TypeRef::FnFamily::Fn,
         closure_literal_identity(emit_pkg_(), closure_id),
-        literal_captures, closure_def_path_(), closure_parent_args_());
+        literal_captures, closure_def_path_(), closure_parent_args_(), is_async_closure, async_lending);
+    // A lending async closure is called through `&self` / `&mut self` (its future borrows the
+    // environment): one whose body also moves a capture out needs a by-move future of its own
+    // (rustc's `AsyncFnOnce::CallOnceFuture`), which is not built.
+    if (async_lending && closure_kind_value == 2)
+        error("an async closure whose body moves a captured value out and borrows another from its "
+              "environment is not supported yet (ADR 0069 R6): move both, or borrow both");
+    ec->is_async = is_async_closure;
     // The per-literal capture list the `dyn` coercion's lifetime check reads,
     // by mode as the type's (a shared `&T` capture is kept as itself: a reborrow).
     {

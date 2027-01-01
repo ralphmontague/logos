@@ -2,7 +2,7 @@
 
 Status: PROPOSED (User asked for async that works well with fibers, 2026-12-31; Q1-Q3 answered the same
 day, folded into D2, D4 and D5). R1 to R5 are implemented, and R6's
-`async fn` in traits (Progress, below).
+`async fn` in traits and async closures (Progress, below).
 
 ## Problem
 
@@ -342,3 +342,44 @@ kernel writes into freed memory.
     fail/async_fn_trait_output_mismatch, rpitit_impl_bound_mismatch, rpitit_refine_unmet_bound,
     async_fn_trait_dyn_refused, async_fn_trait_borrow_held. fail/async_fn_trait_impl_refused is
     gone.
+- R6 (second part), series async-closure (2027-01-01): async closures and `AsyncFn*` bounds, as Rust
+  1.85's.
+  - HIR: `async [move] |p..| [-> R] B` is a closure (it keeps IS_ASYNC; origin AsyncClosure) whose
+    body is `AsyncBlock::new(|mut __task_context: ResumeTy| -> R { let p = p; ..; B })`, the
+    lowering of an `async move` block over the parameters. A parameter that is a pattern is not moved
+    whole into the future; its bindings are, as the block captures them.
+  - Sema: the inner body moves every binding of the async closure's frame into the future (its
+    parameters and the locals of B), and takes the closure's captures as the closure holds them. The
+    closure's type records that it is async and whether it LENDS: its future borrows the closure when
+    the future reaches a capture through the closure (a capture the closure owns, or one it holds by
+    `&mut`); a shared-reference capture is copied into the future, which then does not borrow the
+    closure (rustc's "captures state from its environment").
+  - A lending closure implements no `Fn*` trait (rustc's refusal, with its sentence), since
+    `Fn::call`'s output cannot borrow the callee; a non-lending one is an ordinary `Fn*` closure
+    returning its future. Called directly, a lending closure's future holds the call's autoref of
+    the closure: `drop(f)` while the future lives, or two live futures of a mutating closure, are
+    E0505 / E0499 as in rustc.
+  - `AsyncFn(A..) -> R`, `AsyncFnMut`, `AsyncFnOnce` are lang items in logos.lang.ops and in the
+    prelude, as rustc's 2024 prelude. Sema reads the bound as the Fn-family bound of the same level
+    whose output is a type parameter of its own bounded `Future<Output = R>`
+    (`desugar_async_fn_bounds_`, appended after the written parameters; rustc's `CallRefFuture`).
+    Async closures (lending ones by their family), closures returning futures and async fns meet it.
+    Through the bound, a call's future may hold the borrow of `f`.
+  - Instance-checked: the borrow checker judges a generic body at its instances, so `drop(f)` with a
+    future of `f(..)` alive is refused where the future borrows (a lending closure), and accepted
+    where it does not; rustc refuses it in the generic body. The same holds for an RPIT that captures
+    a lifetime its hidden type does not use (DIVERGENCES A4).
+  - Not yet: a lending closure through `AsyncFnOnce`, and a lending closure whose body moves a
+    capture out (rustc's AsyncFnOnce-only closure): both refused with "not supported yet (ADR 0069
+    R6)"; `async` closures as `dyn AsyncFn*` objects.
+  - Found on the way, fixed (not async-specific):
+    - An opaque type's identity was its name only: `wrap(a)` and `wrap(b)` over two closure literals
+      interned as one `impl Trait` type, and the second call ran the first closure. An opaque
+      instance is now its key and its arguments (closure identity included).
+    - A grammar rule that spread another's keys dropped IS_MOVE from `async move |..|`: the spread
+      skipped the span keys by code, and RAW_LINE shares its code with IS_MOVE (peg_gen_cpp now skips
+      them only where the rule itself does not set that code).
+  - Tests: async_closure_call, async_fn_bound, rpit_closure_arg_identity; fail/async_closure_fn_bound_lending
+    (was async_closure_refused), async_closure_future_outlives, async_closure_mut_calls_overlap,
+    async_closure_capture_outlived, async_fn_mut_bound_overlap, async_fn_bound_future_outlives,
+    async_fn_once_bound_lending, async_closure_lending_once, rpit_closure_arg_distinct.

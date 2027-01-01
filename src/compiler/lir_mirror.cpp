@@ -1777,6 +1777,7 @@ const uint8_t* LirMirrorEmitter::emit_closure(const EClosure& c) {
     if (c.ret_tied) put(map_off, ck::RET_TIED, put_bool(true));
     if (c.ret_tied && c.ret_tied_mask) put(map_off, ck::RET_TIED_MASK, put_u8(c.ret_tied_mask));
     if (c.once_bound) put(map_off, ck::ONCE_BOUND, put_bool(true));
+    if (c.is_async) put(map_off, ck::ASYNC, put_bool(true));
     put(map_off, ck::AS_FN_PTR, put_bool(c.as_fn_ptr));
     if (c.fn_once) put(map_off, ck::FN_ONCE, put_bool(true));
     if (c.capture_body_moved.size() == c.captures.size() && !c.captures.empty()) {
@@ -2726,6 +2727,7 @@ lir_view::FunctionView lir_emit_closure_body_fn(lir::LProgram& prog, lir_view::E
     f.str(dk::UNIT_KEY, unit_key);
     f.str_always(dk::CLOSURE_OF, parent);
     f.flag(dk::CLOSURE_RET_TIED, v.ret_tied());
+    if (v.is_async()) f.i64(dk::FN_HINTS, dk::HintAsyncClosure);
     if (v.ret_tied() && v.ret_tied_mask()) f.i64(dk::CLOSURE_RET_TIED_MASK, v.ret_tied_mask());
     f.type(dk::RET_TYPE, v.ret_type(pool));
     {

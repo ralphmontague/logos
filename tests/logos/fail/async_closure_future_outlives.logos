@@ -1,0 +1,19 @@
+// ADR 0069 R6: the future of a call to a lending async closure borrows the closure.
+package async_closure_future_outlives;
+use logos.std.fmt;
+use logos.lcm.fiber;
+use logos.std.rt.fiber;
+async fn run() {
+    let owned = String::from("hello");
+    let f = async move |x: usize| owned.len() + x;
+    let fut = f(1);
+    drop(f);
+    println!("{}", fut.await);
+}
+fn main() -> i32 {
+    let s: *mut Scheduler = sched_new();
+    unsafe { sched_set_current(s); }
+    let _h: JoinHandle<()> = spawn_task(run());
+    unsafe { sched_run(s); }
+    0
+}

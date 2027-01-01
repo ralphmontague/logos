@@ -1,0 +1,18 @@
+// ADR 0069 R6: through an `AsyncFnMut` bound, each call's future holds `&mut f`.
+package async_fn_mut_bound_overlap;
+use logos.std.fmt;
+use logos.lcm.fiber;
+use logos.std.rt.fiber;
+async fn bad<F: AsyncFnMut(i32) -> i32>(mut f: F) -> i32 {
+    let a = f(1);
+    let b = f(2);
+    a.await + b.await
+}
+async fn run() { let k = 1; println!("{}", bad(async |x: i32| x + k).await); }
+fn main() -> i32 {
+    let s: *mut Scheduler = sched_new();
+    unsafe { sched_set_current(s); }
+    let _h: JoinHandle<()> = spawn_task(run());
+    unsafe { sched_run(s); }
+    0
+}

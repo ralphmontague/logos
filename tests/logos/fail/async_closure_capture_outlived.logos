@@ -1,0 +1,19 @@
+// ADR 0069 R6: a future of a non-move async closure borrows what the closure borrows.
+package async_closure_capture_outlived;
+use logos.std.fmt;
+use logos.lcm.fiber;
+use logos.std.rt.fiber;
+async fn run() {
+    let name = String::from("abc");
+    let g = async |x: usize| name.len() + x;
+    let fut = g(1);
+    drop(name);
+    println!("{}", fut.await);
+}
+fn main() -> i32 {
+    let s: *mut Scheduler = sched_new();
+    unsafe { sched_set_current(s); }
+    let _h: JoinHandle<()> = spawn_task(run());
+    unsafe { sched_run(s); }
+    0
+}

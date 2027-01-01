@@ -198,6 +198,7 @@ struct Body {
     bool                     is_closure = false;
     bool                     fn_once = false;    // a closure whose literal is `FnOnce`: it owns its environment
     bool                     ret_tied = false;   // a closure: CL_RET_TIED
+    bool                     is_async_closure = false;   // ADR 0069 R6: its result borrows its environment
     uint64_t                 ret_tied_mask = 0;  // …to which parameters (bit i; 0 = every one)
     uint32_t                 n_captures = 0;   // a closure: locals 1..n_captures are its captures
     std::set<std::string>    lifetime_params;   // the function's declared `'a`s
@@ -760,6 +761,7 @@ public:
         body_.name = "closure " + std::string(cf.name());
         body_.is_closure = true;
         body_.ret_tied = cf.closure_ret_tied();
+        body_.is_async_closure = cf.closure_is_async();
         body_.ret_tied_mask = cf.closure_ret_tied_mask();
         copy_tvs_ = parent_copy_tvs_;
         aliases_.clear();
@@ -2220,6 +2222,10 @@ private:
                         // fixed by the trait's arguments, which the written signature
                         // relates below; the object's own region cannot reach it.
                         t.closure_recv = ct && ct.handle_kind().fn != TypeRef::FnFamily::Unstated ? -1 : 1;
+                        // ADR 0069 R6: an async closure's result is the future of its body, which borrows
+                        // the environment: `AsyncFn::async_call(&self) -> CallRefFuture<'_>`, so the
+                        // autoref's loan reaches the result.
+                        if (pointee && pointee.closure_is_lending()) t.sig_to_result = ~uint64_t(0);
                         break;
                     }
                     case CM::Once: {
@@ -2261,6 +2267,11 @@ private:
                             [&] { size_t n = 0; v.each_arg([&](lir_view::ExprRef) { ++n; }); return n; }() == it->second.first.size()) {
                             t.has_sig = true;
                             t.sig_to_result = signature_mask_of_sig(it->second.first, it->second.second, /*arg_off=*/1);
+                            // ADR 0069 R6: an `AsyncFn*` bound's future (its synthetic `__asyncfut_*`
+                            // result, desugar_async_fn_bounds_) may borrow the callable.
+                            if (TypeRef r = it->second.second; r && r.kind() == LogosType::Kind::TypeVar &&
+                                std::string_view(r.type_var_name()).starts_with("__asyncfut_"))
+                                t.sig_to_result |= 1;
                         }
                 }
                 v.each_arg(arg_value);
@@ -7996,7 +8007,11 @@ void BirFacts::emit(dl::Database& db, dl::Symbols& syms) {
                 // MUTABLE reborrow needs the capture uniquely (rustc's unique
                 // borrow), so it is bounded by `'env` all the same; a shared
                 // reborrow of an ImmBorrow capture is not (`&*q` copies out).
-                if (b_.is_closure)
+                // ADR 0069 R6: AN ASYNC CLOSURE'S ENVIRONMENT LIVES AS LONG AS ITS FUTURE. The call
+                // returns the future of its body, which reaches the captures through the environment
+                // (rustc's `AsyncFn::CallRefFuture<'env>`); the caller's autoref loan of the closure
+                // reaches the result instead (the ClosureCall arm), so nothing dies here.
+                if (b_.is_closure && !b_.is_async_closure)
                     for (bir::LocalId li = 1; li <= b_.n_captures && li < b_.locals.size(); ++li) {
                         const uint8_t mode = b_.locals[li].capture_mode;
                         if (mode != 0) access(p, {li, {}}, Access::StorageDead);

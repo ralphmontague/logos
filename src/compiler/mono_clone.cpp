@@ -3788,6 +3788,7 @@ lir_view::ExprRef Mono::subst_expr(lir_view::ExprRef eref, const SubstMap& s,
             nc->ret_tied  = v.ret_tied();
             nc->ret_tied_mask = v.ret_tied_mask();
             nc->once_bound = v.once_bound();
+            nc->is_async  = v.is_async();   // ADR 0069 R6
             nc->as_fn_ptr = v.as_fn_ptr();
             nc->fn_once   = v.fn_once();
             v.each_capture_name([&](std::string_view cn) {

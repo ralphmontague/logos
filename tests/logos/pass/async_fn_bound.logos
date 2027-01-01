@@ -1,0 +1,35 @@
+// ADR 0069 R6: `AsyncFn` / `AsyncFnMut` / `AsyncFnOnce` bounds, met by async closures (lending
+// ones included), by closures returning futures and by async fns.
+package async_fn_bound;
+use logos.std.fmt;
+use logos.lcm.fiber;
+use logos.std.rt.fiber;
+async fn twice<F: AsyncFn(i32) -> i32>(f: F) -> i32 { f(1).await + f(2).await }
+async fn twice_ref<F: AsyncFn(i32) -> i32>(f: &F) -> i32 { let a = f(1); let b = f(2); a.await + b.await }
+async fn twice_mut<F: AsyncFnMut(i32) -> usize>(mut f: F) -> usize { f(1).await + f(2).await }
+async fn once<F>(f: F) -> String where F: AsyncFnOnce() -> String { f().await }
+async fn plus_one(x: i32) -> i32 { x + 1 }
+async fn run() {
+    let k = 10;
+    println!("a {}", twice(async |x: i32| x + k).await);
+    let s = String::from("abc");
+    println!("b {}", twice(async move |x: i32| x + s.len() as i32).await);
+    let mut v: Vec<i32> = Vec::new();
+    println!("c {}", twice_mut(async |x: i32| { v.push(x); v.len() }).await);
+    println!("d {:?}", v);
+    println!("e {}", twice(|x: i32| async move { x * 100 }).await);
+    println!("f {}", twice(plus_one).await);
+    let t = String::from("owned");
+    println!("g {}", once(async move || t).await);
+    let u = String::from("ab");
+    let g = async move |x: i32| u.len() as i32 + x;
+    println!("h {}", twice_ref(&g).await);
+    println!("i {}", g(0).await);
+}
+fn main() -> i32 {
+    let s: *mut Scheduler = sched_new();
+    unsafe { sched_set_current(s); }
+    let _h: JoinHandle<()> = spawn_task(run());
+    unsafe { sched_run(s); }
+    0
+}

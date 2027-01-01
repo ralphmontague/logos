@@ -4458,9 +4458,24 @@ private:
                 std::string skip = augments(action)
                     ? std::format("k_ == {}::SRC_LINE.code", ast_ns_)
                     : std::format("k_ == {}::CODE.code || k_ == {}::SRC_LINE.code", ast_ns_, ast_ns_);
+                // The auto-stamped keys share codes with ordinary ones (RAW_LINE is IS_MOVE's 44,
+                // RAW_OFF IS_REF's 45): one the spread rule's own actions set is that key, and is
+                // copied (`async move |..|` lost its IS_MOVE to the RAW_LINE skip).
+                std::set<int32_t> own_keys;
+                if (size_t si = size_t(expr.index); si >= 1 && si <= seq.size()) {
+                    const Item& it = seq[si - 1];
+                    if (it.kind == int32_t(ast::RULE_REF) && it.grammar_alias.empty())
+                        for (const auto& rr : g_.rules)
+                            if (rr.name == it.name)
+                                for (const auto& a : rr.alts)
+                                    if (a.action)
+                                        for (const auto& sf : a.action->fields)
+                                            own_keys.insert(field_code(rr.group, sf.name));
+                }
                 for (const char* auto_f : {"SRC_SPAN", "RAW_LINE", "RAW_OFF"})
                     if (std::any_of(g_.fields.begin(), g_.fields.end(),
-                                    [&](const auto& f) { return f.group.empty() && f.name == auto_f; }))
+                                    [&](const auto& f) { return f.group.empty() && f.name == auto_f; }) &&
+                        !own_keys.count(field_code("", auto_f)))
                         skip += std::format(" || k_ == {}::{}.code", ast_ns_, auto_f);
                 w.fmt("        if (!sp_->has_key(k_) || {}) continue;", skip);
                 w.fmt("        node->put(k_, sp_->get(k_), logos::writ::WritAccess::arena(doc_)).get();");

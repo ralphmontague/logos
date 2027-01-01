@@ -1,0 +1,18 @@
+// ADR 0069 R6 (a divergence from rustc, DIVERGENCES A4): a lending async closure is not
+// passed to `AsyncFnOnce` yet.
+package async_fn_once_bound_lending;
+use logos.std.fmt;
+use logos.lcm.fiber;
+use logos.std.rt.fiber;
+async fn once<F: AsyncFnOnce(i32) -> usize>(f: F) -> usize { f(1).await }
+async fn run() {
+    let s = String::from("ab");
+    println!("{}", once(async move |x: i32| s.len() + x as usize).await);
+}
+fn main() -> i32 {
+    let s: *mut Scheduler = sched_new();
+    unsafe { sched_set_current(s); }
+    let _h: JoinHandle<()> = spawn_task(run());
+    unsafe { sched_run(s); }
+    0
+}

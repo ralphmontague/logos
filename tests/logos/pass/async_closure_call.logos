@@ -1,0 +1,47 @@
+// ADR 0069 R6: async closures — `async [move] |..| body` — called directly and through a
+// plain Fn bound, by copy, by reference, by move and mutating.
+package async_closure_call;
+use logos.std.fmt;
+use logos.lcm.fiber;
+use logos.std.rt.fiber;
+fn apply<F: Fn(usize) -> Fut, Fut: Future<Output = usize>>(f: F) -> Fut { f(1) }
+async fn run() {
+    let k: i32 = 10;
+    let f = async |x: i32| x + k;
+    println!("a {}", f(1).await + f(2).await);
+    let name = String::from("abc");
+    let g = async |x: i32| -> i32 { name.len() as i32 + x };
+    println!("b {} {}", g(1).await, g(2).await);
+    let owned = String::from("hello");
+    let m = async move |n: usize| owned.len() + n;
+    println!("c {} {}", m(1).await, m(5).await);
+    let mut v: Vec<i32> = Vec::new();
+    let mut push = async |x: i32| { v.push(x); v.len() };
+    let a = push(3).await;
+    let b = push(4).await;
+    println!("d {} {} {:?}", a, b, v);
+    let s2 = String::from("xy");
+    let p = async |t: String| -> usize { t.len() + s2.len() };
+    println!("e {}", p(String::from("abcd")).await);
+    // Not lending (its future copies the reference it holds): it is an Fn, and outlives.
+    let kk = 5usize;
+    println!("f {}", apply(async |x: usize| x + kk).await);
+    let s = String::from("abc");
+    let byref = apply(async |x: usize| x + s.len());
+    println!("g {}", byref.await);
+    let h = async |x: usize| x + s.len();
+    let fut = h(1);
+    drop(h);
+    println!("h {}", fut.await);
+    let a1 = String::from("a");
+    let b1 = String::from("bb");
+    let once = async || { drop(a1); b1.len() };
+    println!("i {}", once().await);
+}
+fn main() -> i32 {
+    let s: *mut Scheduler = sched_new();
+    unsafe { sched_set_current(s); }
+    let _h: JoinHandle<()> = spawn_task(run());
+    unsafe { sched_run(s); }
+    0
+}

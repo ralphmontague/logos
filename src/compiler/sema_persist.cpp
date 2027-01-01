@@ -76,7 +76,8 @@ FIELDS(LogosTypeBuilder, F(kind), F(mut_ptr), F(pointee), F(lifetime), F(elem), 
        F(type_var_name), F(assoc_base), F(assoc_type_name), F(gat_args), F(const_val));
 FIELDS(TraitBound, F(trait_name), F(canonical_trait), F(identity_trait), F(trait_def), F(type_args),
        F(lifetime_args), F(hrtb_binders), F(assoc_eqs), F(assoc_bounds), F(fn_params), F(fn_ret),
-       F(is_fn_family), F(fn_level), F(is_relaxed), F(unresolved_in_scope), F(on_ref_subject), F(is_ref_mut));
+       F(is_fn_family), F(fn_level), F(is_relaxed), F(unresolved_in_scope), F(on_ref_subject), F(is_ref_mut),
+       F(is_async_fn));
 FIELDS(TypeParam, F(name), F(bounds), F(is_variadic), F(is_const), F(const_type), F(default_type),
        F(lifetime_outlives), F(implicit_sized), F(spelling));
 FIELDS(Visibility, F(is_public), F(scope));

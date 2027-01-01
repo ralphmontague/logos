@@ -16,6 +16,8 @@ pub use logos.lang.marker;
 // From core::ops, rustc's prelude has Fn / FnMut / FnOnce (and Drop, in logos.lang.drop) only: an
 // operator trait is in scope where imported (`use logos.lang.ops;`), as `std::ops::Add`.
 pub use logos.lang.ops.{Fn, FnMut, FnOnce};
+// …and AsyncFn / AsyncFnMut / AsyncFnOnce, as rustc's 2024 prelude (ADR 0069 R6).
+pub use logos.lang.ops.{AsyncFn, AsyncFnMut, AsyncFnOnce};
 
 // Conversion: AsRef, AsMut, From, Into, TryFrom, TryInto — rustc's prelude items, not the package:
 // `Borrow` / `BorrowMut` are in scope only where imported (`use logos.lang.convert;`), as `std::borrow`'s.
