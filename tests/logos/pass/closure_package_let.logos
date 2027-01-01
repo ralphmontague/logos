@@ -1,0 +1,29 @@
+// A closure naming a package-level `let` or static reads it, it does not capture it (rustc captures
+// upvars only): the env held a slot with no source place and the borrow checker's lowering aborted.
+// Beside a captured local; an async fn's body (a closure) reads it too.
+package closure_package_let;
+use logos.std.fmt;
+use logos.lcm.fiber;
+
+let K: i64 = 7;
+static S: i64 = 100;
+
+fn apply(f: impl Fn(i64) -> i64, x: i64) -> i64 { f(x) }
+
+async fn plus_k(x: i64) -> i64 { x + K }
+
+fn main() -> i32 {
+    let c = |x: i64| -> i64 { x + K };
+    println!("{}", c(1));
+    println!("{}", apply(|x: i64| -> i64 { x * K + S }, 2));
+    let nested = |x: i64| -> i64 { let inner = |y: i64| -> i64 { y + K + S }; inner(x) };
+    println!("{}", nested(3));
+    let k: i64 = 1000;
+    let m = move |x: i64| -> i64 { x + k + K };
+    println!("{}", m(4));
+    let sc: *mut Scheduler = sched_new();
+    unsafe { sched_set_current(sc); }
+    let _h: JoinHandle<()> = spawn_task(async { println!("{}", plus_k(5).await); });
+    unsafe { sched_run(sc); }
+    0
+}

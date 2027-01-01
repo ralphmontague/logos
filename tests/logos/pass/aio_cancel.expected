@@ -1,0 +1,13 @@
+exit: 0
+stdout:
+accept: elapsed
+connected
+recv: elapsed
+sent 4
+received 4 true
+cancelled buffer untouched true
+recv polled: pending true
+sleep polled: pending true
+in flight after drops false
+sync read 4 true
+second buffer untouched true

@@ -7890,8 +7890,9 @@ GONE-FILE  stdlib/lcm/deem/facthistory.logos  deleted at P5: FactHistory, the ep
 #                ALL 14796 -> 14811 (+15), NOIMPORTED 10236 -> 10251 (+15) — series async-syntax: pass ufcs_wrapped_self_receiver, opaque_subtrait_projection; fail async_await_outside_async_refused, async_await_in_closure_refused, async_await_in_nested_fn_refused, async_block_break_refused, async_main_refused, async_closure_refused, async_fn_trait_impl_refused, async_fn_does_not_compile_yet, async_await_output_typed, async_try_after_await_typed, async_fn_return_mismatch, async_fn_get_typed, async_await_not_future_refused.
 #                ALL 14811 -> 14818 (+7), NOIMPORTED 10251 -> 10258 (+7) — series async-coro: pass async_fn_suspends, async_locals_across_await, async_capture_drops, async_drop_mid_way, async_fiber_get_await, async_fn_typed_runs (was fail async_fn_does_not_compile_yet); fail async_fn_recursive_refused, async_future_in_enum_refused.
 #                ALL 14818 -> 14821 (+3), NOIMPORTED 10258 -> 10261 (+3) — series async-exec: pass async_spawn_task, async_task_xthread, match_shadow_scrutinee_drop.
-REGISTRY-ALL         14821
-REGISTRY-NOIMPORTED  10261
+#                ALL 14821 -> 14828 (+7), NOIMPORTED 10261 -> 10268 (+7) — series async-io: pass aio_sleep, aio_tcp, aio_cancel, aio_file, aio_pool, closure_package_let, static_call_impl_region.
+REGISTRY-ALL         14828
+REGISTRY-NOIMPORTED  10268
 REGISTRY-TIERCOMMIT  179
 RENAMED-FIXTURE  tests/imported/fail/regions/regions-creating-enums.logos  tests/imported/pass/regions/regions-creating-enums.logos  `&Ast::Num(3i64)` (no Box in the imported shape) is a promoted constant once const promotion takes enum values; rustc 1.98.1 compiles it, exit 0
 RENAMED-FIXTURE  tests/imported/admit/regions/outlives-with-missing.logos  tests/imported/fail/regions/outlives-with-missing.logos  2026-09-13f: the bc_admits row it carried (lifereg.R17) was CLOSED, so the program leaves the admit shelf and becomes an ordinary fail fixture pinning the undeclared where SUBJECT refused as an unknown type

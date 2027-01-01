@@ -23241,7 +23241,26 @@ lir::LExprPtr SemaChecker::lower_static_call(TinyMapView node) {
         error(std::format("static call '{}': expected {} args, got {}",
               mangled, fi.param_types.size(), n_args));
     } else {
-        auto ipts_ = inst_call_params_(fi.param_types, fi.lifetime_params, arg_exprs, fi.ret_type);
+        // An associated fn's binders are its own and its impl's (`impl<'a> Tr for
+        // W<'a>`: `Tr::m(&mut w)` at `W<'static>` binds 'a := 'static), as the
+        // method-call site's: every non-static named region of the signature.
+        std::vector<std::string> binders_ = fi.lifetime_params;
+        {
+            std::unordered_set<std::string> rb_;
+            for (auto p0_ : fi.param_types) collect_param_regions_(p0_, rb_);
+            collect_param_regions_(fi.ret_type, rb_);
+            for (auto& r_ : rb_)
+                if (!outlives_is_static(r_) && r_ != "'_" && r_ != "_" && !r_.empty() &&
+                    std::find(binders_.begin(), binders_.end(), r_) == binders_.end())
+                    binders_.push_back(r_);
+        }
+        std::vector<TypeRef> ipts_;
+        if (binders_.size() == fi.lifetime_params.size())
+            ipts_ = inst_call_params_(fi.param_types, fi.lifetime_params, arg_exprs, fi.ret_type);
+        else {
+            auto ac_ = apart_call_(fi.param_types, fi.ret_type, binders_, {});
+            ipts_ = inst_call_params_(ac_.pts, ac_.binders, arg_exprs, fi.ret_type, &ac_.back);
+        }
         for (uint64_t i = 0; i < n_args; ++i) {
             auto pt = fi.param_types[i];
             expect_arg_(arg_exprs[i], pt, CoercePos::CallArg, std::format("static call '{}' arg {}", mangled, i + 1),
@@ -24341,6 +24360,10 @@ lir::LExprPtr SemaChecker::lower_closure_expr(TinyMapView node) {
     auto add_capture_path = [&](const std::string& root, const std::string& path_in) {
         if (param_names.count(root)) return;
         if (is_body_local(root)) return;   // #444
+        // A package-level `let` / static is no binding of a frame: it is named,
+        // not captured (rustc captures only upvars). Captured, the env held a
+        // slot with no source place and the borrow checker's lowering aborted.
+        if (!is_local_binding_(root)) return;
         TypeRef t = lookup(root);
         if (!t) return;
         std::string path = path_in;

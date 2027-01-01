@@ -1,0 +1,380 @@
+// Logos standard library — logos.std.io.aio: async I/O on the reactor (ADR 0069 R5).
+//
+// Futures over the thread's reactor (std.rt.fiber: io_uring, or the epoll
+// engine of ADR 0068), Rust's API: a future borrows its buffer, `.await` in
+// async code or `get()` on a fiber waits for it, and dropping it cancels the
+// operation. Each future holds the operation's completion record (`IoOp`) by
+// value; it is submitted at the first poll, when the future is pinned, and the
+// reactor wakes the future's waker with the result. Dropped with the operation
+// in flight, the future cancels it and waits for its completion, so the kernel
+// never writes into a buffer the caller got back (ADR 0069 D5).
+//
+// An operation completes on the reactor of the thread that first polled it:
+// a task stays on its thread (ADR 0069 D4). Polling with no reactor on the
+// thread panics.
+//
+// Sockets and timers, and reads, writes and fsync of open files; opening
+// files, processes and the rest follow (R5).
+
+package logos.std.io.aio;
+
+use logos.std.rt.fiber;          // IoOp, io_op
+use logos.std.io.net;            // TcpListener, TcpStream, SockAddr4
+use logos.std.io.fs;             // File
+use logos.std.io.error;          // IoError
+use logos.std.time;              // Duration
+use logos.lang.task;
+use logos.lang.pin;
+use logos.lang.marker;
+use logos.lang.result;
+
+extern fn socket(domain: i32, typ: i32, protocol: i32) -> i32;
+extern fn close(fd: i32) -> i32;
+
+extern fn logos_io_uring_prep_timeout(sqe: *mut u8, ts: *const u8, count: i32, flags: i32);
+extern fn logos_io_uring_prep_accept(sqe: *mut u8, fd: i32, addr: *mut u8, addrlen: *mut u8,
+                                     flags: i32);
+extern fn logos_io_uring_prep_connect(sqe: *mut u8, fd: i32, addr: *const u8, addrlen: i32);
+extern fn logos_io_uring_prep_recv(sqe: *mut u8, fd: i32, buf: *mut u8, nbytes: i32, flags: i32);
+extern fn logos_io_uring_prep_send(sqe: *mut u8, fd: i32, buf: *const u8, nbytes: i32, flags: i32);
+extern fn logos_io_uring_prep_read(sqe: *mut u8, fd: i32, buf: *mut u8, nbytes: i32, offset: i64);
+extern fn logos_io_uring_prep_write(sqe: *mut u8, fd: i32, buf: *const u8, nbytes: i32,
+                                    offset: i64);
+extern fn logos_io_uring_prep_fsync(sqe: *mut u8, fd: i32);
+
+let ETIME: i32 = 62;
+let I32_MAX: usize = 2147483647;
+
+// A CQE result as a byte count or an error.
+fn io_count(res: i32) -> Result<usize, IoError> {
+    if res < 0 { return Result::Err(io_error_from_errno(0 - res)); }
+    return Result::Ok(res as usize);
+}
+
+// A buffer length as the i32 an SQE takes (a larger request is done in part,
+// as a short read or write).
+fn sqe_len(n: usize) -> i32 {
+    if n > I32_MAX { return I32_MAX as i32; }
+    return n as i32;
+}
+
+// ── Timers ────────────────────────────────────────────────────────────────
+
+/// A relative interval as the kernel's `struct __kernel_timespec`.
+pub struct Timespec {
+    tv_sec:  i64,
+    tv_nsec: i64,
+}
+
+/// A future that completes once an interval has passed since its first poll
+/// (IORING_OP_TIMEOUT). Dropping it earlier removes the timer.
+pub struct Sleep {
+    op: IoOp,
+    ts: Timespec,
+}
+
+/// Waits for `d` (a negative duration is zero), as tokio's `sleep`.
+pub fn sleep(d: Duration) -> Sleep {
+    let mut ns: i64 = d.as_nanos();
+    if ns < 0 as i64 { ns = 0 as i64; }
+    return Sleep { op: io_op(),
+                   ts: Timespec { tv_sec: ns / 1000000000 as i64, tv_nsec: ns % 1000000000 as i64 } };
+}
+
+/// Waits for `ms` milliseconds.
+pub fn sleep_ms(ms: i64) -> Sleep { return sleep(duration_from_millis(ms)); }
+
+impl Future for Sleep {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let me: &mut Sleep = unsafe { self.get_unchecked_mut() };
+        let ts: *const u8 = &me.ts as *const Timespec as *const u8;
+        let p: Poll<i32> = unsafe {
+            me.op.poll_op(cx, |sqe: *mut u8| { unsafe { logos_io_uring_prep_timeout(sqe, ts, 0, 0); } })
+        };
+        match p {
+            Poll::Ready(res) => {
+                if res < 0 && res != 0 - ETIME {
+                    logos.lang.panic::panic("the reactor refused a timer");
+                }
+                return Poll::Ready(());
+            }
+            Poll::Pending => { return Poll::Pending; }
+        }
+    }
+}
+
+/// The error of `timeout`: the interval passed first.
+pub struct Elapsed {}
+
+/// A future with a time limit: `timeout(d, f)`.
+pub struct Timeout<F> {
+    fut:   F,
+    sleep: Sleep,
+}
+
+/// Waits for `f` for at most `d`, as tokio's `timeout`: `Ok` with its output,
+/// or `Err(Elapsed)` when `d` passed first; `f` is then dropped with the
+/// `Timeout`, which cancels what it had in flight.
+pub fn timeout<F: Future>(d: Duration, f: F) -> Timeout<F> {
+    return Timeout { fut: f, sleep: sleep(d) };
+}
+
+impl<F: Future> Future for Timeout<F> {
+    type Output = Result<F::Output, Elapsed>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<F::Output, Elapsed>> {
+        let me: &mut Timeout<F> = unsafe { self.get_unchecked_mut() };
+        let pf: Pin<&mut F> = unsafe { Pin::new_unchecked(&mut me.fut) };
+        match Future::poll(pf, cx) {
+            Poll::Ready(v) => { return Poll::Ready(Result::Ok(v)); }
+            Poll::Pending => {}
+        }
+        let ps: Pin<&mut Sleep> = unsafe { Pin::new_unchecked(&mut me.sleep) };
+        match Future::poll(ps, cx) {
+            Poll::Ready(()) => { return Poll::Ready(Result::Err(Elapsed {})); }
+            Poll::Pending => { return Poll::Pending; }
+        }
+    }
+}
+
+// ── Sockets ───────────────────────────────────────────────────────────────
+
+/// A future accepting one connection on a listener.
+pub struct AcceptOp<'a> {
+    op: IoOp,
+    fd: i32,
+    _l: PhantomData<&'a TcpListener>,
+}
+
+/// Accepts a connection on `l`.
+pub fn accept<'a>(l: &'a TcpListener) -> AcceptOp<'a> {
+    return AcceptOp { op: io_op(), fd: l.raw_fd(), _l: PhantomData::<&'a TcpListener> {} };
+}
+
+impl<'a> Future for AcceptOp<'a> {
+    type Output = Result<TcpStream, IoError>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<TcpStream, IoError>> {
+        let me: &mut AcceptOp<'a> = unsafe { self.get_unchecked_mut() };
+        let fd: i32 = me.fd;
+        let p: Poll<i32> = unsafe {
+            me.op.poll_op(cx, |sqe: *mut u8| {
+                unsafe { logos_io_uring_prep_accept(sqe, fd, 0 as *mut u8, 0 as *mut u8, 0); }
+            })
+        };
+        match p {
+            Poll::Ready(res) => {
+                if res < 0 { return Poll::Ready(Result::Err(io_error_from_errno(0 - res))); }
+                return Poll::Ready(Result::Ok(tcp_stream_from_fd(res)));
+            }
+            Poll::Pending => { return Poll::Pending; }
+        }
+    }
+}
+
+impl<'a> Drop for AcceptOp<'a> {
+    fn drop(&mut self) {
+        self.op.settle();
+        // Accepted while being cancelled: nobody receives the connection.
+        match self.op.take_unreturned() {
+            Some(fd) => { if fd >= 0 { unsafe { close(fd); } } }
+            None => {}
+        }
+    }
+}
+
+/// A future connecting a new TCP socket.
+pub struct ConnectOp {
+    op:   IoOp,
+    fd:   i32,          // the socket until it is handed out; -1 after
+    addr: SockAddr4,
+}
+
+/// Connects a new TCP socket to `ip:port` (IPv4, host byte order as
+/// `tcp_connect`'s). The socket is made at the call; an error making it is
+/// the future's output.
+pub fn connect(ip: u32, port: u16) -> ConnectOp {
+    let fd: i32 = unsafe { socket(AF_INET(), SOCK_STREAM(), 0) };
+    return ConnectOp { op: io_op(), fd: fd, addr: sockaddr4(ip, port) };
+}
+
+impl Future for ConnectOp {
+    type Output = Result<TcpStream, IoError>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<TcpStream, IoError>> {
+        let me: &mut ConnectOp = unsafe { self.get_unchecked_mut() };
+        let fd: i32 = me.fd;
+        if fd < 0 {
+            return Poll::Ready(Result::Err(io_error_new(ErrorKind::Other, "socket() failed")));
+        }
+        let addr: *const u8 = &me.addr as *const SockAddr4 as *const u8;
+        let p: Poll<i32> = unsafe {
+            me.op.poll_op(cx, |sqe: *mut u8| { unsafe { logos_io_uring_prep_connect(sqe, fd, addr, 16); } })
+        };
+        match p {
+            Poll::Ready(res) => {
+                if res < 0 { return Poll::Ready(Result::Err(io_error_from_errno(0 - res))); }
+                me.fd = 0 - 1;
+                return Poll::Ready(Result::Ok(tcp_stream_from_fd(fd)));
+            }
+            Poll::Pending => { return Poll::Pending; }
+        }
+    }
+}
+
+impl Drop for ConnectOp {
+    fn drop(&mut self) {
+        self.op.settle();
+        if self.fd >= 0 { unsafe { close(self.fd); } }
+    }
+}
+
+/// A future receiving into a borrowed buffer.
+pub struct RecvOp<'a> {
+    op:  IoOp,
+    fd:  i32,
+    buf: *mut u8,
+    len: i32,
+    _b:  PhantomData<&'a mut [u8]>,
+}
+
+/// Receives up to `buf.len()` bytes from `s`: `Ok(0)` at the end of the stream.
+pub fn recv<'a>(s: &TcpStream, buf: &'a mut [u8]) -> RecvOp<'a> {
+    return RecvOp { op: io_op(), fd: s.raw_fd(), buf: buf.as_mut_ptr(), len: sqe_len(buf.len()),
+                    _b: PhantomData::<&'a mut [u8]> {} };
+}
+
+impl<'a> Future for RecvOp<'a> {
+    type Output = Result<usize, IoError>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<usize, IoError>> {
+        let me: &mut RecvOp<'a> = unsafe { self.get_unchecked_mut() };
+        let fd: i32 = me.fd;
+        let buf: *mut u8 = me.buf;
+        let len: i32 = me.len;
+        let p: Poll<i32> = unsafe {
+            me.op.poll_op(cx, |sqe: *mut u8| { unsafe { logos_io_uring_prep_recv(sqe, fd, buf, len, 0); } })
+        };
+        return p.map(|res: i32| io_count(res));
+    }
+}
+
+/// A future sending from a borrowed buffer.
+pub struct SendOp<'a> {
+    op:  IoOp,
+    fd:  i32,
+    buf: *const u8,
+    len: i32,
+    _b:  PhantomData<&'a [u8]>,
+}
+
+/// Sends up to `buf.len()` bytes to `s`; the count sent may be short.
+pub fn send<'a>(s: &TcpStream, buf: &'a [u8]) -> SendOp<'a> {
+    return SendOp { op: io_op(), fd: s.raw_fd(), buf: buf.as_ptr(), len: sqe_len(buf.len()),
+                    _b: PhantomData::<&'a [u8]> {} };
+}
+
+impl<'a> Future for SendOp<'a> {
+    type Output = Result<usize, IoError>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<usize, IoError>> {
+        let me: &mut SendOp<'a> = unsafe { self.get_unchecked_mut() };
+        let fd: i32 = me.fd;
+        let buf: *const u8 = me.buf;
+        let len: i32 = me.len;
+        let p: Poll<i32> = unsafe {
+            me.op.poll_op(cx, |sqe: *mut u8| { unsafe { logos_io_uring_prep_send(sqe, fd, buf, len, 0); } })
+        };
+        return p.map(|res: i32| io_count(res));
+    }
+}
+
+// ── Files ─────────────────────────────────────────────────────────────────
+
+/// A future reading a file at an offset into a borrowed buffer.
+pub struct ReadAtOp<'a> {
+    op:  IoOp,
+    fd:  i32,
+    buf: *mut u8,
+    len: i32,
+    off: i64,
+    _b:  PhantomData<&'a mut [u8]>,
+}
+
+/// Reads up to `buf.len()` bytes of `f` at `offset`: `Ok(0)` at the end of the file.
+pub fn read_at<'a>(f: &File, buf: &'a mut [u8], offset: u64) -> ReadAtOp<'a> {
+    return ReadAtOp { op: io_op(), fd: f.raw_fd(), buf: buf.as_mut_ptr(), len: sqe_len(buf.len()),
+                      off: offset as i64, _b: PhantomData::<&'a mut [u8]> {} };
+}
+
+impl<'a> Future for ReadAtOp<'a> {
+    type Output = Result<usize, IoError>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<usize, IoError>> {
+        let me: &mut ReadAtOp<'a> = unsafe { self.get_unchecked_mut() };
+        let fd: i32 = me.fd;
+        let buf: *mut u8 = me.buf;
+        let len: i32 = me.len;
+        let off: i64 = me.off;
+        let p: Poll<i32> = unsafe {
+            me.op.poll_op(cx, |sqe: *mut u8| { unsafe { logos_io_uring_prep_read(sqe, fd, buf, len, off); } })
+        };
+        return p.map(|res: i32| io_count(res));
+    }
+}
+
+/// A future writing a borrowed buffer to a file at an offset.
+pub struct WriteAtOp<'a> {
+    op:  IoOp,
+    fd:  i32,
+    buf: *const u8,
+    len: i32,
+    off: i64,
+    _b:  PhantomData<&'a [u8]>,
+}
+
+/// Writes up to `buf.len()` bytes to `f` at `offset`; the count written may be short.
+pub fn write_at<'a>(f: &File, buf: &'a [u8], offset: u64) -> WriteAtOp<'a> {
+    return WriteAtOp { op: io_op(), fd: f.raw_fd(), buf: buf.as_ptr(), len: sqe_len(buf.len()),
+                       off: offset as i64, _b: PhantomData::<&'a [u8]> {} };
+}
+
+impl<'a> Future for WriteAtOp<'a> {
+    type Output = Result<usize, IoError>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<usize, IoError>> {
+        let me: &mut WriteAtOp<'a> = unsafe { self.get_unchecked_mut() };
+        let fd: i32 = me.fd;
+        let buf: *const u8 = me.buf;
+        let len: i32 = me.len;
+        let off: i64 = me.off;
+        let p: Poll<i32> = unsafe {
+            me.op.poll_op(cx, |sqe: *mut u8| { unsafe { logos_io_uring_prep_write(sqe, fd, buf, len, off); } })
+        };
+        return p.map(|res: i32| io_count(res));
+    }
+}
+
+/// A future flushing a file to stable storage.
+pub struct FsyncOp<'a> {
+    op: IoOp,
+    fd: i32,
+    _f: PhantomData<&'a File>,
+}
+
+/// Flushes `f`'s data and metadata to stable storage (fsync).
+pub fn fsync<'a>(f: &'a File) -> FsyncOp<'a> {
+    return FsyncOp { op: io_op(), fd: f.raw_fd(), _f: PhantomData::<&'a File> {} };
+}
+
+impl<'a> Future for FsyncOp<'a> {
+    type Output = Result<(), IoError>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), IoError>> {
+        let me: &mut FsyncOp<'a> = unsafe { self.get_unchecked_mut() };
+        let fd: i32 = me.fd;
+        let p: Poll<i32> = unsafe {
+            me.op.poll_op(cx, |sqe: *mut u8| { unsafe { logos_io_uring_prep_fsync(sqe, fd); } })
+        };
+        match p {
+            Poll::Ready(res) => {
+                if res < 0 { return Poll::Ready(Result::Err(io_error_from_errno(0 - res))); }
+                return Poll::Ready(Result::Ok(()));
+            }
+            Poll::Pending => { return Poll::Pending; }
+        }
+    }
+}

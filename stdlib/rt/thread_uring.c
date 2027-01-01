@@ -246,3 +246,12 @@ void logos_io_uring_prep_timeout(struct io_uring_sqe *sqe,
 {
     io_uring_prep_timeout(sqe, (struct __kernel_timespec *)ts, count, flags);
 }
+
+// Prepare an ASYNC_CANCEL of the operation whose user_data is `user_data`
+// (ADR 0069 D5: dropping an I/O future with its operation in flight). The
+// cancelled operation completes with -ECANCELED (or with its result, if it
+// finished first); the cancel's own completion carries 0, -ENOENT or -EALREADY.
+void logos_io_uring_prep_cancel64(struct io_uring_sqe *sqe, long long user_data, int flags)
+{
+    io_uring_prep_cancel64(sqe, (__u64)user_data, flags);
+}

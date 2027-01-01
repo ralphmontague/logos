@@ -1,0 +1,52 @@
+// ADR 0069 R5: timers and cancellation on the thread pool's reactors. On each of two workers a
+// fiber spawns tasks that sleep, and whose `timeout` cancels a long sleep; the worker's loop
+// blocks in its reactor while only futures wait, and the fiber waits for the tasks with `get()`.
+package aio_pool;
+use logos.std.time;
+use logos.std.rt.fiber;
+use logos.std.io.aio;
+use logos.lcm.fiber;
+use logos.lang.atomic;
+
+struct Arg { pool: *mut ThreadPool, left: *const AtomicI64, out: *mut i64 }
+
+async fn naps(k: i64) -> i64 {
+    let mut i: i64 = 0;
+    while i < 3 {
+        sleep_ms(1 + (k + i) % 4).await;
+        i = i + 1;
+    }
+    match timeout(duration_from_millis(2), sleep_ms(60000)).await {
+        Result::Ok(()) => 0,
+        Result::Err(_) => k,
+    }
+}
+
+fn worker(arg: i64) {
+    let a: *const Arg = arg as *const Arg;
+    let mut hs: Vec<JoinHandle<i64>> = Vec::new();
+    let mut k: i64 = 1;
+    while k <= 20 { hs.push(spawn_task(naps(k))); k = k + 1; }
+    let mut sum: i64 = 0;
+    for h in hs { sum = sum + h.get(); }
+    unsafe {
+        *a.out = sum;
+        if (*a.left).fetch_add(0 - 1) == 1 { thread_pool_signal_done(a.pool); }
+    }
+}
+
+fn main() -> i32 { unsafe {
+    let pool: *mut ThreadPool = thread_pool_new(2);
+    thread_pool_start(pool);
+    let left: AtomicI64 = atomic_i64_new(2);
+    let mut r0: i64 = 0;
+    let mut r1: i64 = 0;
+    let a0: Arg = Arg { pool: pool, left: &left as *const AtomicI64, out: &mut r0 as *mut i64 };
+    let a1: Arg = Arg { pool: pool, left: &left as *const AtomicI64, out: &mut r1 as *mut i64 };
+    thread_submit(pool, 0, worker, &a0 as *const Arg as i64);
+    thread_submit(pool, 1, worker, &a1 as *const Arg as i64);
+    thread_pool_join(pool);
+    thread_pool_free(pool);
+    if r0 == 210 && r1 == 210 { return 42; }
+    return 1;
+} }

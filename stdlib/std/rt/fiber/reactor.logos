@@ -22,6 +22,9 @@ use logos.lang.alloc;
 // The cooperative scheduler/fiber core moved down to the lcm tier; the reactor
 // (io_uring, an OS backend) stays in std and depends downward on it.
 use logos.lcm.fiber;
+use logos.lang.atomic;
+use logos.lang.task;
+use logos.lang.marker;
 
 // ── io_uring C shims (also declared in std.io_uring; re-extern here to
 //    avoid a package-level dependency on std.io_uring just for types) ─────
@@ -37,6 +40,7 @@ extern fn logos_io_uring_cqe_result(cqe: *mut u8)                     -> i32;
 extern fn logos_io_uring_cqe_advance(ring: *mut u8, cqe: *mut u8);
 extern fn logos_io_uring_cqe_user_data(cqe: *mut u8)                  -> i64;
 extern fn logos_uring_sqe_set_data64(sqe: *mut u8, data: i64);
+extern fn logos_io_uring_prep_cancel64(sqe: *mut u8, user_data: i64, flags: i32);
 
 // Per-thread reactor pointer (asm TLS slot in fiber_ctx.S).
 extern fn logos_reactor_get() -> *mut u8;
@@ -210,11 +214,150 @@ pub fn fiber_sleep_ms(ms: i64) -> i32 {
 unsafe fn reactor_dispatch_cqe(r: *mut Reactor, cqe: *mut u8) {
     let ud: i64 = logos_io_uring_cqe_user_data(cqe);
     let res: i32 = logos_io_uring_cqe_result(cqe);
-    if ud != 0 as i64 {
+    if (ud & 1 as i64) == 1 as i64 {
+        // A completion record of a future (ADR 0069 D5): the tag bit is set.
+        let op: *mut IoOp = (ud - 1 as i64) as *mut IoOp;
+        op.res = res;
+        let w: Option<Waker> = (*op).waker.take();
+        op.state.store(OP_DONE);
+        r.parked_count = r.parked_count - 1 as i64;
+        match w { Some(w) => { w.wake(); } None => {} }
+    } else if ud != 0 as i64 {
         // FLS slot 0 receives the CQE result. Fiber.fls is private to the lcm
         // fiber core now, so go through its exported helper.
         fiber_store_cqe_result(ud, res as i64);
         unpark_fiber(ud);
         r.parked_count = r.parked_count - 1 as i64;
     }
+}
+
+// ── Completion records: reactor operations awaited by futures (ADR 0069 D5) ──
+//
+// A fiber's operation carries the fiber pointer as its `user_data`; a future's
+// carries the address of an `IoOp` inside the future with bit 0 set (an IoOp is
+// 8-aligned, a fiber pointer too, so the bit tells them apart and 0 stays the
+// notify-fd poll's). The reactor stores the result in the record and wakes the
+// future's waker. The record lives in the future, which is pinned once polled:
+// the kernel holds its address (and the buffer the future borrows) until the
+// completion, so dropping the future with the operation in flight cancels the
+// operation (IORING_OP_ASYNC_CANCEL; the epoll engine unparks it) and waits for
+// its completion before the memory is let go.
+
+let OP_IDLE:     i32 = 0;   // not submitted
+let OP_INFLIGHT: i32 = 1;   // submitted, no completion yet
+let OP_DONE:     i32 = 2;   // completed, result not taken
+let OP_FINISHED: i32 = 3;   // result taken (or the submission failed)
+
+/// The completion record of one reactor operation that a future waits for.
+/// Held by value in an I/O future (which is `!Unpin`: the kernel holds the
+/// record's address); `poll_op` submits on the first poll, and dropping the
+/// record with its operation in flight cancels the operation and waits for it.
+pub struct IoOp {
+    state:   AtomicI32,      // OP_*; atomic so the wait in `settle` reloads it
+    res:     i32,
+    reactor: *mut Reactor,   // where it was submitted (cancellation goes there)
+    waker:   Option<Waker>,
+    _pin:    PhantomPinned,
+}
+
+/// A record with no operation submitted.
+pub fn io_op() -> IoOp {
+    return IoOp { state: atomic_i32_new(OP_IDLE), res: 0, reactor: 0 as *mut Reactor,
+                  waker: None, _pin: PhantomPinned {} };
+}
+
+// A free SQE, submitting what is queued once if the ring is full; 0 if none.
+unsafe fn reactor_sqe_or_flush(r: *mut Reactor) -> *mut u8 {
+    let sqe: *mut u8 = logos_io_uring_get_sqe(r.ring);
+    if sqe != 0 as *mut u8 { return sqe; }
+    let _: i32 = logos_io_uring_submit_and_wait(r.ring, 0);
+    return logos_io_uring_get_sqe(r.ring);
+}
+
+impl IoOp {
+    /// Polls the operation: on the first call takes an SQE of this thread's
+    /// reactor, lets `prep` fill it (a `logos_io_uring_prep_*` call), submits
+    /// it and returns `Pending`; `Ready(res)` once the completion arrived (`res`
+    /// as the CQE's: a count or a negative errno; -16 when the ring has no free
+    /// SQE, or a negative submit error). The record must not move once polled.
+    /// Panics with no reactor on the thread, and when polled again after Ready.
+    pub unsafe fn poll_op<P: FnOnce(*mut u8)>(&mut self, cx: &mut Context, prep: P) -> Poll<i32> {
+        let st: i32 = self.state.load();
+        if st == OP_DONE {
+            self.state.store(OP_FINISHED);
+            return Poll::Ready(self.res);
+        }
+        if st == OP_INFLIGHT {
+            let same: bool = match &self.waker { Some(w) => w.will_wake(cx.waker()), None => false };
+            if !same { self.waker = Some(cx.waker().clone()); }
+            return Poll::Pending;
+        }
+        if st == OP_FINISHED {
+            logos.lang.panic::panic("an I/O future polled after it completed");
+        }
+        let r: *mut Reactor = reactor_current();
+        if r == 0 as *mut Reactor {
+            logos.lang.panic::panic("async I/O with no reactor on this thread (ADR 0069 D5)");
+        }
+        let sqe: *mut u8 = reactor_sqe_or_flush(r);
+        if sqe == 0 as *mut u8 {
+            self.state.store(OP_FINISHED);
+            return Poll::Ready(0 - 16);
+        }
+        prep(sqe);
+        let me: *mut IoOp = self as *mut IoOp;
+        logos_uring_sqe_set_data64(sqe, (me as i64) | 1 as i64);
+        self.reactor = r;
+        self.waker = Some(cx.waker().clone());
+        self.state.store(OP_INFLIGHT);
+        r.parked_count = r.parked_count + 1 as i64;
+        let rc: i32 = logos_io_uring_submit_and_wait(r.ring, 0);
+        if rc < 0 {
+            r.parked_count = r.parked_count - 1 as i64;
+            self.waker = None;
+            self.state.store(OP_FINISHED);
+            return Poll::Ready(rc);
+        }
+        return Poll::Pending;
+    }
+
+    /// `true` while the operation is submitted and has not completed.
+    pub fn is_in_flight(&self) -> bool { return self.state.load() == OP_INFLIGHT; }
+
+    /// Cancels an operation in flight and waits, driving this thread's
+    /// reactor, until its completion arrives: afterwards the kernel holds
+    /// neither the record nor the buffers it was given. No-op otherwise.
+    pub fn settle(&mut self) {
+        if self.state.load() != OP_INFLIGHT { return; }
+        self.waker = None;
+        let r: *mut Reactor = self.reactor;
+        let me: *mut IoOp = self as *mut IoOp;
+        unsafe {
+            let sqe: *mut u8 = reactor_sqe_or_flush(r);
+            if sqe != 0 as *mut u8 {
+                logos_io_uring_prep_cancel64(sqe, (me as i64) | 1 as i64, 0);
+                logos_uring_sqe_set_data64(sqe, 0 as i64);   // its own completion is ignored
+                let _: i32 = logos_io_uring_submit_and_wait(r.ring, 0);
+            }
+            while self.state.load() == OP_INFLIGHT {
+                let rc: i32 = reactor_poll(r, true);
+                if rc < 0 && rc != 0 - 4 {
+                    logos.lang.panic::panic("the reactor failed while an I/O future waited for its cancellation");
+                }
+            }
+        }
+    }
+
+    /// Takes the result of an operation that completed but was not returned by
+    /// `poll_op` (it completed while its future was dropped): the caller
+    /// releases what it made (an accepted socket, an opened file).
+    pub fn take_unreturned(&mut self) -> Option<i32> {
+        if self.state.load() != OP_DONE { return None; }
+        self.state.store(OP_FINISHED);
+        return Some(self.res);
+    }
+}
+
+impl Drop for IoOp {
+    fn drop(&mut self) { self.settle(); }
 }

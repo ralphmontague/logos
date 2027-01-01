@@ -1,7 +1,8 @@
 # ADR 0069. async / .await as in Rust, at home on fibers
 
 Status: PROPOSED (User asked for async that works well with fibers, 2026-12-31; Q1-Q3 answered the same
-day, folded into D2, D4 and D5). R1 to R4 are implemented (Progress, below).
+day, folded into D2, D4 and D5). R1 to R4 are implemented, and R5 for sockets, timers and open files
+(Progress, below).
 
 ## Problem
 
@@ -228,3 +229,47 @@ kernel writes into freed memory.
     future (R3) covers every aggregate holding one by value (the task cell). `AtomicI64::swap`.
   - Not yet: a `JoinHandle::abort` (tokio) / cancel; `spawn_task` across threads (`submit_to`); a blocking
     `block_on` off fibers (R7); `Send` checks on what a task captures (R6's analysis).
+- R5 (first part), series async-io (2027-01-01): async I/O on the reactor, with cancellation on drop
+  (D5), for sockets, timers and files already open.
+  - The completion record (std.rt.fiber, `IoOp`): a future holds it by value, so no allocation; it is
+    submitted at the future's first poll, when the future is pinned. Its `user_data` is the record's
+    address with bit 0 set, which tells it apart from a parked fiber's (fiber pointers are 8-aligned,
+    and 0 stays the notify-fd poll's). The reactor stores the CQE's result in the record and wakes
+    the stored waker: a task's re-queues the task, `get()`'s unparks the fiber. An operation in
+    flight counts in the reactor's parked count like a parked fiber, so the thread pool's loop and
+    `reactor_run` block in the reactor while only futures wait.
+  - Cancellation: dropping a record whose operation is in flight submits IORING_OP_ASYNC_CANCEL for
+    it, then drives this thread's reactor until the operation's own completion arrives (with
+    -ECANCELED, or with its result when it finished first). Only then are the record and the
+    borrowed buffer let go, so the kernel never writes into memory the caller got back. This is the
+    Rust API D5 chose: borrowed buffers, not tokio-uring's owned ones. An accept that completed while
+    being cancelled closes the new socket; a connect that was never handed out closes its socket.
+  - The epoll engine (ADR 0068, thread_epoll.c) does ASYNC_CANCEL as the kernel does: a parked
+    operation or a timeout with the target `user_data` completes with -ECANCELED; one whose
+    completion is already queued is not found (-ENOENT). thread_uring.c: `logos_io_uring_prep_cancel64`.
+  - logos.std.io.aio: `sleep(Duration)`, `sleep_ms` and `timeout(d, f) -> Result<F::Output, Elapsed>`
+    (tokio's); `accept(&TcpListener)`, `connect(ip, port)`, `recv(&TcpStream, &mut [u8])` and
+    `send(&TcpStream, &[u8])`; `read_at(&File, &mut [u8], off)`, `write_at` and `fsync`. Each
+    operation is a named `!Unpin` future (`AcceptOp<'a>`, `RecvOp<'a>`, ...) that borrows what it
+    reads or writes. Results are `Result<_, IoError>` (std.io.error). Polling with no reactor on the
+    thread panics. The fiber-parking functions of std.io.net (`async_recv`, ...) stay as they were;
+    they allocate nothing, while `get()` on a future allocates its wake state.
+  - Tests: aio_sleep, aio_tcp (an echo server and three clients on one thread), aio_cancel (a
+    timeout around an accept and a recv; a recv and a sleep polled once and dropped outside any task;
+    the cancelled buffer stays untouched), aio_file, aio_pool (timers and cancellation on two
+    workers of the thread pool). The first four, and aio_pool, are also in the Android gate, so the
+    epoll engine's cancellation runs under qemu.
+  - Compiler bugs found on the way, both not async-specific, fixed:
+    - A closure that named a package-level `let` or static captured it as if it were a local. The
+      env then held a slot with no source place, and the borrow checker's lowering aborted (an ICE on
+      any closure or async body reading such a constant). It is now named, not captured, as rustc
+      captures only upvars.
+    - A path call of an associated fn (`Tr::m(&mut w)`, `W::st(&mut w)`, `Future::poll(p, cx)`)
+      compared the argument with the impl's lifetime parameter as written: `impl<'a> Tr for W<'a>` at
+      `W<'static>` was refused with a variance mismatch. The impl's binders are now instantiated from
+      the arguments, as the method-call site does.
+  - Seen, not changed: a closure inside an `unsafe` block does not inherit the unsafe context
+    (fail/unsafe_closure_inherit pins this), while rustc's unsafety is lexical and lets such a
+    closure call an unsafe fn. The aio futures put `unsafe` inside their closures.
+  - Next (R5 continued): opening and closing files, processes, and the rest of what can wait;
+    `recv_from` / `send_to` for UDP; vectored reads and writes.

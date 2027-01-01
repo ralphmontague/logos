@@ -183,7 +183,17 @@ stdlib/mem/core/sync/arc.logos	ArcInner	-
 stdlib/mem/core/writ/datatype.logos	Datatype	-
 stdlib/mem/wql/deem/tpl.logos	Tpl	-
 stdlib/mem/wql/params.logos	MacroParams	-
+stdlib/std/io/aio/aio.logos	AcceptOp	-
+stdlib/std/io/aio/aio.logos	ConnectOp	-
+stdlib/std/io/aio/aio.logos	FsyncOp	-
+stdlib/std/io/aio/aio.logos	ReadAtOp	-
+stdlib/std/io/aio/aio.logos	RecvOp	-
+stdlib/std/io/aio/aio.logos	SendOp	-
+stdlib/std/io/aio/aio.logos	Sleep	-
+stdlib/std/io/aio/aio.logos	Timeout	-
+stdlib/std/io/aio/aio.logos	WriteAtOp	-
 stdlib/std/io/bytes/bytes.logos	BytesInner	-
+stdlib/std/rt/fiber/reactor.logos	IoOp	-
 stdlib/std/rt/fiber/thread.logos	SpscRing	-
 stdlib/std/rt/fiber/thread.logos	Thread	-
 #
@@ -199,6 +209,14 @@ stdlib/std/rt/fiber/thread.logos	Thread	-
 # the executor's remote stack, `idle` flag and live count are atomics written through
 # shared access by design. Reached through raw pointers only (the handle and the
 # waker data hold `*mut`); no `&TaskHeader` / `&Executor` parameter exists. No axis.
+#
+# — `IoOp` (std.rt.fiber.reactor, ADR 0069 R5) and the futures of logos.std.io.aio
+# that hold it by value (`AcceptOp`, `ConnectOp`, `FsyncOp`, `ReadAtOp`, `RecvOp`,
+# `SendOp`, `Sleep`, `Timeout`, `WriteAtOp`) APPEAR here (series async-io). REVIEWED
+# and intended. The record's state is an atomic so the wait for a cancelled
+# operation reloads it: the reactor writes it through the pointer the kernel gave
+# back. The only `&IoOp` method (`is_in_flight`) reads it; the futures are reached
+# through `Pin<&mut _>`. No axis.
 #
 # — `SpscRing`, `Thread` (std.rt.fiber.thread) APPEAR here (series async-core).
 # REVIEWED and intended. The inbox indices and the worker's `sleeping` flag became

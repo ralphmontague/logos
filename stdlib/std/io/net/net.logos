@@ -123,6 +123,9 @@ pub fn tcp_listen_reuseport(ip: u32, port: u16, backlog: i32) -> TcpListener {
 }
 
 impl TcpListener {
+    /// Returns the listening socket's fd; ownership stays here.
+    pub fn raw_fd(self: &TcpListener) -> i32 { return self.fd; }
+
     /// Returns `true` if the listener holds a valid (non-negative) socket fd.
     pub fn is_valid(self: &TcpListener) -> bool { return self.fd >= 0; }
 

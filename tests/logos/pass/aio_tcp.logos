@@ -1,0 +1,111 @@
+// ADR 0069 R5: sockets on the reactor. One task accepts three connections and spawns an echo task for
+// each; three client tasks connect, send, and read the echo back; all on one thread, none blocking it.
+package aio_tcp;
+use logos.std.fmt;
+use logos.std.rt.fiber;
+use logos.std.io.net;
+use logos.std.io.aio;
+use logos.std.io.error;
+use logos.lcm.fiber;
+
+let PORT: u16 = 23471;
+
+async fn echo(s: TcpStream) -> usize {
+    let mut st: TcpStream = s;
+    let mut buf: [u8; 64] = [0u8; 64];
+    let mut total: usize = 0;
+    loop {
+        let n: usize = match recv(&st, &mut buf).await {
+            Result::Ok(n) => n,
+            Result::Err(_) => { break; }
+        };
+        if n == 0 { break; }
+        let mut i: usize = 0;
+        while i < n {
+            if buf[i] >= 97u8 && buf[i] <= 122u8 { buf[i] = buf[i] - 32u8; }
+            i = i + 1;
+        }
+        let mut off: usize = 0;
+        while off < n {
+            match send(&st, &buf[off..n]).await {
+                Result::Ok(k) => { off = off + k; }
+                Result::Err(_) => { break; }
+            }
+        }
+        total = total + n;
+    }
+    st.close();
+    total
+}
+
+async fn server(l: TcpListener, conns: i64) -> usize {
+    let mut handles: Vec<JoinHandle<usize>> = Vec::new();
+    let mut k: i64 = 0;
+    while k < conns {
+        match accept(&l).await {
+            Result::Ok(s) => { handles.push(spawn_task(echo(s))); }
+            Result::Err(e) => { println!("accept failed {}", e.raw_os_error().unwrap_or(0)); }
+        }
+        k = k + 1;
+    }
+    let mut sum: usize = 0;
+    for h in handles { sum = sum + h.await; }
+    sum
+}
+
+async fn client(id: i64, msg: &'static str) -> bool {
+    let mut s: TcpStream = match connect(ip4(127, 0, 0, 1), PORT).await {
+        Result::Ok(s) => s,
+        Result::Err(_) => { println!("client {} connect failed", id); return false; }
+    };
+    let bytes: &[u8] = msg.as_bytes();
+    let mut off: usize = 0;
+    while off < bytes.len() {
+        match send(&s, &bytes[off..]).await {
+            Result::Ok(k) => { off = off + k; }
+            Result::Err(_) => { return false; }
+        }
+    }
+    let mut got: [u8; 64] = [0u8; 64];
+    let mut have: usize = 0;
+    while have < bytes.len() {
+        match recv(&s, &mut got[have..]).await {
+            Result::Ok(0) => { break; }
+            Result::Ok(k) => { have = have + k; }
+            Result::Err(_) => { return false; }
+        }
+    }
+    s.close();
+    let mut ok: bool = have == bytes.len();
+    let mut i: usize = 0;
+    while ok && i < have {
+        let mut c: u8 = bytes[i];
+        if c >= 97u8 && c <= 122u8 { c = c - 32u8; }
+        if got[i] != c { ok = false; }
+        i = i + 1;
+    }
+    ok
+}
+
+fn main() -> i32 {
+    let s: *mut Scheduler = sched_new();
+    unsafe { sched_set_current(s); }
+    let r: *mut Reactor = unsafe { reactor_new(64) };
+    unsafe { reactor_set_current(r); }
+    let l: TcpListener = tcp_listen(ip4(127, 0, 0, 1), PORT, 16);
+    if !l.is_valid() { println!("listen failed"); return 1; }
+
+    let srv: JoinHandle<usize> = spawn_task(server(l, 3));
+    let c1: JoinHandle<bool> = spawn_task(client(1, "hello, reactor"));
+    let c2: JoinHandle<bool> = spawn_task(client(2, "async sockets"));
+    let c3: JoinHandle<bool> = spawn_task(client(3, "borrowed buffers"));
+    let _m: JoinHandle<()> = spawn_task(async move {
+        let a: bool = c1.await;
+        let b: bool = c2.await;
+        let c: bool = c3.await;
+        println!("clients {} {} {}", a, b, c);
+        println!("server echoed {} bytes", srv.await);
+    });
+    unsafe { reactor_run(s, r); }
+    0
+}

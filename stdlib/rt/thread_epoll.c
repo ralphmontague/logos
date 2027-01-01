@@ -25,7 +25,8 @@
 #include <unistd.h>
 
 enum { OP_NOP, OP_READ, OP_WRITE, OP_READV, OP_WRITEV, OP_OPENAT, OP_CLOSE, OP_FSYNC,
-       OP_ACCEPT, OP_RECV, OP_SEND, OP_CONNECT, OP_POLL, OP_POLL_MULTI, OP_TIMEOUT };
+       OP_ACCEPT, OP_RECV, OP_SEND, OP_CONNECT, OP_POLL, OP_POLL_MULTI, OP_TIMEOUT,
+       OP_CANCEL };
 
 struct logos_sqe {
     uint8_t  op;
@@ -34,7 +35,7 @@ struct logos_sqe {
     void    *aux;       // accept's addrlen
     uint32_t len;       // bytes, iovec count, mode, poll mask, addrlen
     int      flags;
-    int64_t  off;
+    int64_t  off;       // file offset; a cancel's target user_data
     uint64_t user_data;
 };
 
@@ -176,6 +177,24 @@ static int32_t perform(const struct logos_sqe *s, int nonblock) {
 
 // Start one submitted operation: complete it, park it, or arm its timeout.
 static void start(struct logos_ring *r, const struct logos_sqe *s) {
+    if (s->op == OP_CANCEL) {
+        // io_uring's ASYNC_CANCEL: a parked operation or a timeout with the
+        // target user_data completes with -ECANCELED; one already completed
+        // (its completion is queued) is not found: -ENOENT, as the kernel's.
+        uint64_t target = (uint64_t)s->off;
+        for (struct logos_wait **pw = &r->waits; *pw; pw = &(*pw)->next) {
+            struct logos_wait *w = *pw;
+            if (w->sqe.user_data != target) continue;
+            int fd = w->deadline < 0 ? w->sqe.fd : -1;
+            *pw = w->next; free(w);
+            post(r, target, -ECANCELED, 0);
+            if (fd >= 0) rearm(r, fd);
+            post(r, s->user_data, 0, 0);
+            return;
+        }
+        post(r, s->user_data, -ENOENT, 0);
+        return;
+    }
     if (s->op == OP_TIMEOUT) {
         const int64_t *ts = s->buf;          // struct __kernel_timespec
         struct logos_wait *w = malloc(sizeof *w);
@@ -302,6 +321,7 @@ void logos_io_uring_prep_timeout(struct logos_sqe *s, void *ts, unsigned count, 
     (void)count; (void)flags;           // the reactor's use: a relative, one-shot timer
     prep(s, OP_TIMEOUT, -1, ts, 0, 0);
 }
+void logos_io_uring_prep_cancel64(struct logos_sqe *s, long long user_data, int flags) { (void)flags; prep(s, OP_CANCEL, -1, NULL, 0, user_data); }
 void logos_uring_sqe_set_data64(struct logos_sqe *s, uint64_t data) { s->user_data = data; }
 
 int logos_io_uring_submit_and_wait(struct logos_ring *r, int wait_nr) {

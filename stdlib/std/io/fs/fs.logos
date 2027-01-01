@@ -24,6 +24,9 @@ pub struct File {
 }
 
 impl File {
+    /// Returns the file descriptor (negative once closed); ownership stays here.
+    pub fn raw_fd(self: &File) -> i32 { return self.fd; }
+
     /// Returns `true` if the handle holds a valid file descriptor (not yet closed).
     pub fn is_open(self: &File) -> bool {
         return self.fd >= 0;
