@@ -1006,6 +1006,15 @@ LogosType::TypeUID compute_type_uid(const TypePoolImpl* impl,
         break;
     case K::TypeVar:
         put_str(buf, t.type_var_name);
+        // An opaque type's instance (ADR 0041) is its key and its arguments: its name spells the arguments
+        // by type_str, which does not tell two closure literals of one signature apart, so
+        // `impl Get@wrapc<|i32| -> i32>` over two literals interned as one type and the first one's hidden
+        // type answered for both. Hashed only when present, so every other TypeVar keeps its UID.
+        if (!t.type_args.empty()) {
+            put_byte(buf, uint8_t(0x4F));
+            put_str(buf, t.struct_name);
+            for (auto a : t.type_args) put_sub(buf, impl, a);
+        }
         break;
     case K::ConstVar:
         // The DECLARED TYPE is part of a const-param's identity: `<const N:
@@ -1181,7 +1190,9 @@ bool builder_equals_typeref(const LogosTypeBuilder& t, TypeRef r) noexcept {
     case K::TypeVar:
     case K::ConstVar:
         return t.type_var_name == r.type_var_name() &&
-               t.const_val == r.const_val();
+               t.const_val == r.const_val() &&
+               t.struct_name == r.struct_name() &&
+               vec_ptr_eq(t.type_args, r.type_args());   // an opaque type's instance (compute_type_uid)
     case K::AssocType:
         return t.pkg_name == r.pkg_name() &&      // #438: the trait's identity
                t.trait_name == r.trait_name() &&

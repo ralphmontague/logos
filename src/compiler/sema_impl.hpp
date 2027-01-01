@@ -3298,6 +3298,10 @@ private:
         return fat;
     }
     TypeRef make_typevar(std::string_view name) {
+        // An opaque type's instance named again by its name (a bound's `Self`, a path's type parameter)
+        // is that instance, its key and arguments included (make_opaque_; compute_type_uid).
+        if (name.starts_with("impl "))
+            if (auto o = opaque_by_name_.find(name); o != opaque_by_name_.end()) return o->second;
         LogosTypeBuilder t; t.kind = LogosType::Kind::TypeVar;
         t.type_var_name = std::string(name);
         return pool_->alloc(t);
@@ -11822,6 +11826,7 @@ private:
         }
     }
     logos::compiler::StrMap<OpaqueDef> opaque_defs_;
+    logos::compiler::StrMap<TypeRef> opaque_by_name_;   // an instance's name -> the instance (make_typevar)
     // The hidden type an opaque type reveals to, its arguments substituted; null
     // while the defining fn's body is not lowered yet.
     TypeRef reveal_opaque_(TypeRef t) {
@@ -12054,7 +12059,10 @@ private:
         if (name.ends_with("#0")) name.resize(name.size() - 2);
         if (!args.empty()) {
             name += "<";
-            for (size_t i = 0; i < args.size(); ++i) name += (i ? ", " : "") + type_str(args[i]);
+            // Source form: a closure literal's identity is in its spelling, so two instances over two
+            // literals of one signature are two names (the name keys current_type_bounds_ and is the
+            // TypeVar's identity, compute_type_uid).
+            for (size_t i = 0; i < args.size(); ++i) name += (i ? ", " : "") + type_str(args[i], true);
             name += ">";
         }
         LogosTypeBuilder t; t.kind = LogosType::Kind::TypeVar;
@@ -12066,6 +12074,7 @@ private:
         for (auto& b : dit->second.bounds)
             if (bound_is_copy_lang_item(b.trait_name, b.canonical_trait)) t.mut_ptr = true;
         TypeRef r = pool_->alloc(std::move(t));
+        opaque_by_name_.try_emplace(name, r);
         if (!current_type_bounds_.count(name)) {
             SemaSubst s;
             auto ta = r.type_args();
