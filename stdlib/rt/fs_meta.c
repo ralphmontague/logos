@@ -14,6 +14,10 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+// The calling thread's errno, for an extern call that reports failure as -1
+// (std.io.aio: pidfd_open).
+int logos_errno(void) { return errno; }
+
 // Returns 1 if path exists, 0 if not (ENOENT), -errno otherwise.
 int logos_path_exists(const char* path) {
     struct stat st;

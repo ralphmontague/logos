@@ -1,0 +1,55 @@
+// ADR 0069 R5: operations on paths on the reactor. A task makes a directory, creates a file in it,
+// renames the file, removes it and the directory; making the directory twice, removing a directory
+// that is not empty and removing a missing file fail with the errors Rust's std::fs gives.
+package aio_paths;
+use logos.std.fmt;
+use logos.std.rt.fiber;
+use logos.std.io.fs;
+use logos.std.io.aio;
+use logos.std.io.error;
+use logos.lcm.fiber;
+use logos.mem.string;
+
+extern fn getpid() -> i32;
+
+fn ok(r: Result<(), IoError>) -> bool {
+    match r { Result::Ok(()) => true, Result::Err(_) => false }
+}
+
+fn kind(r: Result<(), IoError>) -> ErrorKind {
+    match r { Result::Ok(()) => ErrorKind::Other, Result::Err(e) => e.kind() }
+}
+
+async fn run(dir: String) -> bool {
+    let a: String = format!("{}/a.txt", dir);
+    let b: String = format!("{}/b.txt", dir);
+    let made: bool = ok(create_dir(dir.as_str()).await);
+    let again: bool = kind(create_dir(dir.as_str()).await) == ErrorKind::AlreadyExists;
+    println!("create_dir {}, again: already exists {}", made, again);
+    let created: bool = match create_file(a.as_str()).await {
+        Result::Ok(f) => ok(close_file(f).await),
+        Result::Err(_) => false,
+    };
+    let renamed: bool = ok(rename(a.as_str(), b.as_str()).await);
+    let old_gone: bool = kind(remove_file(a.as_str()).await) == ErrorKind::NotFound;
+    println!("created {}, renamed {}, old name gone {}", created, renamed, old_gone);
+    let busy: bool = !ok(remove_dir(dir.as_str()).await);
+    let removed: bool = ok(remove_file(b.as_str()).await);
+    let rmdir: bool = ok(remove_dir(dir.as_str()).await);
+    let reopen: bool = match open_file(b.as_str()).await { Result::Ok(_) => false, Result::Err(_) => true };
+    println!("non-empty dir kept {}, removed {}, dir removed {}, file gone {}", busy, removed, rmdir, reopen);
+    let nul: bool = kind(rename("x\0y", b.as_str()).await) == ErrorKind::InvalidInput;
+    println!("NUL path refused {}", nul);
+    made && removed && rmdir
+}
+
+fn main() -> i32 {
+    let s: *mut Scheduler = sched_new();
+    unsafe { sched_set_current(s); }
+    let r: *mut Reactor = unsafe { reactor_new(64) };
+    unsafe { reactor_set_current(r); }
+    let dir: String = format!("/tmp/logos_aio_paths_{}", unsafe { getpid() });
+    let h: JoinHandle<bool> = spawn_task(run(dir));
+    unsafe { reactor_run(s, r); }
+    if h.is_finished() { 0 } else { 1 }
+}

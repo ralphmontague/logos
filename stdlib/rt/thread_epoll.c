@@ -20,19 +20,20 @@
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
 
 enum { OP_NOP, OP_READ, OP_WRITE, OP_READV, OP_WRITEV, OP_OPENAT, OP_CLOSE, OP_FSYNC,
        OP_ACCEPT, OP_RECV, OP_SEND, OP_CONNECT, OP_POLL, OP_POLL_MULTI, OP_TIMEOUT,
-       OP_CANCEL };
+       OP_CANCEL, OP_RECVMSG, OP_SENDMSG, OP_UNLINKAT, OP_MKDIRAT, OP_RENAMEAT };
 
 struct logos_sqe {
     uint8_t  op;
     int      fd;
-    void    *buf;       // buffer, iovec array, path, sockaddr, timespec
-    void    *aux;       // accept's addrlen
+    void    *buf;       // buffer, iovec array, path, sockaddr, timespec, msghdr
+    void    *aux;       // accept's addrlen; renameat's new path
     uint32_t len;       // bytes, iovec count, mode, poll mask, addrlen
     int      flags;
     int64_t  off;       // file offset; a cancel's target user_data
@@ -91,8 +92,8 @@ static int post(struct logos_ring *r, uint64_t ud, int32_t res, uint32_t flags) 
 // What a parked operation waits for, 0 for none (it is done at once).
 static uint32_t wants(const struct logos_sqe *s) {
     switch (s->op) {
-    case OP_READ: case OP_READV: case OP_ACCEPT: case OP_RECV: return EPOLLIN;
-    case OP_WRITE: case OP_WRITEV: case OP_SEND: return EPOLLOUT;
+    case OP_READ: case OP_READV: case OP_ACCEPT: case OP_RECV: case OP_RECVMSG: return EPOLLIN;
+    case OP_WRITE: case OP_WRITEV: case OP_SEND: case OP_SENDMSG: return EPOLLOUT;
     case OP_POLL: case OP_POLL_MULTI:
         return (s->len & POLLIN ? EPOLLIN : 0) | (s->len & POLLOUT ? EPOLLOUT : 0)
              | (s->len & POLLPRI ? EPOLLPRI : 0);
@@ -160,11 +161,16 @@ static int32_t perform(const struct logos_sqe *s, int nonblock) {
     case OP_OPENAT: n = openat(s->fd, s->buf, s->flags | O_CLOEXEC, (mode_t)s->len); break;
     case OP_CLOSE:  n = close(s->fd); break;
     case OP_FSYNC:  n = fsync(s->fd); break;
+    case OP_UNLINKAT: n = unlinkat(AT_FDCWD, s->buf, s->flags); break;
+    case OP_MKDIRAT:  n = mkdirat(AT_FDCWD, s->buf, (mode_t)s->len); break;
+    case OP_RENAMEAT: n = renameat(AT_FDCWD, s->buf, AT_FDCWD, s->aux); break;
     case OP_ACCEPT:
         n = accept4(s->fd, s->buf, s->aux, s->flags);
         break;
     case OP_RECV: n = recv(s->fd, s->buf, s->len, s->flags | dw); break;
     case OP_SEND: n = send(s->fd, s->buf, s->len, s->flags | dw); break;
+    case OP_RECVMSG: n = recvmsg(s->fd, s->buf, s->flags | dw); break;
+    case OP_SENDMSG: n = sendmsg(s->fd, s->buf, s->flags | dw); break;
     // connect: done at once and blocking. A non-blocking connect would need
     // the socket's O_NONBLOCK, which the Logos side does not expect to find
     // set afterwards; a connection on the loopback or the LAN completes in the
@@ -314,6 +320,11 @@ void logos_io_uring_prep_fsync(struct logos_sqe *s, int fd) { prep(s, OP_FSYNC, 
 void logos_io_uring_prep_accept(struct logos_sqe *s, int fd, void *addr, void *addrlen, int flags) { prep(s, OP_ACCEPT, fd, addr, 0, 0); s->aux = addrlen; s->flags = flags; }
 void logos_io_uring_prep_recv(struct logos_sqe *s, int fd, void *buf, unsigned n, int flags) { prep(s, OP_RECV, fd, buf, n, 0); s->flags = flags; }
 void logos_io_uring_prep_send(struct logos_sqe *s, int fd, const void *buf, unsigned n, int flags) { prep(s, OP_SEND, fd, (void *)buf, n, 0); s->flags = flags; }
+void logos_io_uring_prep_recvmsg(struct logos_sqe *s, int fd, void *msg, int flags) { prep(s, OP_RECVMSG, fd, msg, 0, 0); s->flags = flags; }
+void logos_io_uring_prep_sendmsg(struct logos_sqe *s, int fd, const void *msg, int flags) { prep(s, OP_SENDMSG, fd, (void *)msg, 0, 0); s->flags = flags; }
+void logos_io_uring_prep_unlinkat(struct logos_sqe *s, const char *path, int flags) { prep(s, OP_UNLINKAT, -1, (void *)path, 0, 0); s->flags = flags; }
+void logos_io_uring_prep_mkdirat(struct logos_sqe *s, const char *path, unsigned mode) { prep(s, OP_MKDIRAT, -1, (void *)path, mode, 0); }
+void logos_io_uring_prep_renameat(struct logos_sqe *s, const char *from, const char *to) { prep(s, OP_RENAMEAT, -1, (void *)from, 0, 0); s->aux = (void *)to; }
 void logos_io_uring_prep_connect(struct logos_sqe *s, int fd, const void *addr, int addrlen) { prep(s, OP_CONNECT, fd, (void *)addr, (uint32_t)addrlen, 0); }
 void logos_io_uring_prep_poll_multishot(struct logos_sqe *s, int fd, int mask) { prep(s, OP_POLL_MULTI, fd, NULL, (uint32_t)mask, 0); }
 void logos_uring_prep_poll_add(struct logos_sqe *s, int fd, int mask) { prep(s, OP_POLL, fd, NULL, (uint32_t)mask, 0); }

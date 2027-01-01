@@ -1,0 +1,5 @@
+exit: 0
+stdout:
+file: wrote 9, read 9: true true
+socket: sent true, received 9: true true
+vectored true true

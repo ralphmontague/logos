@@ -27,6 +27,10 @@ impl File {
     /// Returns the file descriptor (negative once closed); ownership stays here.
     pub fn raw_fd(self: &File) -> i32 { return self.fd; }
 
+    /// Gives up the descriptor without closing it (negative if already closed):
+    /// the caller owns it now. The handle's own ring is released.
+    pub fn into_raw_fd(self: File) -> i32 { return self.fd; }
+
     /// Returns `true` if the handle holds a valid file descriptor (not yet closed).
     pub fn is_open(self: &File) -> bool {
         return self.fd >= 0;
@@ -101,6 +105,16 @@ fn ring_open(path: *const u8, flags: i32, mode: i32) -> Result<File, i32> {
     };
     match unsafe { (&mut ring).openat(AT_FDCWD(), path, flags, mode) } {
         Result::Ok(fd) => { return Result::Ok(File { fd: fd, ring: ring, pos: 0 }); }
+        Result::Err(e) => { return Result::Err(io_err_errno(e)); }
+    }
+}
+
+/// A `File` owning the open descriptor `fd` (with a ring of its own for the
+/// synchronous calls). `Err` (a negative errno) when the ring cannot be made;
+/// `fd` then stays the caller's to close.
+pub unsafe fn file_from_raw_fd(fd: i32) -> Result<File, i32> {
+    match IoRing::new(8) {
+        Result::Ok(r)  => { return Result::Ok(File { fd: fd, ring: r, pos: 0 }); }
         Result::Err(e) => { return Result::Err(io_err_errno(e)); }
     }
 }

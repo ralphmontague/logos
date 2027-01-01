@@ -1,0 +1,8 @@
+exit: 0
+stdout:
+created, wrote 6, closed true true
+reopened (cloexec true), read 4: true
+write on a read-only file refused true
+dropped close future closed it true
+missing: not found true
+NUL path: invalid input true

@@ -1,0 +1,10 @@
+exit: 0
+stdout:
+false exited true code 1
+timer ran 3 times while the children ran
+sleep exited true code 0
+codes 1 0, ticks 3
+already exited: success true
+wait timed out true, then exited code 0
+stdout readable true, read 3: true
+echo success true

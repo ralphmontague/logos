@@ -1,0 +1,7 @@
+exit: 0
+stdout:
+client 23481: sent 15, reply 15 from port 23480 ip ok true: true
+client 23482: sent 18, reply 18 from port 23480 ip ok true: true
+clients true true, server answered 2
+recv_from timed out true, buffer untouched true
+cancel true

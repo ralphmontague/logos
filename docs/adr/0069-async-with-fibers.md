@@ -1,8 +1,8 @@
 # ADR 0069. async / .await as in Rust, at home on fibers
 
 Status: PROPOSED (User asked for async that works well with fibers, 2026-12-31; Q1-Q3 answered the same
-day, folded into D2, D4 and D5). R1 to R4 are implemented, and R5 for sockets, timers and open files
-(Progress, below).
+day, folded into D2, D4 and D5). R1 to R5 are implemented (Progress,
+below).
 
 ## Problem
 
@@ -271,5 +271,41 @@ kernel writes into freed memory.
   - Seen, not changed: a closure inside an `unsafe` block does not inherit the unsafe context
     (fail/unsafe_closure_inherit pins this), while rustc's unsafety is lexical and lets such a
     closure call an unsafe fn. The aio futures put `unsafe` inside their closures.
-  - Next (R5 continued): opening and closing files, processes, and the rest of what can wait;
-    `recv_from` / `send_to` for UDP; vectored reads and writes.
+- R5 (second part), series async-io2 (2027-01-01): the rest of what a program waits on, so that a
+  task never needs a fiber for I/O.
+  - Files: `open_file(path)`, `create_file(path)`, `open_file_with(path, flags, mode)` (close-on-exec
+    added, as on the epoll engine) give a `File` (IORING_OP_OPENAT; std.io.fs `file_from_raw_fd`
+    wraps the descriptor); `close_file(f)` closes one (IORING_OP_CLOSE, `File::into_raw_fd`). An
+    open that completed while its future was dropped closes the new descriptor; a close future
+    dropped before it ran, or cancelled, closes synchronously, so a descriptor is never leaked.
+  - Paths: `remove_file`, `remove_dir`, `create_dir`, `rename`, as Rust's std::fs
+    (IORING_OP_UNLINKAT, MKDIRAT, RENAMEAT; the epoll engine does them at once, as it does a
+    regular file's read). A path with a NUL byte of its own is refused with InvalidInput, as Rust's.
+    Each future owns its NUL-terminated copy of the path.
+  - Vectored I/O: `read_vectored_at` / `write_vectored_at` on a `File`, `recv_vectored` /
+    `send_vectored` on a `TcpStream`, over `&mut [&mut [u8]]` and `&[&[u8]]` (IORING_OP_READV,
+    WRITEV). The future builds its `iovec` array when it is made (one allocation); Rust's
+    `IoSlice` / `IoSliceMut` are not there yet, as the stdlib's `IoSlice` (logos.lcm.io.write) has
+    no lifetime.
+  - UDP: `recv_from(&UdpSocket, &mut [u8]) -> Result<(usize, SockAddr4), IoError>` and
+    `send_to(&UdpSocket, &[u8], SockAddr4)` (IORING_OP_RECVMSG, SENDMSG). The `msghdr` points into
+    the future, so it is filled in at the first poll, once the future is pinned. std.io.net gained
+    `SockAddr4::ip()` / `port()` (host order), `Copy` for `SockAddr4` and `UdpSocket::raw_fd`.
+  - Processes: `wait_child(&mut Child) -> Result<ExitStatus, IoError>`, as tokio's `Child::wait`:
+    a child that has exited is reaped at the first poll; otherwise a pidfd of the child is polled
+    on the reactor (IORING_OP_POLL_ADD) and the child reaped when it becomes readable. Dropping the
+    future cancels the poll and closes the pidfd; the child stays to be waited for again.
+  - Readiness: `readable(fd)` / `writable(fd)` wait for a descriptor the caller keeps open (a
+    child's pipe, a descriptor from C).
+  - The epoll engine gained recvmsg, sendmsg, unlinkat, mkdirat and renameat; thread_uring.c the
+    matching `logos_io_uring_prep_*` wrappers; fs_meta.c `logos_errno` for an extern call that
+    reports failure as -1 (pidfd_open).
+  - Tests: aio_open (create, write, close, reopen read-only; a missing file, a NUL path, a close
+    future dropped unpolled), aio_udp (an answering server and two clients; a recv_from cut short
+    by a timeout leaves its buffer untouched), aio_vectored (a file and a socket pair), aio_child
+    (two children waited for while a timer task runs; a child already exited; a wait cut short by a
+    timeout, then a second wait; a child's stdout pipe becoming readable), aio_paths. All five are
+    in the Android gate too.
+  - Not in R5: a `File` still opens an io_uring of its own for its synchronous calls, so an async
+    open pays for one ring per file (std.io.fs's design, unchanged); statx / metadata, splice and
+    sendfile, IPv6 and Unix-domain sockets. The fiber-parking functions of std.io.net are as before.
