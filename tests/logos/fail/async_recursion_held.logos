@@ -1,0 +1,12 @@
+// ADR 0069 R6b: the future of a recursive call, held unboxed across an await point, would be part
+// of the frame that contains it (rustc E0733): boxing it after the await does not help.
+package async_recursion_held;
+use logos.mem.boxed;
+async fn step() {}
+async fn count(n: i64) -> i64 {
+    if n == 0 { return 0; }
+    let f = count(n - 1);
+    step().await;
+    Box::pin(f).await + 1
+}
+fn main() { let _f = count(3); }

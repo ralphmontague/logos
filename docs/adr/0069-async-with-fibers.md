@@ -1,7 +1,7 @@
 # ADR 0069. async / .await as in Rust, at home on fibers
 
 Status: PROPOSED (User asked for async that works well with fibers, 2026-12-31; Q1-Q3 answered the same
-day, folded into D2, D4 and D5). R1 to R6 are implemented (Progress, below).
+day, folded into D2, D4 and D5). R1 to R6b are implemented (Progress, below).
 
 ## Problem
 
@@ -90,10 +90,11 @@ kernel writes into freed memory.
 - R5. Async I/O on the reactor with cancellation: sockets and timers first, then files, processes and
   the rest, so that a target without fibers can wait on all of them.
 - R6. `async fn` in traits, async closures, `Send` analysis of futures (locals across awaits).
-- R6b. Recursion on a heap frame stack, as ADR 0070's parsers: a recursive async fn boxes its
-  future (E0733), and a `FrameBox` puts it on a `FrameStack` instead of the general heap: frames are
-  cut from blocks (a segmented stack), the stack has a byte limit, and past it boxing fails, so deep
-  recursion ends in an error the caller sees, not in exhausted memory (User asked for it 2027-01-01).
+- R6b. Recursion on a heap frame stack, as ADR 0070's parsers: a recursive async fn holds its
+  callee's future behind a pointer (E0733), and a `FrameStack` keeps it, and the chain of polls, off
+  the thread's stack: frames are cut from blocks (a segmented stack), a driver polls the topmost call
+  alone, the stack has a byte limit, and past it a call fails, so deep recursion ends in an error the
+  caller sees, not in exhausted memory or stack (User asked for it 2027-01-01).
 - R7. An executor without fibers, driven from a plain loop, for targets without a context switch
   (WebAssembly).
 
@@ -411,3 +412,34 @@ kernel writes into freed memory.
   - Tests: async_send; fail/async_send_rc_read_after, async_send_rc_dropped_after,
     async_send_awaited_future, async_send_ptr_in_loop, async_send_trait_future,
     async_send_generic_instance (rustc 1.100.1 gives the same verdicts, `dropped_before` excepted).
+- R6b, series async-frames (2027-01-01): recursion, boxed and on a heap frame stack.
+  - Boxing works as rustc's remedy for E0733: `Box::pin(f(n - 1)).await`. core's `impl Future for
+    Pin<P>` cannot be written over every `P: DerefMut<T>` (Logos's `Deref` takes its target as a
+    parameter, which such an impl would leave unconstrained), so the pointers are spelled out:
+    `Pin<&mut F>` (logos.lang.future) and `Pin<Box<F, A>>`, with `Box<F, A>` for an Unpin `F`
+    (logos.mem.boxed, beside `Box::try_new_in`, `pin_in`, `into_pin`).
+  - The coroutine transform moved every stack slot of a body into its frame, so the recursive call's
+    future, on its way into the box, made the frame contain itself. A slot that holds a future of an
+    async body now stays on the stack if no await point lies between two of its uses (through the
+    addresses computed from it; a held future's drop is such a use): any body's, not only its own,
+    since with mutual recursion boxed on one side the other body's frame may be laid out first and
+    would then hold the boxing body's future by value. A slot live across an await point whose type
+    holds the body's own frame, through the frames laid out so far, is E0733, as before. Mono revealed the opaque types in a body's interior (R6's third
+    part), and a recursive body's interior holds its own future: each level unfolded the body again
+    (exponentially, for two recursive awaits). The interior now keeps them opaque, with their arguments
+    substituted, and mono's auto-trait rule reveals one when it judges it.
+  - Boxed futures still nest their polls: each level's poll calls the next one's on the thread's stack
+    (a fiber's 256 KiB held some 180 levels at -O0), and a wake polls the whole chain. logos.mem.frames
+    does for futures what ADR 0070's frame stack does for C++ coroutines. `fs.call(fut)` puts the
+    callee's future in a frame of a `FrameStack`; awaited under `fs.run(root)`, the call goes on the
+    run stack instead of being polled, the caller returns Pending, and the driver polls the topmost
+    call alone; when it completes the driver pops it and resumes its caller, which takes the output.
+    The thread's stack stays flat at any depth (100000 levels in 40 MB of frames, 0.03 s at -O2), and
+    a wake polls only the frame that waits. Frames are cut from 64 KiB blocks by a moving top (a
+    segmented stack; a larger frame gets a block of its own; an emptied block is kept as the one spare),
+    and freed from the top (one freed under a live one is marked and given back when the top comes down
+    to it). Past the byte limit (64 MiB by default) `call` gives `AllocError`, and so does every later
+    one until `clear_exhausted`. Dropping a run drops the calls' futures from the top, each drop
+    shallow. Awaited outside a run, a call is polled in place, as a box. Calls on one stack run one at a
+    time, the later one first. `FrameStack` is also an `Allocator`, for `Box::try_new_in(f, &fs)`.
+  - Tests: async_frame_stack, async_recursion_boxed; fail/async_recursion_held, async_recursion_mutual.

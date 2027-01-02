@@ -361,8 +361,13 @@ bool Mono::is_auto_satisfied(TypeRef tv, std::string_view trait_name, StrSet& vi
         return ok;
     }
 
-    // TypeVar: should be substituted before we get here; if not, conservative true.
+    // TypeVar: should be substituted before we get here; if not, conservative true. An opaque type
+    // kept in an async body's interior (ADR 0069 R6) is judged by its hidden type, revealed here.
     case Kind::TypeVar:
+        if (std::string_view(tv.struct_name()).starts_with("impl#")) {
+            TypeRef h = subst_type(tv, SubstMap{});
+            if (h && h != tv) return is_auto_satisfied(h, trait_name, visited);
+        }
         return true;
 
     // A closure literal: its captures, and an async body's values live across an await point

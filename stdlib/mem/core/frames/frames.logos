@@ -1,0 +1,397 @@
+// logos.mem.frames — a heap frame stack for recursive futures (ADR 0069 R6b; ADR 0070's, in Logos).
+//
+// A recursive `async fn` holds the future of its recursive call behind a pointer (E0733). Boxed, the
+// futures nest: each level's poll calls the next one's, so deep recursion still runs out of the
+// thread's stack (a fiber's is 256 KiB), and every wake polls the whole chain down to the leaf.
+// `FrameStack` keeps the chain off the thread's stack, as ADR 0070's frame stack does for C++
+// coroutines: `fs.call(fut)` puts the callee's future in a frame of the stack, and awaiting it,
+// under `fs.run(root)`, hands it to the driver instead of polling it: the driver polls the topmost
+// frame alone, and when it completes, pops it and resumes its caller. The thread's stack stays
+// flat at any depth, and a wake polls only the frame that waits.
+//
+//     async fn depth(fs: &FrameStack, n: u32) -> Result<u32, AllocError> {
+//         if n == 0 { return Result::Ok(0); }
+//         Result::Ok(fs.call(depth(fs, n - 1))?.await? + 1)
+//     }
+//     let fs = FrameStack::new();
+//     let d = fs.run(depth(&fs, 1000000)).await;
+//
+// Frames are cut from blocks of 64 KiB by moving a top (a segmented stack: a frame larger than a
+// block gets a block of its own), and a block left empty is kept as the one spare, so recursion
+// going back and forth over a block boundary does not allocate. The stack has a byte limit: past
+// it `call` gives `AllocError`, and so does every later one until `clear_exhausted`, so runaway
+// recursion ends in an error its caller sees, not in exhausted memory.
+//
+// Calls on one stack run one at a time: a caller awaiting two of them at once (a join) has them run
+// one after the other, the later one first. Awaited outside `run`, a call is polled in place, as a
+// box would be. `FrameStack` is also an `Allocator` (`Box::try_new_in(f, &fs)`) for futures that
+// are not calls. Frames are freed from the top; a frame freed while others above it live is marked
+// free and given back when the top comes down to it. The stack is not shared between threads.
+package logos.mem.frames;
+use logos.lang.alloc;      // Allocator, Layout, AllocError, Global
+use logos.lang.ptr;        // NonNull
+use logos.lang.marker;
+use logos.lang.result;
+use logos.lang.drop;
+use logos.lang.mem;
+use logos.lang.pin;
+use logos.lang.future;     // Future
+use logos.lang.task;       // Context, Poll
+use logos.lang.option;
+use logos.lang.panic;
+
+const FRAME_BLOCK: usize = 65536;
+const FRAME_LIMIT_DEFAULT: usize = 67108864;   // 64 MiB
+
+// A block: this header at its start, frames after it.
+struct FrameBlock { prev: *mut FrameBlock, cap: usize, top: usize }
+// A frame: this header right before its payload.
+struct FrameHdr { prev: *mut FrameHdr, block: *mut FrameBlock, old_top: usize, live: bool }
+
+struct FrameState {
+    block: *mut FrameBlock,    // the block frames are cut from (null before the first)
+    spare: *mut FrameBlock,    // an empty block kept for the next one
+    last: *mut FrameHdr,       // the topmost frame, live or freed
+    used: usize,               // bytes of frames, headers and padding included
+    peak: usize,
+    limit: usize,              // 0: none
+    exhausted: bool,
+    run_top: *mut CallHdr,     // the topmost call handed to the driver (null: none)
+    driving: bool,             // a `run` of this stack is polling
+}
+
+// A call's states.
+const CALL_NEW: u32 = 0;       // not awaited yet
+const CALL_PUSHED: u32 = 1;    // on the run stack: the driver polls it
+const CALL_INLINE: u32 = 2;    // awaited with no driver: polled in place
+const CALL_DONE: u32 = 3;      // completed: its output waits for the caller, its future is dropped
+const CALL_TAKEN: u32 = 4;     // completed and its output taken
+const CALL_GONE: u32 = 5;      // its future dropped unfinished (a run dropped)
+
+// What every call's frame begins with, whatever its future.
+struct CallHdr {
+    below: *mut CallHdr,                                  // the call under it on the run stack
+    poll: fn(*mut CallHdr, *mut Context<'_>) -> bool,     // polls once; on completion keeps the output
+    drop_fut: fn(*mut CallHdr),                           // drops the future unfinished
+    state: u32,
+}
+struct CallNode<F, T> { hdr: CallHdr, out: Option<T>, fut: F }
+
+fn call_poll_impl<F: Future<Output = T>, T>(h: *mut CallHdr, cx: *mut Context<'_>) -> bool {
+    let n: *mut CallNode<F, T> = h as *mut CallNode<F, T>;
+    let p: Pin<&mut F> = unsafe { Pin::new_unchecked(&mut (*n).fut) };
+    match p.poll(unsafe { &mut *cx }) {
+        Poll::Ready(v) => {
+            unsafe {
+                logos.lang.ptr::drop_in_place(&mut (*n).fut as *mut F);
+                (*n).out = Option::Some(v);
+                (*h).state = CALL_DONE;
+            }
+            true
+        }
+        Poll::Pending => false,
+    }
+}
+
+fn call_drop_impl<F: Future<Output = T>, T>(h: *mut CallHdr) {
+    let n: *mut CallNode<F, T> = h as *mut CallNode<F, T>;
+    unsafe {
+        let st: u32 = (*h).state;
+        if st == CALL_NEW || st == CALL_PUSHED || st == CALL_INLINE {
+            logos.lang.ptr::drop_in_place(&mut (*n).fut as *mut F);
+            (*h).state = CALL_GONE;
+        }
+    }
+}
+
+/// A stack of frames in the heap, an `Allocator` for recursive futures (see the package comment).
+pub struct FrameStack { st: *mut FrameState }
+
+fn hdr_size() -> usize { return sizeof::<FrameHdr>(); }
+fn blk_size() -> usize { return (sizeof::<FrameBlock>() + 15) & !15; }
+fn align_up(x: usize, a: usize) -> usize { return (x + a - 1) & !(a - 1); }
+
+fn block_new(cap: usize, prev: *mut FrameBlock) -> *mut FrameBlock {
+    let p: *mut u8 = unsafe { alloc(Layout::from_size_align_unchecked(cap, 16)) };
+    if (p as usize) == 0 { return 0 as *mut FrameBlock; }
+    let b: *mut FrameBlock = p as *mut FrameBlock;
+    unsafe { *b = FrameBlock { prev: prev, cap: cap, top: blk_size() }; }
+    return b;
+}
+fn block_free(b: *mut FrameBlock) {
+    if (b as usize) == 0 { return; }
+    unsafe { dealloc(b as *mut u8, Layout::from_size_align_unchecked((*b).cap, 16)); }
+}
+
+impl FrameStack {
+    /// A stack with the default limit, 64 MiB of frames.
+    pub fn new() -> FrameStack { return FrameStack::with_limit(FRAME_LIMIT_DEFAULT); }
+    /// A stack whose frames may take `limit` bytes in all (0: no limit).
+    pub fn with_limit(limit: usize) -> FrameStack {
+        let p: *mut FrameState = unsafe { alloc(Layout::new::<FrameState>()) as *mut FrameState };
+        unsafe {
+            *p = FrameState { block: 0 as *mut FrameBlock, spare: 0 as *mut FrameBlock, last: 0 as *mut FrameHdr,
+                              used: 0, peak: 0, limit: limit, exhausted: false,
+                              run_top: 0 as *mut CallHdr, driving: false };
+        }
+        return FrameStack { st: p };
+    }
+    /// Bytes its frames take now.
+    pub fn used(&self) -> usize { unsafe { return (*self.st).used; } }
+    /// The most bytes its frames took at once.
+    pub fn peak(&self) -> usize { unsafe { return (*self.st).peak; } }
+    pub fn limit(&self) -> usize { unsafe { return (*self.st).limit; } }
+    pub fn set_limit(&self, limit: usize) { unsafe { (*self.st).limit = limit; } }
+    /// An allocation failed for the limit; every later one fails until `clear_exhausted`.
+    pub fn exhausted(&self) -> bool { unsafe { return (*self.st).exhausted; } }
+    pub fn clear_exhausted(&self) { unsafe { (*self.st).exhausted = false; } }
+
+    /// Puts `f` in a frame of this stack, to be awaited: under `run` the driver polls it, off the
+    /// thread's stack; elsewhere it is polled in place. `AllocError` past the limit.
+    pub fn call<F: Future>(&self, f: F) -> Result<Call<'_, F, F::Output>, AllocError> {
+        let p: *mut u8 = self.push(sizeof::<CallNode<F, F::Output>>(), align_of::<CallNode<F, F::Output>>());
+        if (p as usize) == 0 { return Result::Err(AllocError); }
+        let n: *mut CallNode<F, F::Output> = p as *mut CallNode<F, F::Output>;
+        unsafe {
+            logos.lang.ptr::write(n, CallNode {
+                hdr: CallHdr { below: 0 as *mut CallHdr, poll: call_poll_impl::<F, F::Output>,
+                               drop_fut: call_drop_impl::<F, F::Output>, state: CALL_NEW },
+                out: Option::None, fut: f });
+        }
+        return Result::Ok(Call { fs: self, node: n });
+    }
+
+    /// Drives `root` and every call awaited under it, polling the topmost call alone.
+    pub fn run<F: Future>(&self, root: F) -> Run<'_, F> {
+        return Run { fs: self, root: root, base: 0 as *mut CallHdr, started: false };
+    }
+
+    fn push(&self, size: usize, align: usize) -> *mut u8 {
+        let s: *mut FrameState = self.st;
+        unsafe {
+            if (*s).exhausted { return 0 as *mut u8; }
+            let a: usize = if align < 16 { 16 } else { align };
+            let mut b: *mut FrameBlock = (*s).block;
+            let mut pay: usize = 0;
+            let mut end: usize = 0;
+            if (b as usize) != 0 {
+                pay = align_up((*b).top + hdr_size(), a);
+                end = pay + size;
+            }
+            if (b as usize) == 0 || end > (*b).cap {
+                // A new block: the spare if the frame fits it, else one of the frame's size.
+                let need: usize = blk_size() + hdr_size() + a + size;
+                let cap: usize = if need > FRAME_BLOCK { align_up(need, 4096) } else { FRAME_BLOCK };
+                let sp: *mut FrameBlock = (*s).spare;
+                let nb: *mut FrameBlock = if (sp as usize) != 0 && (*sp).cap >= need {
+                    (*s).spare = 0 as *mut FrameBlock;
+                    (*sp).prev = b;
+                    (*sp).top = blk_size();
+                    sp
+                } else { block_new(cap, b) };
+                if (nb as usize) == 0 { return 0 as *mut u8; }
+                b = nb;
+                (*s).block = b;
+                pay = align_up((*b).top + hdr_size(), a);
+                end = pay + size;
+            }
+            let grow: usize = end - (*b).top;
+            if (*s).limit != 0 && (*s).used + grow > (*s).limit {
+                (*s).exhausted = true;
+                if (*b).top == blk_size() { self.retire_block(); }
+                return 0 as *mut u8;
+            }
+            let base: usize = b as usize;
+            let h: *mut FrameHdr = (base + pay - hdr_size()) as *mut FrameHdr;
+            *h = FrameHdr { prev: (*s).last, block: b, old_top: (*b).top, live: true };
+            (*b).top = end;
+            (*s).last = h;
+            (*s).used = (*s).used + grow;
+            if (*s).used > (*s).peak { (*s).peak = (*s).used; }
+            return (base + pay) as *mut u8;
+        }
+    }
+
+    // The current block is empty: back to the one below it, this one kept as the spare.
+    fn retire_block(&self) {
+        let s: *mut FrameState = self.st;
+        unsafe {
+            let b: *mut FrameBlock = (*s).block;
+            if (b as usize) == 0 { return; }
+            (*s).block = (*b).prev;
+            if (*b).cap == FRAME_BLOCK && ((*s).spare as usize) == 0 { (*s).spare = b; }
+            else { block_free(b); }
+        }
+    }
+
+    fn pop(&self, p: *mut u8) {
+        let s: *mut FrameState = self.st;
+        unsafe {
+            let h: *mut FrameHdr = (p as usize - hdr_size()) as *mut FrameHdr;
+            (*h).live = false;
+            // Free from the top down while the top is a freed frame.
+            while ((*s).last as usize) != 0 && !(*(*s).last).live {
+                let t: *mut FrameHdr = (*s).last;
+                let b: *mut FrameBlock = (*t).block;
+                (*s).used = (*s).used - ((*b).top - (*t).old_top);
+                (*b).top = (*t).old_top;
+                (*s).last = (*t).prev;
+                if (*b).top == blk_size() && b == (*s).block { self.retire_block(); }
+            }
+        }
+    }
+}
+
+/// A call's future in a frame of a `FrameStack`, as `FrameStack::call` gives it; awaited, its output.
+pub struct Call<'a, F, T> { fs: &'a FrameStack, node: *mut CallNode<F, T> }
+
+impl<'a, F: Future<Output = T>, T> Future for Call<'a, F, T> {
+    type Output = T;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
+        let me: &mut Call<'a, F, T> = unsafe { self.get_unchecked_mut() };
+        let n: *mut CallNode<F, T> = me.node;
+        let h: *mut CallHdr = n as *mut CallHdr;
+        let s: *mut FrameState = me.fs.st;
+        unsafe {
+            if (*h).state == CALL_NEW {
+                if (*s).driving {
+                    // The driver polls it next: it is the top now.
+                    (*h).state = CALL_PUSHED;
+                    (*h).below = (*s).run_top;
+                    (*s).run_top = h;
+                    return Poll::Pending;
+                }
+                (*h).state = CALL_INLINE;
+            }
+            if (*h).state == CALL_INLINE {
+                let p: Pin<&mut F> = Pin::new_unchecked(&mut (*n).fut);
+                match p.poll(cx) {
+                    Poll::Ready(v) => {
+                        logos.lang.ptr::drop_in_place(&mut (*n).fut as *mut F);
+                        (*h).state = CALL_TAKEN;
+                        return Poll::Ready(v);
+                    }
+                    Poll::Pending => { return Poll::Pending; }
+                }
+            }
+            if (*h).state == CALL_DONE {
+                (*h).state = CALL_TAKEN;
+                match (*n).out.take() {
+                    Option::Some(v) => { return Poll::Ready(v); }
+                    Option::None => {}
+                }
+            }
+            if (*h).state == CALL_PUSHED { return Poll::Pending; }
+        }
+        panic("logos.mem.frames: a call was awaited after it completed");
+    }
+}
+
+impl<'a, F, T> Drop for Call<'a, F, T> {
+    fn drop(&mut self) {
+        let n: *mut CallNode<F, T> = self.node;
+        let h: *mut CallHdr = n as *mut CallHdr;
+        let s: *mut FrameState = self.fs.st;
+        unsafe {
+            let st: u32 = (*h).state;
+            if st == CALL_PUSHED {
+                // Dropped by its caller while the driver had it (a select's other branch won):
+                // off the run stack.
+                if (*s).run_top == h { (*s).run_top = (*h).below; }
+                else {
+                    let mut x: *mut CallHdr = (*s).run_top;
+                    while (x as usize) != 0 && (*x).below != h { x = (*x).below; }
+                    if (x as usize) != 0 { (*x).below = (*h).below; }
+                }
+            }
+            if st == CALL_NEW || st == CALL_PUSHED || st == CALL_INLINE {
+                logos.lang.ptr::drop_in_place(&mut (*n).fut as *mut F);
+            }
+            logos.lang.ptr::drop_in_place(&mut (*n).out as *mut Option<T>);
+            self.fs.pop(n as *mut u8);
+        }
+    }
+}
+
+/// `FrameStack::run`: drives its root future and the calls awaited under it.
+pub struct Run<'a, F> {
+    fs: &'a FrameStack,
+    root: F,
+    base: *mut CallHdr,    // the run stack's top when it was first polled: its calls are above
+    started: bool,
+}
+
+impl<'a, F: Future> Future for Run<'a, F> {
+    type Output = F::Output;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        let me: &mut Run<'a, F> = unsafe { self.get_unchecked_mut() };
+        let s: *mut FrameState = me.fs.st;
+        unsafe {
+            // Inside a run of the same stack: that one drives.
+            if (*s).driving { return Pin::new_unchecked(&mut me.root).poll(cx); }
+            (*s).driving = true;
+            if !me.started { me.started = true; me.base = (*s).run_top; }
+            let base: *mut CallHdr = me.base;
+            let cxp: *mut Context<'_> = cx as *mut Context<'_>;
+            loop {
+                let top: *mut CallHdr = (*s).run_top;
+                if top == base {
+                    match Pin::new_unchecked(&mut me.root).poll(&mut *cxp) {
+                        Poll::Ready(v) => { (*s).driving = false; return Poll::Ready(v); }
+                        Poll::Pending => {}
+                    }
+                } else {
+                    let pf: fn(*mut CallHdr, *mut Context<'_>) -> bool = (*top).poll;
+                    if pf(top, cxp) {
+                        // Completed: its caller, under it, resumes next.
+                        (*s).run_top = (*top).below;
+                        continue;
+                    }
+                }
+                // Pending with nothing new on top: it waits for a wake, which polls the top again.
+                if (*s).run_top == top { (*s).driving = false; return Poll::Pending; }
+            }
+        }
+    }
+}
+
+impl<'a, F> Drop for Run<'a, F> {
+    fn drop(&mut self) {
+        // Drop the calls' futures from the top, each before its caller's: each drop is shallow,
+        // whatever the depth (the frames go when their callers drop the calls, with the root).
+        let s: *mut FrameState = self.fs.st;
+        unsafe {
+            if (*s).driving { return; }   // a run nested in another: that one's calls are its own
+            while (*s).run_top != self.base && ((*s).run_top as usize) != 0 {
+                let top: *mut CallHdr = (*s).run_top;
+                (*s).run_top = (*top).below;
+                let df: fn(*mut CallHdr) = (*top).drop_fut;
+                df(top);
+            }
+        }
+    }
+}
+
+unsafe impl Allocator for FrameStack {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        if layout.size() == 0 { return Result::Ok(NonNull::slice_from_raw_parts(layout.dangling_ptr(), 0)); }
+        let p: *mut u8 = self.push(layout.size(), layout.align());
+        if (p as usize) == 0 { return Result::Err(AllocError); }
+        return Result::Ok(NonNull::slice_from_raw_parts(unsafe { NonNull::new_unchecked(p) }, layout.size()));
+    }
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+        if layout.size() != 0 { self.pop(ptr.as_ptr()); }
+    }
+}
+
+impl Drop for FrameStack {
+    fn drop(&mut self) {
+        let s: *mut FrameState = self.st;
+        unsafe {
+            let mut b: *mut FrameBlock = (*s).block;
+            while (b as usize) != 0 { let pv: *mut FrameBlock = (*b).prev; block_free(b); b = pv; }
+            block_free((*s).spare);
+            dealloc(s as *mut u8, Layout::new::<FrameState>());
+        }
+    }
+}

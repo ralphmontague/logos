@@ -70,6 +70,15 @@ TypeRef Mono::subst_type(TypeRef tv, const SubstMap& s) noexcept {
         auto it = s.find(tv.type_var_name());   // transparent: no std::string
         if (it != s.end()) return it->second;
         // ADR 0041 D4: an opaque type reveals to its hidden type, over its arguments.
+        if (std::string_view(tv.struct_name()).starts_with("impl#") && no_reveal_) {
+            auto ta = tv.type_args();
+            bool changed = false;
+            for (auto& a : ta) { TypeRef na = subst_type(a, s); changed |= (na != a); a = na; }
+            if (!changed) return tv;
+            LogosTypeBuilder nb = tv.to_builder();
+            nb.type_args = std::move(ta);
+            return out_.type_pool.alloc(std::move(nb));
+        }
         if (std::string_view(tv.struct_name()).starts_with("impl#")) {
             auto hit = in_.opaque_hidden.find(std::string(tv.struct_name()));
             auto ta = tv.type_args();
@@ -296,8 +305,10 @@ TypeRef Mono::subst_type(TypeRef tv, const SubstMap& s) noexcept {
             changed |= (nc != c);
             new_caps.push_back(nc);
         }
-        for (auto c : tv.closure_interior()) {   // ADR 0069 R6: as the captures
+        for (auto c : tv.closure_interior()) {   // ADR 0069 R6: as the captures, its opaque types kept
+            const bool was = std::exchange(no_reveal_, true);
             TypeRef nc = subst_type(c, s);
+            no_reveal_ = was;
             changed |= (nc != c);
             new_interior.push_back(nc);
         }

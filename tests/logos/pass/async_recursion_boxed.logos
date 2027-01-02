@@ -1,0 +1,46 @@
+// ADR 0069 R6b: a recursive async fn boxes its recursive call (rustc E0733's remedy): a pinned box
+// of a future is a future, and the future on its way into the box stays on the stack, out of the
+// frame it would otherwise contain. Mutual recursion needs one box, on either side, whichever body
+// the compiler lays out first. A box of an Unpin future is a future too.
+package async_recursion_boxed;
+use logos.std.fmt;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.pin.Pin;
+use logos.lang.future.Future;
+use logos.mem.boxed;
+
+struct Ready { v: u64 }
+impl Future for Ready {
+    type Output = u64;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u64> { Poll::Ready(self.v) }
+}
+
+async fn fib(n: u64) -> u64 {
+    if n < 2 { n } else { Box::pin(fib(n - 1)).await + Box::pin(fib(n - 2)).await }
+}
+async fn sum(n: u64) -> u64 {
+    if n == 0 { return Box::new(Ready { v: 0 }).await; }
+    let rest = Box::pin(sum(n - 1));
+    n + rest.await
+}
+
+async fn even(n: u32) -> bool { if n == 0 { true } else { Box::pin(odd(n - 1)).await } }
+async fn odd(n: u32) -> bool { if n == 0 { false } else { even(n - 1).await } }
+async fn even2(n: u32) -> bool { if n == 0 { true } else { odd2(n - 1).await } }
+async fn odd2(n: u32) -> bool { if n == 0 { false } else { Box::pin(even2(n - 1)).await } }
+
+fn block<F: Future>(f: F) -> F::Output {
+    let mut f = f;
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(&w);
+    loop {
+        match unsafe { Pin::new_unchecked(&mut f) }.poll(&mut cx) { Poll::Ready(v) => { return v; } Poll::Pending => {} }
+    }
+}
+
+fn main() -> i32 {
+    println!("fib {}", block(fib(20)));
+    println!("sum {}", block(sum(100)));
+    println!("even 10 {}, odd 7 {}, even2 9 {}, odd2 4 {}", block(even(10)), block(odd(7)), block(even2(9)), block(odd2(4)));
+    0
+}

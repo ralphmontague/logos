@@ -62,6 +62,7 @@ on what sema accepted; at sema's limit (about 14000 terms) the program compiles 
   parse), and every token's text is interned as an arena string.
 - `peg_gen_logos`, the Logos backend, still generates recursive parsers. Deferred by the user until async
   (ADR 0069) is done: its rules are to become `async fn`s whose recursion is boxed, the Logos counterpart of D1.
+  The frame stack for that exists since ADR 0069 R6b: logos.mem.frames's `FrameStack::call` / `run`.
 
 ## Follow-up: nesting that costs memory quadratically (series nest-depth)
 
