@@ -8367,7 +8367,7 @@ DeclBuilder SemaChecker::lower_spec_fn(TinyMapView node) {
     ret_type_ = ret_type;
     fn.type(dk::RET_TYPE, ret_type);
 
-    scope_.clear();
+    clear_scopes_();
     push_scope();
 
     std::vector<lir::LParam> params;
