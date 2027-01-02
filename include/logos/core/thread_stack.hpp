@@ -11,6 +11,11 @@
 
 namespace logos {
 
+// Threads that exist only to launch the compiler on a thread of its own and wait for
+// it (logosc's main): a fork from the compiler's thread leaves them behind harmlessly,
+// so a check for other live threads before a fork does not count them.
+inline int launcher_threads = 0;
+
 struct ThreadStack {
     const char* top = nullptr;   // the stack's high end (it grows down)
     size_t size = 0;             // 0: unknown (no check can be made)

@@ -59,4 +59,4 @@ for spec in "paren 3000" "call 3000" "unary 3000" "block 3000" "lchain 5000"; do
 done
 
 [ $fail -eq 0 ] && echo "deep_nesting_gate: OK"
-exit $fail
+exit $fail   # lint:exit-ok — fail is 0 or 1

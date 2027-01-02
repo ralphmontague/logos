@@ -6,6 +6,7 @@
 //   NAME.writ0 — binary AST dump (for sema on client side)
 
 #include "logos/compiler/version.hpp"
+#include <logos/core/thread_stack.hpp>
 #include <algorithm>
 #include <map>
 #include <thread>
@@ -1993,11 +1994,13 @@ static bool pipeline_lock(const std::string& out) {
 }
 static bool pipeline_detach() {
     // fork copies only the calling thread: with another one alive, finish in-process.
+    // The launcher that waits for this thread (logosc's main) is not one: the compiler's
+    // thread ends the process itself, so the child needs nothing from it.
     size_t threads = 0;
     std::error_code ec;
     for (auto it = fs::directory_iterator("/proc/self/task", ec); !ec && it != fs::directory_iterator(); it.increment(ec))
         ++threads;
-    if (threads != 1) {
+    if (threads != 1 + size_t(logos::launcher_threads)) {
         std::fprintf(stderr, "emit_module: %zu threads alive; finishing %s without detaching\n", threads,
                      g_pipe_out.c_str());
         return true;
