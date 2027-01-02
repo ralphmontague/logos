@@ -133,6 +133,11 @@ _logos_user_tls:
 _logos_reactor_tls:
     .zero   8
 
+    // Per-thread executor driven from a plain loop, off fibers (ADR 0069 R7).
+    .globl  _logos_loop_exec_tls
+_logos_loop_exec_tls:
+    .zero   8
+
     .text
 
     .globl  logos_sched_get
@@ -200,6 +205,23 @@ logos_reactor_set:
     movq    %rdi, %fs:(%rax)
     ret
     .size   logos_reactor_set, .-logos_reactor_set
+
+    // Getters/setters for the per-thread loop executor (lcm task.logos, ADR 0069 R7).
+    .globl  logos_loop_exec_get
+    .type   logos_loop_exec_get, @function
+logos_loop_exec_get:
+    movq    _logos_loop_exec_tls@gottpoff(%rip), %rax
+    movq    %fs:(%rax), %rax
+    ret
+    .size   logos_loop_exec_get, .-logos_loop_exec_get
+
+    .globl  logos_loop_exec_set
+    .type   logos_loop_exec_set, @function
+logos_loop_exec_set:
+    movq    _logos_loop_exec_tls@gottpoff(%rip), %rax
+    movq    %rdi, %fs:(%rax)
+    ret
+    .size   logos_loop_exec_set, .-logos_loop_exec_set
 
 // ---------------------------------------------------------------------------
 // Cross-thread fiber-wake hook (process-global, NOT thread-local).

@@ -14,6 +14,12 @@
 // returned future completes with its value. No fiber is started behind a task's
 // back.
 //
+// Off fibers (ADR 0069 R7) a thread with no scheduler has a loop executor instead: the same tasks
+// and queues with no executor fiber, polled by whoever drives the loop (std's `block_on`, or a
+// target's own event loop where there is no context switch, WebAssembly's). A task woken on another
+// thread goes to its stack of remote wakes, and the driver, if it waits, is woken through the
+// `unpark` hook it installed. Nothing here depends on the OS: the driver brings the wait.
+//
 // Memory: a task is counted (its handle, each waker, and one reference while it
 // is queued or running). A pending task that nothing can wake any more (no
 // waker, no handle) is freed, dropping its future, as a dropped future is. A
@@ -77,9 +83,12 @@ pub struct TaskCell<F, T> {
     fut:  F,
 }
 
-/// The tasks of one scheduler and the fiber that polls them.
+/// The tasks of one scheduler and the fiber that polls them; or, with no scheduler, the tasks of a
+/// thread off fibers and the loop that polls them (R7).
 pub struct Executor {
-    sched:  *mut Scheduler,
+    sched:  *mut Scheduler, // null: a loop executor
+    unpark: i64,            // a loop executor: fn(i64) waking its waiting driver; 0 none
+    unpark_arg: i64,
     thr:    i64,            // *mut Thread of the pool worker, 0 off the pool
     fiber:  i64,            // the executor fiber; 0 none, EXEC_STARTING spawned
     idle:   AtomicI32,      // 1 while the executor fiber is parked for work
@@ -136,6 +145,8 @@ fn task_dealloc_impl<F: Future<Output = T>, T>(h: *mut TaskHeader) {
         }
         logos.lang.ptr::drop_in_place(&mut (*c).head.out as *mut Option<T>);
         logos.lang.ptr::drop_in_place(&mut h.join_waker as *mut Option<Waker>);
+        // The table `spawn_task` made for this task goes with it (R7: it was never freed).
+        dealloc(h.vt as *mut u8, Layout::new::<TaskVTable>());
         dealloc(c as *mut u8, Layout::new::<TaskCell<F, T>>());
     }
 }
@@ -194,6 +205,22 @@ fn remote_drain(e: *mut Executor) {
 // the executor fiber if it is parked for work.
 fn schedule(h: *mut TaskHeader) {
     let e: *mut Executor = unsafe { h.exec };
+    if unsafe { e.sched } == 0 as *mut Scheduler {
+        // A loop executor: on its own thread the driver sees the task at its next round.
+        if unsafe { logos_loop_exec_get() } as *mut Executor == e {
+            local_push(e, h);
+            return;
+        }
+        remote_push(e, h);
+        if unsafe { e.idle.swap(0i32) } == 1i32 {
+            let u: i64 = unsafe { e.unpark };
+            if u != 0 {
+                let f: fn(i64) -> () = unsafe { u as fn(i64) -> () };
+                f(unsafe { e.unpark_arg });
+            }
+        }
+        return;
+    }
     let here: *mut Scheduler = unsafe { logos_sched_get() } as *mut Scheduler;
     if here == unsafe { e.sched } {
         local_push(e, h);
@@ -314,15 +341,15 @@ fn executor_main(arg: i64) {
 
 fn executor_here() -> *mut Executor {
     let s: *mut Scheduler = unsafe { logos_sched_get() } as *mut Scheduler;
-    if s == 0 as *mut Scheduler {
-        logos.lang.panic::panic("`spawn_task` with no fiber scheduler on this thread: tasks run on the scheduler's executor fiber (ADR 0069 D4)");
-    }
+    if s == 0 as *mut Scheduler { return loop_executor(); }
     let mut e: *mut Executor = unsafe { s.executor } as *mut Executor;
     if e == 0 as *mut Executor {
         e = unsafe { alloc(Layout::new::<Executor>()) } as *mut Executor;
         unsafe {
             logos.lang.ptr::write(e, Executor {
                 sched: s,
+                unpark: 0,
+                unpark_arg: 0,
                 thr: logos_thread_get() as i64,
                 fiber: 0,
                 idle: atomic_i32_new(0),
@@ -341,6 +368,76 @@ fn executor_here() -> *mut Executor {
     e
 }
 
+// ── The loop executor (R7) ────────────────────────────────────────────────
+
+extern fn logos_loop_exec_get() -> *mut u8;
+extern fn logos_loop_exec_set(p: *mut u8);
+
+/// This thread's loop executor, made on first use: the executor of a thread with no fiber
+/// scheduler, polled by a loop its driver runs (`loop_run_round`) instead of a fiber (R7).
+pub fn loop_executor() -> *mut Executor {
+    let mut e: *mut Executor = unsafe { logos_loop_exec_get() } as *mut Executor;
+    if e == 0 as *mut Executor {
+        e = unsafe { alloc(Layout::new::<Executor>()) } as *mut Executor;
+        unsafe {
+            logos.lang.ptr::write(e, Executor {
+                sched: 0 as *mut Scheduler,
+                unpark: 0,
+                unpark_arg: 0,
+                thr: 0,
+                fiber: 0,
+                idle: atomic_i32_new(0),
+                head: 0,
+                tail: 0,
+                remote: atomic_i64_new(0),
+                live: atomic_i64_new(0),
+            });
+            logos_loop_exec_set(e as *mut u8);
+        }
+    }
+    e
+}
+
+/// Polls once each task of loop executor `e` ready at the start of the round (those woken during
+/// it wait for the next one); true if any ran.
+pub fn loop_run_round(e: *mut Executor) -> bool {
+    remote_drain(e);
+    if unsafe { e.head } == 0 { return false; }
+    let last: i64 = unsafe { e.tail };
+    loop {
+        let h: *mut TaskHeader = local_pop(e);
+        run_task(h);
+        if h as i64 == last || unsafe { e.head } == 0 { break; }
+    }
+    true
+}
+
+/// Tasks of `e` spawned and not completed.
+pub fn loop_live(e: *mut Executor) -> i64 { unsafe { e.live.load() } }
+
+/// Installs the hook that wakes `e`'s driver while it waits, called as `f(arg)` from the thread
+/// that woke a task (0: none).
+pub fn loop_set_unpark(e: *mut Executor, f: i64, arg: i64) {
+    unsafe { e.unpark = f; e.unpark_arg = arg; }
+}
+
+/// Before the driver waits: marks `e` idle, so that a task woken from another thread calls the
+/// unpark hook. False, and not idle, if a task is ready already: do not wait.
+pub fn loop_idle_begin(e: *mut Executor) -> bool {
+    let _: i32 = unsafe { e.idle.swap(1i32) };
+    if unsafe { e.remote.load() } != 0 || unsafe { e.head } != 0 {
+        let _: i32 = unsafe { e.idle.swap(0i32) };
+        return false;
+    }
+    true
+}
+
+/// The argument `e`'s unpark hook was installed with (0: none installed).
+pub fn loop_unpark_arg(e: *mut Executor) -> i64 { unsafe { e.unpark_arg } }
+
+/// After the driver's wait.
+pub fn loop_idle_end(e: *mut Executor) { let _: i32 = unsafe { e.idle.swap(0i32) }; }
+
 // ── Public API ────────────────────────────────────────────────────────────
 
 /// A spawned task's handle: a future of the task's output. Dropping it
@@ -353,7 +450,8 @@ unsafe impl<T: Send> Send for JoinHandle<T> {}
 
 /// Spawns `f` as a task on this thread's executor (ADR 0069 D4): it is polled
 /// by the scheduler's executor fiber, from the next time the scheduler runs it.
-/// Panics with no fiber scheduler on this thread.
+/// With no fiber scheduler on the thread it goes to the thread's loop executor
+/// (R7), polled by `block_on` on this thread.
 pub fn spawn_task<F: Future<Output = T>, T>(f: F) -> JoinHandle<T> {
     let e: *mut Executor = executor_here();
     let c: *mut TaskCell<F, T> = unsafe { alloc(Layout::new::<TaskCell<F, T>>()) } as *mut TaskCell<F, T>;

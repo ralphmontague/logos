@@ -324,7 +324,7 @@ impl TcpListener {
             if sqe == 0 as *mut u8 { return TcpStream { fd: 0 - 1 }; }
             logos_io_uring_prep_accept(sqe, self.fd,
                 0 as *mut u8, 0 as *mut u8, 0);
-            let res: i32 = reactor_submit_and_park(r, sqe);
+            let res: i32 = reactor_submit_and_park_at(r, sqe, "TcpListener::async_accept");
             return TcpStream { fd: res };
         }
     }
@@ -346,7 +346,7 @@ impl TcpStream {
             let sqe: *mut u8 = reactor_get_sqe(r);
             if sqe == 0 as *mut u8 { return 0 - 1 as i64; }
             logos_io_uring_prep_recv(sqe, self.fd, buf, n as i32, 0);
-            let res: i32 = reactor_submit_and_park(r, sqe);
+            let res: i32 = reactor_submit_and_park_at(r, sqe, "TcpStream::async_recv");
             return res as i64;
         }
     }
@@ -363,7 +363,7 @@ impl TcpStream {
             if sqe == 0 as *mut u8 { return 0 - 1 as i64; }
             logos_io_uring_prep_writev(sqe, self.fd, iovs as *const u8,
                                         nvecs, 0 as i64);
-            let res: i32 = reactor_submit_and_park(r, sqe);
+            let res: i32 = reactor_submit_and_park_at(r, sqe, "TcpStream::async_write_vectored");
             return res as i64;
         }
     }
@@ -381,7 +381,7 @@ impl TcpStream {
             let sqe: *mut u8 = reactor_get_sqe(r);
             if sqe == 0 as *mut u8 { return 0 - 1 as i64; }
             logos_io_uring_prep_send(sqe, self.fd, buf, n as i32, 0);
-            let res: i32 = reactor_submit_and_park(r, sqe);
+            let res: i32 = reactor_submit_and_park_at(r, sqe, "TcpStream::async_send");
             return res as i64;
         }
     }
@@ -436,7 +436,7 @@ pub fn async_tcp_connect(ip: u32, port: u16) -> TcpStream {
         let sqe: *mut u8 = reactor_get_sqe(r);
         if sqe == 0 as *mut u8 { close(fd); return TcpStream { fd: 0 - 1 }; }
         logos_io_uring_prep_connect(sqe, fd, &addr as *const SockAddr4 as *const u8, 16);
-        let res: i32 = reactor_submit_and_park(r, sqe);
+        let res: i32 = reactor_submit_and_park_at(r, sqe, "async_tcp_connect");
         if res < 0 { close(fd); return TcpStream { fd: res }; }
         return TcpStream { fd: fd };
     }

@@ -429,6 +429,9 @@ __attribute__((weak)) void* logos_thread_get(void) { return _stub_slot; }
 __attribute__((weak)) void  logos_thread_set(void* p) { _stub_slot = p; }
 __attribute__((weak)) void* logos_reactor_get(void) { return _stub_slot; }
 __attribute__((weak)) void  logos_reactor_set(void* p) { _stub_slot = p; }
+static void* _stub_loop_exec_slot;
+__attribute__((weak)) void* logos_loop_exec_get(void) { return _stub_loop_exec_slot; }
+__attribute__((weak)) void  logos_loop_exec_set(void* p) { _stub_loop_exec_slot = p; }
 __attribute__((weak)) int64_t* logos_user_tls_get(void) { return (int64_t*)&_stub_slot; }
 __attribute__((weak)) void  logos_user_tls_set(int64_t* p) { (void)p; }
 

@@ -1,7 +1,7 @@
 # ADR 0069. async / .await as in Rust, at home on fibers
 
 Status: PROPOSED (User asked for async that works well with fibers, 2026-12-31; Q1-Q3 answered the same
-day, folded into D2, D4 and D5). R1 to R6b are implemented (Progress, below).
+day, folded into D2, D4 and D5). R1 to R7 are implemented (Progress, below).
 
 ## Problem
 
@@ -65,7 +65,8 @@ task that calls a fiber-blocking function:
 - on a fiber, parks that fiber (the other tasks it was polling wait with it), as any fiber-blocking call
   does; no diagnostic;
 - off any fiber (an executor driven from a plain thread), blocks the thread: allowed, with a run-time
-  warning, once per call site.
+  warning, once per call site (as built in R7: once per operation of the stdlib that would park, the
+  user's call site needing `#[track_caller]`).
 
 No fiber is started implicitly to run such a task (User's decision): `on_fiber` (D3) is the explicit way.
 Multi-thread: the thread pool of std.rt.fiber.thread, a task stays on the thread that spawned it (shared
@@ -443,3 +444,29 @@ kernel writes into freed memory.
     shallow. Awaited outside a run, a call is polled in place, as a box. Calls on one stack run one at a
     time, the later one first. `FrameStack` is also an `Allocator`, for `Box::try_new_in(f, &fs)`.
   - Tests: async_frame_stack, async_recursion_boxed; fail/async_recursion_held, async_recursion_mutual.
+- R7, series async-loop (2027-01-02): an executor without fibers, driven from a plain loop.
+  - The executor of R4 gets a second mode: a thread with no fiber scheduler has a loop executor (the
+    same tasks, queues and wakers, no executor fiber), made on first use and kept in a thread-local
+    slot of the runtime (`logos_loop_exec_*`: x86-64 assembly, C elsewhere). `spawn_task` with no
+    scheduler puts the task there. Whoever drives the loop polls a round (`loop_run_round`); a task
+    woken on another thread goes to the stack of remote wakes and, if the driver waits, through the
+    `unpark` hook the driver installed. Nothing in lcm depends on the OS: on a target without a
+    context switch (WebAssembly) the target's event loop is the driver and brings its own wait.
+  - `block_on(f)` (std.rt.fiber) is the driver for a thread of the OS: it polls `f` and the loop
+    executor's tasks, and while none is ready it waits on the thread's reactor (made if the thread has
+    none), where an eventfd of the thread is polled too: a wake from another thread that finds the
+    loop waiting writes it. So timers, sockets and files work off fibers as on them. The driver, the
+    eventfd and a reactor it made last for the thread, as the loop executor does. On a fiber
+    `block_on(f)` is `f.get()`: it parks the fiber, not the thread.
+  - D4: a fiber-blocking call off any fiber blocks the thread, with a warning on stderr once per
+    operation. The reactor's park (`reactor_submit_and_park`, under the TCP calls and `fiber_sleep_*`)
+    gave -EINVAL off a fiber; it now takes the completion on a record on the stack and drives the
+    reactor until it arrives. A `block_on` inside another one runs, blocking the outer loop, and warns.
+    The user's call site would need `#[track_caller]`: the warning is keyed by the stdlib operation.
+    `get()` stays a panic off fibers (D3), and the fiber scheduler's channels and latches do not
+    block a thread yet.
+  - Fixed on the way: every task leaked its 16-byte table of operations (R4): it is freed with the
+    task.
+  - Tests: async_block_on (timers, `timeout`, tasks, a wake from another OS thread for the root and
+    for a task, D4's blocking sleep and nested `block_on`), async_block_on_tcp (aio_tcp's echo server
+    with no fiber anywhere).

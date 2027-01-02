@@ -1,0 +1,83 @@
+// ADR 0069 R7: futures driven from a plain loop, off fibers. `block_on` polls a future and the tasks
+// `spawn_task` put on the thread's loop executor (no fiber scheduler here), waiting on a reactor it
+// makes; timers and `timeout` work as on fibers; a wake from another OS thread reaches the waiting
+// loop, for the root future and for a task. D4: fiber-blocking calls off any fiber (a reactor sleep,
+// a nested `block_on`) block the thread, with a warning on stderr once per operation.
+package async_block_on;
+use logos.std.fmt;
+use logos.std.time;
+use logos.std.rt.fiber;
+use logos.std.io.aio;
+use logos.lcm.fiber;
+use logos.lang.atomic;
+use logos.lang.alloc;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.pin.Pin;
+use logos.lang.future.Future;
+
+extern fn usleep(us: u32) -> i32;
+
+// Completed by another OS thread.
+struct Shared { done: AtomicI32, lock: AtomicI32, waker: Option<Waker> }
+struct Signal { s: *mut Shared }
+impl Future for Signal {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let s: *mut Shared = self.s;
+        unsafe {
+            while !s.lock.compare_exchange(0i32, 1i32) {}
+            s.waker = Option::Some(cx.waker().clone());
+            s.lock.store(0i32);
+            if s.done.load() == 1i32 { return Poll::Ready(()); }
+        }
+        Poll::Pending
+    }
+}
+fn completer(arg: *mut u8) -> *mut u8 {
+    let s: *mut Shared = arg as *mut Shared;
+    unsafe { usleep(30000); }
+    unsafe {
+        s.done.store(1i32);
+        while !s.lock.compare_exchange(0i32, 1i32) {}
+        let w: Option<Waker> = s.waker.take();
+        s.lock.store(0i32);
+        match w { Option::Some(w) => { w.wake(); } Option::None => {} }
+    }
+    0 as *mut u8
+}
+
+async fn nap(ms: i64, tag: i64) -> i64 {
+    sleep_ms(ms).await;
+    println!("woke {}", tag);
+    tag
+}
+
+fn main() -> i32 {
+    println!("plain {}", block_on(async { 40 + 2 }));
+    println!("nap {}", block_on(nap(20, 7)));
+    let a: JoinHandle<i64> = spawn_task(nap(60, 3));
+    let b: JoinHandle<i64> = spawn_task(nap(10, 1));
+    let c: JoinHandle<i64> = spawn_task(nap(40, 2));
+    let sum: i64 = block_on(async move { a.await + b.await + c.await });
+    println!("sum {}", sum);
+    let t: bool = block_on(async { timeout(duration_from_millis(20), sleep_ms(10000)).await.is_err() });
+    println!("timed out {}", t);
+    // A wake from another thread while the loop waits.
+    let sh: *mut Shared = unsafe { alloc(Layout::new::<Shared>()) } as *mut Shared;
+    unsafe { logos.lang.ptr::write(sh, Shared { done: atomic_i32_new(0), lock: atomic_i32_new(0), waker: Option::None }); }
+    let _th = unsafe { logos.std.thread::thread_spawn(completer as *const u8, sh as *mut u8) };
+    block_on(Signal { s: sh });
+    println!("signalled from another thread");
+    // A task woken from another thread.
+    let sh2: *mut Shared = unsafe { alloc(Layout::new::<Shared>()) } as *mut Shared;
+    unsafe { logos.lang.ptr::write(sh2, Shared { done: atomic_i32_new(0), lock: atomic_i32_new(0), waker: Option::None }); }
+    let h: JoinHandle<i64> = spawn_task(async move { Signal { s: sh2 }.await; 5 });
+    let _th2 = unsafe { logos.std.thread::thread_spawn(completer as *const u8, sh2 as *mut u8) };
+    println!("task signalled {}", block_on(h));
+    // D4: fiber-blocking calls off any fiber block the thread, warned once per operation.
+    let x: i32 = block_on(async { fiber_sleep_ms(5) + fiber_sleep_ms(5) });
+    let y: i32 = fiber_sleep_ms(5);
+    println!("blocking sleeps {} {}", x, y);
+    println!("nested {}", block_on(async { block_on(nap(5, 9)) }));
+    0
+}
