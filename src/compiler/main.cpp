@@ -4,6 +4,8 @@
 //
 // Pipeline: .logos file → PEG parser → Writ AST → MLIR → LLVM IR → .o file.
 
+#include <pthread.h>
+#include <logos/core/thread_stack.hpp>
 #include "idl_describe.hpp"
 #include "logos/compiler/version.hpp"
 #include "emit_module.hpp"
@@ -8003,7 +8005,42 @@ static void print_usage(std::FILE* out) {
 "  --abi-diff <old> <new> qualify an ABI change (preserving vs breaking)\n");
 }
 
+static int logosc_main(int argc, char** argv);
+
+// The compiler runs on a thread whose stack is reserved large (pages are committed as
+// they are touched): its passes over a syntax tree recurse, and a nesting the parser
+// admits (the parser itself runs on a heap frame stack, %meta frame_limit in logos.peg)
+// must fit the deepest of them. LOGOS_STACK_SIZE_MB overrides the reservation.
+static constexpr size_t kCompilerStackMB = 1024;
+struct MainArgs { int argc; char** argv; };
+
 int main(int argc, char** argv) {
+    size_t mb = kCompilerStackMB;
+    if (const char* e = std::getenv("LOGOS_STACK_SIZE_MB"); e && *e) mb = std::strtoull(e, nullptr, 10);
+    MainArgs a{argc, argv};
+    pthread_attr_t attr;
+    pthread_t th;
+    if (mb && pthread_attr_init(&attr) == 0) {
+        const bool sized = pthread_attr_setstacksize(&attr, mb << 20) == 0;
+        logos::launcher_threads = 1;   // set before the thread starts: it reads the count
+        const bool made = sized && pthread_create(&th, &attr, [](void* p) -> void* {
+            // The process ends here, not in main: a pipelined compile forks from this
+            // thread (emit_module's pipeline_detach), and its child has no main thread
+            // to return to.
+            auto* m = static_cast<MainArgs*>(p);
+            std::exit(logosc_main(m->argc, m->argv));
+        }, &a) == 0;
+        pthread_attr_destroy(&attr);
+        if (made) {
+            pthread_join(th, nullptr);   // never returns: the thread calls exit
+            return 0;
+        }
+        logos::launcher_threads = 0;
+    }
+    return logosc_main(argc, argv);   // no thread of that size: the main thread's stack
+}
+
+static int logosc_main(int argc, char** argv) {
     if (argc < 2) {
         print_usage(stderr);
         return EXIT_USAGE;

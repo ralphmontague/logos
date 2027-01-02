@@ -124,6 +124,10 @@ inline constexpr Key STATE     {"STATE",     35};  // META_INFO: the caller's st
 // every regex by its meaning, longest match, a literal beats a regex at equal length, then the earlier
 // declaration) behind the same token cache. Value mode always uses it.
 inline constexpr Key LEXER     {"LEXER",     36};  // META_INFO: "dfa"
+// META_INFO: `frame_limit: "64M"` — the default limit on the bytes a parse's rule frames hold
+// on the heap frame stack (logos/writ/peg_frames.hpp; a K / M / G suffix allowed). Past it the
+// parse fails as nested too deeply. Absent: the runtime's default (64 MiB).
+inline constexpr Key FRAME_LIMIT {"FRAME_LIMIT", 37};
 inline constexpr Key SCAP      {"SCAP",      28};  // SCHEMA_DECL: the node's TOM slot capacity (`S : code(…) cap(N)`) — the FIELD COUNT of the mirrored ADR-0011 `schema` item, not of the .peg block. The grammar declares only the fields it WRITES, but the node must be sized for every field a LATER pass may add. Logos's `doc.make::<S>()` sizes by the item's field count (sema_expr.cpp:9258); C++ must match or a downstream write overflows the fixed map.
 
 // ---------------------------------------------------------------------------

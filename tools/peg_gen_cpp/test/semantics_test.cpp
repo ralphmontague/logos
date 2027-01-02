@@ -75,6 +75,48 @@ int main() {
         auto eitems = edoc->root_object().get(uint8_t(0));
         LOGOS_ASSERT(eitems && eitems->is_array() && eitems->size() == 0, "PEGEN-SEM-008", "List.items of `[]`: an empty array");
     }
-    std::println("peg_gen_cpp_semantics: 19 checks OK");
+    {   // rules on the heap frame stack: nesting costs heap, not system stack
+        auto parens = [](size_t n, std::string_view mid) {
+            return std::string(n, '(') + std::string(mid) + std::string(n, ')');
+        };
+        // Deeper than any system stack would hold at the old frame sizes, within the limit.
+        const std::string t20k = parens(20000, "a");
+        sem::SemParser p(t20k);
+        p.set_frame_limit(0);
+        LOGOS_ASSERT(!p.parse_nest().is_null() && p.at_eof() && !p.nested_too_deep(), "PEGEN-SEM-010",
+                     "20000 nested parentheses parse");
+        // A frame per level, of a bounded size: the rule's locals, not the grammar's.
+        LOGOS_ASSERT(p.frame_peak() / 20000 <= 1024, "PEGEN-SEM-011", "a nesting level's frames stay under 1 KiB");
+        // Past the limit: a failed parse that says why, never a signal.
+        const std::string t100k = parens(100000, "a");
+        sem::SemParser q(t100k);
+        q.set_frame_limit(1 << 20);
+        LOGOS_ASSERT(q.parse_nest().is_null() && q.nested_too_deep(), "PEGEN-SEM-012",
+                     "100000 nested parentheses over a 1 MiB limit: nested too deep");
+        LOGOS_ASSERT(q.frame_peak() <= (1 << 20), "PEGEN-SEM-012", "the frames stayed within the limit");
+        // A syntax error is not 'too deep'.
+        sem::SemParser r(parens(10, "b"));
+        LOGOS_ASSERT(r.parse_nest().is_null() && !r.nested_too_deep(), "PEGEN-SEM-013", "a syntax error in a nesting");
+        // The limit stops backtracking: without the stop, `LP+ A RP+` reads the text flat.
+        const std::string t5k = parens(5000, "a");
+        sem::SemParser f(t5k);
+        f.set_frame_limit(64 << 10);
+        LOGOS_ASSERT(f.parse_nest_or_flat().is_null() && f.nested_too_deep(), "PEGEN-SEM-014",
+                     "past the limit, the parse fails");
+        // …and the flat alternative never ran: it would have read the text to its end.
+        LOGOS_ASSERT(!f.at_eof(), "PEGEN-SEM-014", "past the limit, no other alternative is tried");
+        sem::SemParser g(t5k);
+        g.set_frame_limit(0);
+        auto gd = std::make_shared<logos::writ::WritCtr>(g.parse_nest_or_flat());
+        LOGOS_ASSERT(!gd->is_null() && g.at_eof() &&
+                     gd->root_object().get(uint8_t(0))->as_i64() == sem::sem_ast::NEST.code,
+                     "PEGEN-SEM-014", "within the limit, the nesting alternative");
+        // Memoized, with a fold tail, deep.
+        const std::string tm = parens(20000, "a + a") + " + a";
+        sem::SemParser m(tm);
+        m.set_frame_limit(0);
+        LOGOS_ASSERT(!m.parse_memo_nest().is_null() && m.at_eof(), "PEGEN-SEM-015", "a deep memoized fold");
+    }
+    std::println("peg_gen_cpp_semantics: 26 checks OK");
     return 0;
 }

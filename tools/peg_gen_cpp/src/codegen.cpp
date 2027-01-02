@@ -194,6 +194,7 @@ struct GrammarInfo {
     std::string name, cxx_namespace, output;
     bool quiet = false;  // %meta quiet: "true"
     size_t arena_initial = 4096;   // %meta arena_initial: the parser document's first chunk (bytes)
+    size_t frame_limit = 0;        // %meta frame_limit: the frame stack's default limit (bytes; 0 = the runtime's)
     bool value_mode = false;       // %meta mode: "value" — typed C++ values, no Writ AST
     bool dfa_lexer  = false;       // %meta lexer: "dfa" (or value mode): one DFA over every token
     std::string header_code;       // %header { … } (value mode)
@@ -349,20 +350,26 @@ private:
         g.value_mode    = read_str(meta.get(uint8_t(ast::MODE)),      h) == "value";
         g.dfa_lexer     = g.value_mode || read_str(meta.get(uint8_t(ast::LEXER)), h) == "dfa";
         g.state_type    = read_str(meta.get(uint8_t(ast::STATE)),     h);
-        if (std::string ai = read_str(meta.get(uint8_t(ast::ARENA_INITIAL)), h); !ai.empty()) {
-            // `4096`, `64K`, `64M`: bytes, KiB, MiB.
-            size_t mul = 1;
-            if (ai.back() == 'K' || ai.back() == 'k') mul = 1024, ai.pop_back();
-            else if (ai.back() == 'M' || ai.back() == 'm') mul = 1024 * 1024, ai.pop_back();
-            size_t v = 0;
-            auto [p, ec] = std::from_chars(ai.data(), ai.data() + ai.size(), v);
-            if (ec != std::errc{} || p != ai.data() + ai.size() || v == 0) {
-                std::fprintf(stderr, "peg_gen_cpp: %%meta arena_initial must be a positive byte count "
-                             "(an optional K or M suffix), found '%s'\n", ai.c_str());
-                std::exit(1);
-            }
-            g.arena_initial = v * mul;
+        if (std::string ai = read_str(meta.get(uint8_t(ast::ARENA_INITIAL)), h); !ai.empty())
+            g.arena_initial = read_bytes_("arena_initial", ai);
+        if (std::string fl = read_str(meta.get(uint8_t(ast::FRAME_LIMIT)), h); !fl.empty())
+            g.frame_limit = read_bytes_("frame_limit", fl);
+    }
+    // `4096`, `64K`, `64M`, `1G`: bytes, KiB, MiB, GiB.
+    static size_t read_bytes_(const char* key, std::string ai) {
+        const std::string spelled = ai;
+        size_t mul = 1;
+        if (ai.back() == 'K' || ai.back() == 'k') mul = 1024, ai.pop_back();
+        else if (ai.back() == 'M' || ai.back() == 'm') mul = 1024 * 1024, ai.pop_back();
+        else if (ai.back() == 'G' || ai.back() == 'g') mul = size_t(1) << 30, ai.pop_back();
+        size_t v = 0;
+        auto [p, ec] = std::from_chars(ai.data(), ai.data() + ai.size(), v);
+        if (ai.empty() || ec != std::errc{} || p != ai.data() + ai.size() || v == 0) {
+            std::fprintf(stderr, "peg_gen_cpp: %%meta %s must be a positive byte count "
+                         "(an optional K, M or G suffix), found '%s'\n", key, spelled.c_str());
+            std::exit(1);
         }
+        return v * mul;
     }
 
     static void read_names(MapView& root, const char* key, MemHolder* h, std::vector<std::string>& out) {
@@ -644,6 +651,7 @@ public:
         , ast_ns_(g.name + "_ast") {}
 
     void emit_all() {
+        compute_co_rules_();
         if (g_.value_mode) validate_value();
         else if (!g_.state_type.empty() || !g_.header_code.empty())
             value_error("%meta state and %header need `%meta mode: \"value\"`");
@@ -902,6 +910,52 @@ private:
     std::string        cur_rule_name_;  // current rule (for generator errors)
     std::string        cur_fold_var_;   // name of the fold accumulator variable (for $0)
     std::string        fold_init_cap_;  // cap name to initialise the next fold REP from
+
+    // ── Rules on the heap frame stack (logos/writ/peg_frames.hpp) ───────────
+    // A rule that can reach a recursive rule is a coroutine: its frame is on the
+    // parser's FrameStack, never on the system stack, and its calls of such rules
+    // are `co_await`s handed to the driver loop. A rule that reaches none (a
+    // keyword alias, a literal's spelling, a token sequence) stays a plain
+    // function: it recurses nowhere, so its frame is bounded by the grammar.
+    std::set<std::string> co_rules_;
+    bool               cur_co_ = false;  // emitting a coroutine rule's body
+    std::string        ret_open_ = "return ", ret_close_;   // a rule-level result: `ret_open_ X ret_close_;`
+
+    static void item_refs_(const Item& it, std::set<std::string>& out) {
+        if (it.kind == int32_t(ast::RULE_REF) && it.grammar_alias.empty()) out.insert(it.name);
+        for (const auto& s : it.sub_items) item_refs_(s, out);
+        for (const auto& a : it.sub_alts)
+            for (const auto& s : a.seq) item_refs_(s, out);
+    }
+    void compute_co_rules_() {
+        std::map<std::string, std::set<std::string>> refs;
+        for (const auto& r : g_.rules) {
+            auto& o = refs[r.name];
+            for (const auto& a : r.alts)
+                for (const auto& it : a.seq) item_refs_(it, o);
+        }
+        // reach[r]: the rules r can call, transitively.
+        std::map<std::string, std::set<std::string>> reach;
+        for (const auto& r : g_.rules) {
+            auto& seen = reach[r.name];
+            std::vector<std::string> work(refs[r.name].begin(), refs[r.name].end());
+            while (!work.empty()) {
+                std::string n = std::move(work.back());
+                work.pop_back();
+                if (!seen.insert(n).second) continue;
+                if (auto it = refs.find(n); it != refs.end())
+                    for (const auto& m : it->second) work.push_back(m);
+            }
+        }
+        std::set<std::string> cyclic;
+        for (const auto& [n, rs] : reach) if (rs.count(n)) cyclic.insert(n);
+        for (const auto& [n, rs] : reach) {
+            if (cyclic.count(n)) { co_rules_.insert(n); continue; }
+            for (const auto& m : rs) if (cyclic.count(m)) { co_rules_.insert(n); break; }
+        }
+    }
+    bool is_co(std::string_view rule) const { return co_rules_.count(std::string(rule)) != 0; }
+    void emit_ret(CodeWriter& w, const std::string& v) { w.fmt("{}{}{};", ret_open_, v, ret_close_); }
 
     // Returns a unique label suffix string within the current rule.
     std::string fresh() { return std::to_string(lc_++); }
@@ -1199,6 +1253,7 @@ private:
 
     std::string peek_kind_expr() const { return g_.value_mode ? "peek_kind_()" : "peek_token().kind"; }
 
+
     bool rule_is_nullable(std::string_view name) const {
         for (const auto& r : g_.rules) {
             if (r.name != name) continue;
@@ -1432,7 +1487,7 @@ private:
             return;
         }
         case int32_t(ast::RULE_REF):
-            w.fmt("auto {0}_o = rule_{1}();", var, it.name);
+            w.fmt("auto {0}_o = {2}rule_{1}();", var, it.name, is_co(it.name) ? "co_await " : "");
             w.fmt("if (!{}_o) goto {};", var, fail);
             w.fmt("[[maybe_unused]] auto {0} = std::move(*{0}_o);", var);
             return;
@@ -1556,7 +1611,10 @@ private:
     void emit_vrule(CodeWriter& w, const Rule& r) {
         lc_ = 0;
         const std::string T = r.rtype.empty() ? "Unit" : r.rtype;
-        w.fmt("auto {}::rule_{}() -> std::optional<{}> {{", parser_class_, r.name, T);
+        const bool co = is_co(r.name);   // on the heap frame stack (see co_rules_)
+        const std::string ret = co ? "co_return " : "return ";
+        if (co) w.fmt("auto {}::rule_{}() -> logos::peg::Rule<std::optional<{}>> {{", parser_class_, r.name, T);
+        else    w.fmt("auto {}::rule_{}() -> std::optional<{}> {{", parser_class_, r.name, T);
         w.indent();
         for (size_t i = 0; i < r.alts.size(); ++i) {
             const auto& a = r.alts[i];
@@ -1577,24 +1635,26 @@ private:
                 if (r.rtype.empty()) {
                     w.line("if ([&]() -> bool {");
                     w.raw(body);
-                    w.line("return true; }()) return Unit{};");
+                    w.fmt("return true; }}()) {}Unit{{}};", ret);
                 } else {
                     w.fmt("if (auto r_ = [&]() -> std::optional<{}> {{", T);
                     w.raw(body);
-                    w.line("}()) return r_;");
+                    w.fmt("}}()) {}r_;", ret);
                 }
             } else if (r.rtype.empty()) {
-                w.line("return Unit{};");
+                w.fmt("{}Unit{{}};", ret);
             } else {
-                w.line("return std::move(v1);");
+                w.fmt("{}std::move(v1);", ret);
             }
             w.dedent();
             w.line("}");
             w.fmt("[[maybe_unused]] {}: reset_(m{}_);", bt, i);
+            // Past the frame limit no alternative is tried: the parse is over.
+            if (co) w.line("if (peg_sched_.frames.exhausted()) co_return std::nullopt;");
             w.dedent();
             w.line("}");
         }
-        w.line("return std::nullopt;");
+        w.fmt("{}std::nullopt;", ret);
         w.dedent();
         w.line("}");
         w.line();
@@ -1636,6 +1696,7 @@ private:
         w.line("#include <logos/core/named_code.hpp>");
         w.line("#include <logos/writ/compat.hpp>");
         w.line("#include <logos/writ/pooled.hpp>");
+        w.line("#include <logos/writ/peg_frames.hpp>");
         for (const auto& imp : g_.imports)
             w.fmt("#include \"{}.hpp\"", imp.output);
         w.line();
@@ -1744,6 +1805,17 @@ private:
         w.line();
         }
 
+        // The heap frame stack the rules run on (logos/writ/peg_frames.hpp).
+        w.line("// Rules run on a frame stack in the heap, not on the system stack. The frames of one");
+        w.line("// parse may hold at most `bytes` (0: no limit but memory); past it the parse fails and");
+        w.line("// nested_too_deep() is true. The parser is then spent: parse a text with a new one.");
+        w.line("void set_frame_limit(size_t bytes) { peg_sched_.frames.set_limit(bytes); }");
+        w.line("size_t frame_limit() const { return peg_sched_.frames.limit(); }");
+        w.line("bool nested_too_deep() const { return peg_sched_.frames.exhausted(); }");
+        w.line("// The most bytes the frames held at once, over the parses so far.");
+        w.line("size_t frame_peak() const { return peg_sched_.frames.peak(); }");
+        w.line("logos::peg::Sched peg_sched_;   // public for logos::peg::Rule's promise");
+        w.line();
         if (!g_.value_mode && !g_.exports.empty()) {
             w.line("// Entry points for exported rules.");
             for (const auto& e : g_.exports)
@@ -1813,10 +1885,17 @@ private:
         // Rule method declarations.
         if (g_.value_mode) {
             for (const auto& r : g_.rules)
-                w.fmt("std::optional<{}> rule_{}();", r.rtype.empty() ? "Unit" : r.rtype, r.name);
+                if (is_co(r.name)) w.fmt("logos::peg::Rule<std::optional<{}>> rule_{}();", r.rtype.empty() ? "Unit" : r.rtype, r.name);
+                else               w.fmt("std::optional<{}> rule_{}();", r.rtype.empty() ? "Unit" : r.rtype, r.name);
         }
         for (const auto& r : g_.rules) {
             if (g_.value_mode) break;
+            if (is_co(r.name)) {
+                w.fmt("logos::peg::Rule<logos::writ::AnyVal> rule_{}();", r.name);
+                if (is_memoized(r.name))
+                    w.fmt("logos::peg::Rule<logos::writ::AnyVal> rule_{}_impl(size_t start);", r.name);
+                continue;
+            }
             w.fmt("logos::writ::AnyVal rule_{}();", r.name);
             if (is_memoized(r.name))
                 w.fmt("logos::writ::AnyVal rule_{}_impl();", r.name);
@@ -1845,6 +1924,10 @@ private:
         for (const auto& r : g_.rules) {
             if (!is_memoized(r.name)) continue;
             w.fmt("std::pmr::vector<MemoCell> memo_{}_;   // from the document pool (writ/pooled.hpp)", r.name);
+            if (is_co(r.name))   // a coroutine rule's result on its way out: un-prefetch, then store
+                w.fmt("logos::writ::AnyVal memo_put_{0}_(size_t start, logos::writ::AnyVal r) {{ "
+                      "if (have_la_) {{ pos_ = static_cast<size_t>(la_.text.data() - source_.data()); line_ = la_.line; have_la_ = false; }} "
+                      "memo_{0}_[start] = MemoCell{{r, pos_, line_, last_end_}}; return r; }}", r.name);
         }
 
         w.line();
@@ -1923,7 +2006,8 @@ private:
             w.line("Token lex_one();");
             w.line("Token lex_one_raw();");
             w.line("Token next_token();");
-            w.line("Token peek_token();");
+            // Inline: the rules peek at every alternative, and a call per look was a tenth of a parse.
+            w.line("Token peek_token() { if (!have_la_) { la_ = lex_one(); have_la_ = true; } return la_; }");
             w.line("bool  try_token(TK kind);");
             w.line("Token expect_token(TK kind, std::string_view what);");
             if (grammar_uses_gt_type(g_))
@@ -2062,6 +2146,8 @@ private:
         // Token cache: one slot per byte offset, all initially unscanned.
         if (!g_.value_mode)
             w.line("tbuf_.assign(source.size() + 1, TokCell{Token{}, kTokNotLexed, 0});");
+        if (g_.frame_limit)
+            w.fmt("peg_sched_.frames.set_limit({});   // %meta frame_limit", g_.frame_limit);
         w.dedent();
         w.line("}");
         w.line();
@@ -2080,13 +2166,6 @@ private:
         w.line("}");
         w.line();
 
-        w.fmt("{0}::Token {0}::peek_token() {{", parser_class_);
-        w.indent();
-        w.line("if (!have_la_) { la_ = lex_one(); have_la_ = true; }");
-        w.line("return la_;");
-        w.dedent();
-        w.line("}");
-        w.line();
 
         w.fmt("bool {0}::try_token(TK kind) {{", parser_class_);
         w.indent();
@@ -3249,15 +3328,23 @@ private:
 
     // ── Public entry points ───────────────────────────────────────────────────
 
+    // An exported rule's call from a public entry: a coroutine rule runs on the driver loop.
+    std::string entry_call(const std::string& e) const {
+        return is_co(e) ? std::format("logos::peg::run(peg_sched_, rule_{}())", e) : std::format("rule_{}()", e);
+    }
+
     void emit_public_entries(CodeWriter& w) {
         if (g_.exports.empty()) return;
         if (g_.value_mode) {
             for (const auto& e : g_.exports) {
                 w.fmt("auto {}::parse_{}() -> std::optional<{}> {{", parser_class_, e, rule_vtype(e));
                 w.indent();
-                w.fmt("auto r = rule_{}();", e);
-                if (!g_.quiet)
-                    w.fmt("if (!r) std::fprintf(stderr, \"parse error in {}: expected {} (near line %u)\\n\", next_line());", e, e);
+                w.fmt("auto r = {};", entry_call(e));
+                w.line("if (nested_too_deep()) r = std::nullopt;");
+                if (!g_.quiet) {
+                    w.fmt("if (!r && nested_too_deep()) std::fprintf(stderr, \"parse error in {}: nested too deeply (the parser's frames reached their limit of %zu bytes, near line %u)\\n\", frame_limit(), next_line());", e);
+                    w.fmt("else if (!r) std::fprintf(stderr, \"parse error in {}: expected {} (near line %u)\\n\", next_line());", e, e);
+                }
                 w.line("return r;");
                 w.dedent();
                 w.line("}");
@@ -3274,8 +3361,8 @@ private:
             if (g_.arena_ext) {
                 w.fmt("logos::writ::AnyVal {}::parse_{}() {{", parser_class_, e);
                 w.indent();
-                w.fmt("AnyVal root = rule_{}();", e);
-                w.line("if (root.is_null() || !at_eof()) return AnyVal{};");
+                w.fmt("AnyVal root = {};", entry_call(e));
+                w.line("if (root.is_null() || !at_eof() || nested_too_deep()) return AnyVal{};");
                 w.line("return root;");
                 w.dedent();
                 w.line("}");
@@ -3300,16 +3387,21 @@ private:
             // metaprogram paths address nodes by flat offsets into that chunk (View::offset
             // refuses a node past it).
             w.line("doc_ = logos::writ::make_pooled_doc(arena_initial_).get();");
-            w.fmt("AnyVal root = rule_{}();", e);
+            w.fmt("AnyVal root = {};", entry_call(e));
+            w.line("if (nested_too_deep()) root = AnyVal{};");
             // Recovery instead of assertion (Meta-Sprint M0.2): parse failure
             // returns an empty Writ doc; the caller's ast.is_null() check
             // takes the error path. Closes B-mv-05/06/07/08 and B-lx-01/02.
             w.line("if (root.is_null()) {");
             w.indent();
             if (!g_.quiet) {
-                w.fmt("std::fprintf(stderr, \"parse error in {}: expected {} (near line %u)\\n\",",
+                w.line("if (nested_too_deep())");
+                w.fmt("    std::fprintf(stderr, \"parse error in {}: nested too deeply (the parser's frames reached their limit of %zu bytes, near line %u)\\n\",", e);
+                w.line("                 frame_limit(), next_line());");
+                w.line("else");
+                w.fmt("    std::fprintf(stderr, \"parse error in {}: expected {} (near line %u)\\n\",",
                       e, e);
-                w.line("             next_line());");
+                w.line("                 next_line());");
             }
             w.line("return logos::writ::Writ{};  // null doc; caller handles error");
             w.dedent();
@@ -3349,6 +3441,10 @@ private:
         // the stored end position; that also means end position is
         // always "before any prefetch", matching the key convention.
         const bool memo = is_memoized(rule.name);
+        cur_co_ = is_co(rule.name);
+        ret_open_ = cur_co_ ? "co_return " : "return ";
+        ret_close_.clear();
+        if (cur_co_) { emit_co_rule(w, rule, memo); return; }
         if (memo) {
             w.fmt("AnyVal {}::rule_{}() {{", parser_class_, rule.name);
             w.indent();
@@ -3391,6 +3487,49 @@ private:
         w.dedent();
         w.line("}");
         w.line();
+    }
+
+    // A rule on the frame stack. A memoized one is a plain wrapper that answers a cache
+    // hit with a ready Rule (no frame at all) and otherwise hands back the coroutine,
+    // whose every result goes through memo_put_<rule>_ (un-prefetch, store) on its way out.
+    void emit_co_rule(CodeWriter& w, const Rule& rule, bool memo) {
+        if (memo) {
+            w.fmt("logos::peg::Rule<AnyVal> {}::rule_{}() {{", parser_class_, rule.name);
+            w.indent();
+            w.line("if (have_la_) { pos_ = static_cast<size_t>(la_.text.data() - source_.data()); line_ = la_.line; have_la_ = false; }");
+            w.line("size_t start = pos_;");
+            w.fmt("auto& slot = memo_{}_[start];", rule.name);
+            w.line("if (slot.end != kMemoEmpty) {");
+            w.indent();
+            w.line("pos_ = slot.end;");
+            w.line("line_ = slot.line;   // restore line at end (else newlines spanned by the cached parse go uncounted)");
+            w.line("last_end_ = slot.last_end;");
+            w.line("have_la_ = false;");
+            w.line("return logos::peg::Rule<AnyVal>::of(slot.first);");
+            w.dedent();
+            w.line("}");
+            w.fmt("return rule_{}_impl(start);", rule.name);
+            w.dedent();
+            w.line("}");
+            w.line();
+            ret_open_ = std::format("co_return memo_put_{}_(start, ", rule.name);
+            ret_close_ = ")";
+        }
+        w.fmt("logos::peg::Rule<AnyVal> {}::rule_{}({}) {{", parser_class_,
+              memo ? rule.name + "_impl" : rule.name, memo ? "size_t start" : "");
+        w.indent();
+        w.line("[[maybe_unused]] size_t saved_pos = 0;");
+        w.line("[[maybe_unused]] bool   saved_la  = false;");
+        w.line();
+        for (size_t i = 0; i < rule.alts.size(); ++i)
+            emit_alt(w, rule, rule.alts[i], i);
+        emit_ret(w, "AnyVal{}");
+        w.dedent();
+        w.line("}");
+        w.line();
+        cur_co_ = false;
+        ret_open_ = "return ";
+        ret_close_.clear();
     }
 
     void emit_alt(CodeWriter& w, const Rule& rule, const Item::Alt& alt, size_t idx) {
@@ -3451,7 +3590,7 @@ private:
         } else if (alt.seq.size() == 1) {
             rcap_var_.clear();
             // No action + single item → pass through.
-            w.fmt("return {};", captures[1]);
+            emit_ret(w, captures[1]);
         } else {
             rcap_var_.clear();
             // No action + multiple items → return the last VALUE-carrying capture.
@@ -3460,7 +3599,7 @@ private:
             // mere interned string. A token-only alt has no value: keep the old
             // behaviour (the last capture) rather than silently returning null.
             size_t lvc = last_value_capture(alt.seq);
-            w.fmt("return {};", captures[lvc ? lvc : alt.seq.size()]);
+            emit_ret(w, captures[lvc ? lvc : alt.seq.size()]);
         }
 
         w.dedent();
@@ -3473,6 +3612,8 @@ private:
         w.line("line_     = saved_line_;");
         w.line("last_end_ = saved_last_end_;");
         w.line("// arena_rollback suppressed — AST lives until Writ destruction");
+        // Past the frame limit no alternative is tried: the parse is over.
+        if (cur_co_) { w.line("if (peg_sched_.frames.exhausted()) "); emit_ret(w, "AnyVal{}"); }
         w.dedent();
         w.line("}");
         w.line();
@@ -3547,7 +3688,7 @@ private:
                 emit_embed_call(w, item, cap, fail_label);
                 break;
             }
-            std::string call = std::format("rule_{}()", item.name);
+            std::string call = std::format("{}rule_{}()", is_co(item.name) ? "co_await " : "", item.name);
             w.fmt("[[maybe_unused]] AnyVal {} = {};", cap, call);
             // A nullable rule always succeeds: its null value is a match, not a miss.
             if (!rule_is_nullable(item.name))
@@ -4000,7 +4141,12 @@ private:
         w.fmt("std::string_view esub_ = source_.substr(est_, eend_ - est_);");
         w.fmt("{} sub_(esub_, doc_);", cls);
         w.line("sub_.src_base_ = src_base_ + static_cast<uint32_t>(est_);");
+        // The sub-parse spends what is left of this parse's frame budget; running out
+        // there is running out here.
+        w.line("if (size_t lim_ = peg_sched_.frames.limit()) sub_.set_frame_limit(lim_ > peg_sched_.frames.used() ? lim_ - peg_sched_.frames.used() : 1);");
+        w.line("else sub_.set_frame_limit(0);");
         w.fmt("{} = sub_.parse_{}();", cap, item.name);
+        w.line("if (sub_.nested_too_deep()) peg_sched_.frames.exhaust();");
         // Re-anchor the outer lexer past the consumed sub-range. The token
         // cache is keyed by byte offset, so a plain pos_ move is enough.
         w.line("if (!" + cap + ".is_null()) pos_ = eend_;");
@@ -4342,7 +4488,7 @@ private:
         w.indent();
         w.line("AnyVal result_;");
         w.line("result_.set_ref(node);");
-        if (out_cap.empty()) w.line("return result_;");
+        if (out_cap.empty()) emit_ret(w, "result_");
         else                 w.fmt("{} = result_;", out_cap);
         w.dedent();
         w.line("}");
@@ -4600,7 +4746,7 @@ private:
         w.line("AnyVal result_;");
         w.line("result_.set_ref(node);");
         if (out_cap.empty())
-            w.line("return result_;");
+            emit_ret(w, "result_");
         else
             w.fmt("{} = result_;", out_cap);
         w.dedent();

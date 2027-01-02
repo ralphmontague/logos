@@ -228,6 +228,19 @@ int main(int argc, char** argv) {
 
     // 2. calc: every item kind.
     CHECK(calc("1 + 2 * 3") == 7);                        // precedence, x*
+    {   // nesting runs on the heap frame stack (logos/writ/peg_frames.hpp)
+        const std::string deep = std::string(20000, '(') + "7" + std::string(20000, ')');
+        CalcEnv env;
+        CalcvParser p(deep, env);
+        p.set_frame_limit(0);
+        CHECK(p.parse_program() == 7 && p.at_eof() && !p.nested_too_deep());
+        const std::string deeper = std::string(100000, '(') + "7" + std::string(100000, ')');
+        CalcvParser q(deeper, env);
+        q.set_frame_limit(1 << 20);
+        CHECK(!q.parse_program() && q.nested_too_deep() && q.frame_peak() <= (1 << 20));
+        CalcvParser r("(((8", env);
+        CHECK(!r.parse_program() && !r.nested_too_deep());
+    }
     CHECK(calc("(1 + 2) * 3") == 9);                      // group by rule, parentheses
     CHECK(calc("10 - 4 - 3") == 3);                       // left fold over a vector
     CHECK(calc("-5 + 2") == -3);                          // recursion

@@ -953,6 +953,7 @@ fn parse_meta(doc: &Writ, lex: &mut Lexer, src: &str, root: &mut WMap<WString, W
         else if str_eq(k, "prefix") { meta.set(GPREFIX, wstr(doc, sv)); }
         else if str_eq(k, "quiet") { meta.set(QUIET, wstr(doc, sv)); }
         else if str_eq(k, "arena_initial") { meta.set(ARENA_INITIAL, wstr(doc, sv)); }
+        else if str_eq(k, "frame_limit") { meta.set(FRAME_LIMIT, wstr(doc, sv)); }
         else { perror("unknown meta key"); }
     }
     expect(lex, TK_RBRACE, "expected '}'");

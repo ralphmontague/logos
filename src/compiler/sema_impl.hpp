@@ -12903,6 +12903,7 @@ private:
     // ── lower_expr ───────────────────────────────────────────────
 
     lir::LExprPtr lower_expr(writ::TinyMapView expr);
+    bool nested_too_deep_reported_ = false;   // lower_expr's stack check said so once
     lir::LExprPtr lower_expr_inner(writ::TinyMapView expr);
     lir::LExprPtr lower_offset_of(writ::TinyMapView node);  // offset_of!(Type, field)
     lir::LExprPtr lower_binop(writ::TinyMapView node);

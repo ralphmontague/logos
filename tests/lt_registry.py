@@ -293,6 +293,10 @@ SINGLETONS = {
         T('logos_00_mlir_gen_exit_code',
           ['{tsrc}/mlir_gen_exit_code_gate.sh', '{logosc}', '{tsrc}/fail', '{src}/src/compiler'],
           'logos;fail;suite_semantic_core;tier_commit', timeout=120, env=LIB),
+        # A TEXT NESTED TOO DEEPLY IS AN ERROR, NEVER A SIGNAL
+        T('logos_00_deep_nesting',
+          ['{tsrc}/deep_nesting_gate.sh', '{logosc}'],
+          'logos;fail;suite_semantic_core;tier_commit', timeout=300, env=LIB),
         # THE OPEN mlir-gen SELF-DIAGNOSES — A LEDGER THAT CAN ONLY SHRINK
         T('logos_00_mlir_gen_bug_ledger',
           ['{tsrc}/mlir_gen_bug_ledger_gate.sh', '{logosc}', '{tsrc}/mlir_gen_bug.ledger', '{src}'],
