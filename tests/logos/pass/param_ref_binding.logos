@@ -1,0 +1,31 @@
+// `ref x: T` as a parameter is a pattern (Rust's IDENTIFIER_PATTERN): the caller passes a `T`, the
+// body binds `x: &T` to the argument, which the function still owns and drops at its end. The
+// grammar took it for the `&self` shorthand's node and typed it `&<error>`.
+package param_ref_binding;
+use logos.std.fmt;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.pin.Pin;
+use logos.lang.future.Future;
+
+struct N { id: i64 }
+impl Drop for N { fn drop(&mut self) { println!("drop {}", self.id); } }
+fn by_ref(ref x: N) -> i64 { x.id }
+fn by_ref_mut(ref mut x: N, k: i64) -> i64 { x.id = x.id + k; x.id }
+async fn in_async(ref x: N) -> i64 { x.id * 10 }
+trait T { fn t(&self, ref v: N) -> i64 { v.id + 1 } }
+struct S;
+impl T for S {}
+fn block<F: Future>(f: F) -> F::Output {
+    let mut f = f; let w = Waker::noop(); let mut cx = Context::from_waker(&w);
+    loop { match unsafe { Pin::new_unchecked(&mut f) }.poll(&mut cx) { Poll::Ready(v) => { return v; } Poll::Pending => {} } }
+}
+fn main() {
+    println!("{}", by_ref(N { id: 3 }));
+    println!("{}", by_ref_mut(N { id: 4 }, 5));
+    let f = in_async(N { id: 6 });
+    println!("future made");
+    println!("{}", block(f));
+    println!("{}", S.t(N { id: 7 }));
+    let c = |ref z: N| z.id;
+    println!("{}", c(N { id: 8 }));
+}

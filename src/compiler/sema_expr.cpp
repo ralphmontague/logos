@@ -6588,7 +6588,10 @@ lir::LExprPtr SemaChecker::lower_call(TinyMapView node) {
                     }
                 }
             }
+            // `want(async { 200 })` against `F: Future<Output = u8>`: the block's body returns a `u8`.
+            async_arg_hint_(map_of(args.get(i)), hint_fi, i, arg_binds);
             arg_exprs.push_back(lower_expr_expecting(map_of(args.get(i)), arg_expect, arg_shape));
+            async_out_hint_ = nullptr;
             refuse_unsized_rvalue_(map_of(args.get(i)), arg_exprs.back());
             range_item_hint_ = nullptr;
             if (hint_fi && i < hint_fi->param_types.size() && hint_fi->param_types[i] && arg_exprs.back() &&
@@ -6807,7 +6810,10 @@ lir::LExprPtr SemaChecker::lower_call(TinyMapView node) {
         }
     }
 
-    if (const SemaFuncInfo* exact_fi = resolve_function_call(callee, arg_exprs, false, false);
+    ambiguous_call_reported_ = false;
+    const SemaFuncInfo* exact_fi_ = resolve_function_call(callee, arg_exprs, false, false);
+    if (std::exchange(ambiguous_call_reported_, false)) return error_expr();
+    if (const SemaFuncInfo* exact_fi = exact_fi_;
         exact_fi && exact_fi->type_params.empty() && !call_has_pack_expand) {
         check_pub_access(exact_fi->vis, exact_fi->package, callee, exact_fi->module_id);
         // A callee binder at an ARGUMENT position is universally quantified —
@@ -13854,7 +13860,9 @@ lir::LExprPtr SemaChecker::lower_method_call(TinyMapView node) {
             TypeRef(arg_shape).kind() != LogosType::Kind::Closure) {
             arg_shape = formal_shape_(hint_fi->param_types[arg_idx + 1], hint_fi->type_params, hint_subst);
         }
+        async_arg_hint_(arg_node, hint_fi, arg_idx + 1, hint_subst);
         auto out = lower_expr_expecting(arg_node, arg_expect, arg_shape ? elide_sig_lts_(arg_shape) : TypeRef(nullptr));
+        async_out_hint_ = nullptr;
         // A non-closure argument binds the type params of its formal; later
         // Fn-bounded formals re-derive their closure hint with them (Rust
         // checks arguments left to right the same way).
@@ -21669,6 +21677,18 @@ lir::LExprPtr SemaChecker::lower_qself_call_(TinyMapView node) {
 }
 
 lir::LExprPtr SemaChecker::lower_static_call(TinyMapView node) {
+    // An async block (the HIR's `AsyncBlock::new(closure)`): its expectation's `Output`, for the closure.
+    struct AsyncHintScope {
+        TypeRef& slot; TypeRef saved;
+        ~AsyncHintScope() { slot = saved; }
+    } async_hint_scope{async_out_hint_, async_out_hint_};
+    if (hir_origin_(node) == hir::Origin::AsyncBlock) {
+        if (!async_out_hint_) async_out_hint_ = future_output_of_expected_(expected_ ? expected_ : shape_);
+        if (!async_out_hint_ && shape_) async_out_hint_ = future_output_of_expected_(shape_);
+        async_hint_scope.saved = nullptr;   // this block's alone, not a later one's
+    } else {
+        async_out_hint_ = nullptr;   // nor an async block nested deeper than the closure
+    }
     // `<T as a.b.Tr>`: a trait slot, its whole path (ADR 0054 R3).
     const std::string as_trait = node.has_key(la::TYPE) ? trait_slot_name_(map_of(node.get(la::TYPE.code))) : "";
     if (node.has_key(la::VALUE) && code_of(map_of(node.get(la::VALUE.code))) != la::ASSOC_TYPE_REF)
@@ -22043,11 +22063,15 @@ lir::LExprPtr SemaChecker::lower_static_call(TinyMapView node) {
                                                           TypeRef(ret_type_).pkg_name());
                     }
                 }
+                const SemaFuncInfo* async_fi = hir_origin_(node) == hir::Origin::AsyncBlock
+                    ? nullptr : find_generic_func(mangled);
                 for (uint64_t i = 0; i < items.size(); ++i) {
                     TypeRef ah = i < arg_hints_.size() ? arg_hints_[i] : TypeRef(nullptr);
+                    if (async_fi) async_arg_hint_(map_of(items.get(i)), async_fi, i, {});
                     arg_exprs.push_back(try_shape && i == 0
                                             ? lower_expr_expecting(map_of(items.get(i)), nullptr, try_shape)
                                             : lower_expr_expecting(map_of(items.get(i)), ah));
+                    if (async_fi) async_out_hint_ = nullptr;
                     refuse_unsized_rvalue_(map_of(items.get(i)), arg_exprs.back());   // ADR 0047 D7
                     // An unsuffixed literal takes the width the expected result
                     // pins (`let b: Box<i64> = Box::new(5)` built a Box<i32>).
@@ -23036,6 +23060,10 @@ lir::LExprPtr SemaChecker::lower_static_call(TinyMapView node) {
                     return builder().call(tp + "__" + mname_str, {},
                                           std::move(arg_exprs), ret_t, &ti);
                 }
+                // An argument already in error (a call reported ambiguous) fixes no `Self`: no cascade.
+                if (self_infers && std::ranges::any_of(arg_exprs, [&](const lir::LExprPtr& a) {
+                        return a && expr_type(a) && TypeRef(expr_type(a)).kind() == LogosType::Kind::Error; }))
+                    return error_expr();
                 // The inference variable: its bound checked on the solution
                 // (infer_close_fn_), the impl read off it by mono.
                 if (self_infers) {
@@ -23552,6 +23580,18 @@ lir::LExprPtr SemaChecker::lower_if_expr(TinyMapView node) {
     return builder().if_expr_v(std::move(eif), result_type);
 }
 
+void SemaChecker::async_arg_hint_(TinyMapView arg, const SemaFuncInfo* fi, size_t formal, const SemaSubst& binds) {
+    async_out_hint_ = nullptr;
+    if (!fi || formal >= fi->param_types.size() || !fi->param_types[formal]) return;
+    if (code_of(arg) != la::STATIC_CALL || hir_origin_(arg) != hir::Origin::AsyncBlock) return;
+    TypeRef pt = fi->param_types[formal];
+    if (TypeRef(pt).kind() != LogosType::Kind::TypeVar) return;
+    const std::string tvn(TypeRef(pt).type_var_name());
+    for (auto& tp : fi->type_params)
+        if (tp.name == tvn)
+            if (TypeRef o = future_output_of_bounds_(tp.bounds)) async_out_hint_ = formal_shape_(o, fi->type_params, binds);
+}
+
 TypeRef SemaChecker::closure_hint_from_fn_bound(
         TypeRef tv, const std::vector<TypeParam>& tparams, const SemaSubst& subst) {
     if (!tv || TypeRef(tv).kind() != LogosType::Kind::TypeVar) return nullptr;
@@ -23896,6 +23936,9 @@ lir::LExprPtr SemaChecker::lower_closure_expr(TinyMapView node) {
     bool has_annot = node.has_key(la::RET_TYPE);
     TypeRef ret_type = has_annot
         ? resolve_type(map_of(node.get(la::RET_TYPE.code))) : void_t();
+    TypeRef async_out = hir_origin_(node) == hir::Origin::AsyncBlock && !has_annot
+        ? std::exchange(async_out_hint_, nullptr) : TypeRef(nullptr);
+    if (async_out && (!type_is_concrete(async_out) || has_infer_var_(async_out))) async_out = nullptr;
     bool ret_tied_by_bound_ = false;   // -> EClosure::ret_tied (CL_RET_TIED)
     bool once_by_bound_ = false;       // -> EClosure::once_bound (CL_ONCE_BOUND)
     uint8_t ret_tied_mask_ = 0;        // -> EClosure::ret_tied_mask (0 = every parameter)
@@ -23906,8 +23949,8 @@ lir::LExprPtr SemaChecker::lower_closure_expr(TinyMapView node) {
     // discriminator. A closure checked against an `Fn*` bound takes its return
     // region FROM that bound. src/compiler/PROBES.md 2026-09-04f.
     {
-        TypeRef hret_;
-        if (closure_shape_()) {
+        TypeRef hret_ = async_out;
+        if (!hret_ && closure_shape_()) {
             TypeRef h_ = peel_to_callable(closure_shape_());
             if (h_ && (LogosType::is_fn_value_kind(TypeRef(h_).kind()) ||
                        TypeRef(h_).kind() == LogosType::Kind::Closure))
@@ -33069,8 +33112,13 @@ void SemaChecker::infer_close_fn_(const std::string& fn_name) {
     lit_close_fn_(fn_name);
     if (infer_solved_.empty()) return;
     std::vector<std::pair<std::string, TypeRef>> sols;
+    // A body that already has an error leaves its open variables unreported (rustc's tainted-by-errors
+    // rule): an argument in error fixes nothing, and "type annotations needed" would only echo it.
+    const bool tainted = static_cast<size_t>(std::ranges::count_if(result_.diags, [](const Diag& d) {
+                             return d.level == Diag::Level::Error; })) > infer_err_mark_;
     for (auto& [n, v] : infer_solved_) {
         if (v) { sols.emplace_back(n, lit_zonk_(zonk_(v))); continue; }   // lit_close_fn_ ran: `?iN = Vec<?lK>` is concrete now
+        if (tainted) continue;
         auto o = infer_origin_.find(n);
         if (auto t = infer_trait_self_.find(n); t != infer_trait_self_.end()) {   // a trait item's unfixed `Self`
             error(std::format("cannot call associated function `{}` on trait without specifying the "

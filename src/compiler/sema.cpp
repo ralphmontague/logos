@@ -2997,7 +2997,21 @@ const SemaChecker::SemaFuncInfo* SemaChecker::resolve_function_call(
             }
         }
         if (local && !local_ambiguous) return local;
-        const_cast<SemaChecker*>(this)->error(std::format("ambiguous call to '{}'", base_name));
+        // Two imported packages each declare it, and it fits both (rustc E0659 for two glob
+        // imports): name the packages, so the path that settles it can be written.
+        std::vector<std::string> pkgs;
+        for (auto* fi : candidates) {
+            if (!fi || fi->type_params.size() || fi->source_file.empty()) continue;
+            if (std::find(pkgs.begin(), pkgs.end(), fi->package) == pkgs.end()) pkgs.push_back(fi->package);
+        }
+        std::string from;
+        for (size_t i = 0; i < pkgs.size(); ++i)
+            from += std::format("{}`{}::{}`", i == 0 ? "" : i + 1 == pkgs.size() ? " and " : ", ", pkgs[i], base_name);
+        const_cast<SemaChecker*>(this)->error(
+            pkgs.size() > 1
+                ? std::format("ambiguous call to '{}' (E0659): {} are both imported — call one by its path", base_name, from)
+                : std::format("ambiguous call to '{}'", base_name));
+        const_cast<SemaChecker*>(this)->ambiguous_call_reported_ = true;
         return nullptr;
     }
     if (best || !allow_generic) return best;
@@ -8941,7 +8955,11 @@ TypeRef SemaChecker::subst_type_sema(TypeRef t, const SemaSubst& s,
         // its name may be a type's in the scope this runs from — two imported `X`s
         // made that lookup report "`X` is ambiguous (E0659)" against a user's file for
         // a stdlib struct's parameter. A lookup that reports anything resolves nothing.
-        if (!concrete && subbed_base && TypeRef(subbed_base).kind() == LogosType::Kind::TypeVar) {
+        // A type parameter in scope shadows a type of its name (`fn f<F: Tr>(..) -> F::Out` beside a
+        // `struct F`): that projection is the parameter's, not the struct's.
+        // KEY-IDENTITY: a type-parameter name of the signature in scope, which has no package.
+        if (!concrete && subbed_base && TypeRef(subbed_base).kind() == LogosType::Kind::TypeVar &&
+            !current_type_params_.count(std::string(TypeRef(subbed_base).type_var_name()))) {
             auto* self = const_cast<SemaChecker*>(this);
             const size_t ndiag = self->result_.diags.size();
             TypeRef looked = self->lookup_type_by_name(TypeRef(subbed_base).type_var_name());

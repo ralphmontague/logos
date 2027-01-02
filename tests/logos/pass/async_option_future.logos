@@ -1,0 +1,85 @@
+// ADR 0069: an enum holding an async body's future by value (`Option<F>`, a `MaybeDone<F>`, nested,
+// an async body's local across an await) is sized once the future's frame is laid out. It was refused
+// ("not supported yet (ADR 0069 R3)"): codegen lays enums out before it generates async bodies.
+package async_option_future;
+use logos.std.fmt;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.pin.Pin;
+use logos.lang.future.Future;
+use logos.mem.boxed;
+
+struct Yield { left: u32 }
+impl Future for Yield {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this: &mut Yield = unsafe { self.get_unchecked_mut() };
+        if this.left == 0 { Poll::Ready(()) } else { this.left = this.left - 1; cx.waker().wake_by_ref(); Poll::Pending }
+    }
+}
+struct Noisy { id: u32 }
+impl Drop for Noisy { fn drop(&mut self) { println!("drop {}", self.id); } }
+fn block<F: Future>(f: F) -> F::Output {
+    let mut f = f; let w = Waker::noop(); let mut cx = Context::from_waker(&w);
+    loop { match unsafe { Pin::new_unchecked(&mut f) }.poll(&mut cx) { Poll::Ready(v) => { return v; } Poll::Pending => {} } }
+}
+async fn leaf(n: u32) -> u32 { let big = [n as u64; 40]; Yield { left: 2 }.await; big[39] as u32 + 1 }
+async fn noisy(n: u32) -> u32 { let _g = Noisy { id: n }; Yield { left: 1 }.await; n }
+
+// MaybeDone: a future or its output
+enum MaybeDone<F: Future> { Pending(F), Done(F::Output), Gone }
+struct Join2<A: Future, B: Future> { a: MaybeDone<A>, b: MaybeDone<B> }
+fn step<F: Future>(m: &mut MaybeDone<F>, cx: &mut Context<'_>) -> bool {
+    match m {
+        MaybeDone::Pending(f) => match unsafe { Pin::new_unchecked(f) }.poll(cx) {
+            Poll::Ready(v) => { *m = MaybeDone::Done(v); true }
+            Poll::Pending => false,
+        },
+        MaybeDone::Done(_) => true,
+        MaybeDone::Gone => true,
+    }
+}
+fn take<F: Future>(m: &mut MaybeDone<F>) -> F::Output {
+    match core_replace(m) { MaybeDone::Done(v) => v, _ => panic!("not done") }
+}
+fn core_replace<F: Future>(m: &mut MaybeDone<F>) -> MaybeDone<F> { logos.lang.mem::replace(m, MaybeDone::Gone) }
+impl<A: Future, B: Future> Future for Join2<A, B> {
+    type Output = (A::Output, B::Output);
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<(A::Output, B::Output)> {
+        let this = unsafe { self.get_unchecked_mut() };
+        let da = step(&mut this.a, cx);
+        let db = step(&mut this.b, cx);
+        if da && db { Poll::Ready((take(&mut this.a), take(&mut this.b))) } else { Poll::Pending }
+    }
+}
+fn join2<A: Future, B: Future>(a: A, b: B) -> Join2<A, B> { Join2 { a: MaybeDone::Pending(a), b: MaybeDone::Pending(b) } }
+
+async fn holds_option(n: u32) -> u32 {
+    // an Option of a future as a local across an await
+    let mut o = Some(leaf(n));
+    Yield { left: 1 }.await;
+    let f = o.take().unwrap();
+    f.await + 100
+}
+fn main() -> i32 {
+    // Vec of futures, popped as Option
+    let mut v = Vec::new();
+    v.push(leaf(1)); v.push(leaf(2)); v.push(leaf(3));
+    let mut s = 0u32;
+    while let Some(f) = v.pop() { s = s + block(f); }
+    println!("vec pop {}", s);
+    // join through MaybeDone
+    let (a, b) = block(join2(leaf(10), noisy(7)));
+    println!("join {} {}", a, b);
+    // nested
+    let oo: Option<Option<_>> = Some(Some(leaf(20)));
+    if let Some(Some(f)) = oo { println!("nested {}", block(f)); }
+    // a dropped Option of a started future
+    {
+        let mut o = Some(noisy(30));
+        let w = Waker::noop(); let mut cx = Context::from_waker(&w);
+        if let Some(f) = o.as_mut() { let _ = unsafe { Pin::new_unchecked(f) }.poll(&mut cx); }
+        println!("dropping started");
+    }
+    println!("holds {}", block(holds_option(40)));
+    0
+}

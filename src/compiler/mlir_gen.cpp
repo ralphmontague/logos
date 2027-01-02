@@ -230,6 +230,29 @@ mlir::OwningOpRef<mlir::ModuleOp> MLIRGenImpl::generate(const LProgram& prog) {
         }
         // Phase 1b: exact payloads and niches, inner enums first.
         finalize_enum_niches_(prog);
+        // ADR 0069: an enum holding an async body's future by value (through structs, tuples and
+        // other enums) is deferred: its payload is a lower bound until the future's frame is laid
+        // out (pass 1a). Found to a fixpoint, as an enum holding a deferred one is deferred too.
+        for (bool grew = true; grew;) {
+            grew = false;
+            for (auto& ed : prog.enums) {
+                if (!ed.has_payload()) continue;
+                const std::string key = tagged_enum_key(ed.pkg(), ed.name());
+                if (coro_enums_pending_.count(key) || !tagged_enums_.count(key)) continue;
+                std::optional<Layout> backing;
+                if (auto bt = ed.backing_type(pool_impl()))
+                    backing = logos::compiler::layout::backing_layout(TypeRef(bt).kind());
+                const bool saved = std::exchange(coro_early_answered_, false);
+                (void)enum_payload_of(ed, backing);
+                const bool holds = std::exchange(coro_early_answered_, saved);
+                if (holds) {
+                    coro_enums_pending_.insert(key);
+                    coro_enum_decls_.emplace(key, ed);
+                    grew = true;
+                }
+            }
+        }
+        coro_early_answered_ = false;
         // Phase 2: set every tagged enum's identified-struct body ONCE, now
         // that all payload_bytes/_align are final (an identified LLVM struct
         // body is set-once — this is why register_tagged_enum defers it). The
@@ -237,60 +260,20 @@ mlir::OwningOpRef<mlir::ModuleOp> MLIRGenImpl::generate(const LProgram& prog) {
         // count*align ≥ payload_bytes), so LLVM places it after the i32 disc
         // with the necessary padding and gives the enum align = max(4, align) —
         // an align-8 payload (i64/ptr/struct) is no longer mis-positioned at
-        // offset 4. Matches layout_of(enum).
-        auto i32 = builder_.getI32Type();
-        for (auto& [name, info] : tagged_enums_) {
-            if (!info.llvm_type) continue;
-            // A payload of ZERO bytes is zero bytes. The floor `pb ? pb : 1`
-            // that used to sit here gave `Option<ConvertError>` (payload = an
-            // EMPTY struct) the body `{i32, [1 x i8]}` = 8 bytes, while
-            // `layout_of` sized the same enum from payload_bytes = 0 and said
-            // 4. Every read stepped 8 and `size_of` / the Vec stride said 4.
-            // Found by verify_layout_engines on the stdlib's own iterators, not
-            // by a failing program.
-            uint64_t pb = info.prefixed ? info.prefixed_bytes : info.payload_bytes;
-            uint64_t pa = info.prefixed ? info.prefixed_align : info.payload_align;
-            if (!pa) pa = 1;
-            uint64_t count = (pb + pa - 1) / pa;  // round up to whole elements
-            auto elem = builder_.getIntegerType((unsigned)(pa * 8));
-            auto payload = mlir::LLVM::LLVMArrayType::get(elem, count);
-            // The primitive representation: one blob holding the union of the
-            // `{ tag, fields... }` variant structs, tag at offset 0.
-            // Phase 3.5: a niche-packed enum has NO disc word — its body is just
-            // the payload (the niche-bearing pointer), so it is pointer-sized.
-            // A null-pointer niche whose never-null word is a whole aligned i64 types that
-            // word `ptr`, not i64: same size and align, but SROA then carries the payload as
-            // a pointer. As an i64, `Option<&T>` crossed every inlined `next()` as a
-            // ptrtoint/inttoptr pair, and `is null` on a ptrtoint of an inbounds address
-            // does not fold — so a slice `for` loop kept a select on its index and was never
-            // counted (bench/parity/byteparse, ir/niche_ptr_word).
-            if (info.niche.packed && info.niche.kind == TaggedEnumInfo::Niche::NullPtr &&
-                pa == 8 && info.niche.null_off % 8 == 0 && info.niche.null_off / 8 < count) {
-                // Up to four words, each its own i64 field (a struct of scalars, which
-                // SplitScalarAggregatePhis splits: `Option<(&T, &U)>` is `{ptr, i64}`); a
-                // longer payload keeps array runs around the pointer.
-                llvm::SmallVector<mlir::Type, 4> body;
-                uint64_t w = info.niche.null_off / 8;
-                auto run = [&](uint64_t n) {
-                    if (!n) return;
-                    if (count <= 4) for (uint64_t k = 0; k < n; ++k) body.push_back(elem);
-                    else body.push_back(mlir::LLVM::LLVMArrayType::get(elem, n));
-                };
-                run(w);
-                body.push_back(ptr_type());
-                run(count - w - 1);
-                (void)info.llvm_type.setBody(body, false);
-            } else if (info.niche.packed || info.prefixed)
-                (void)info.llvm_type.setBody({payload}, false);
-            else
-                (void)info.llvm_type.setBody({i32, payload}, false);
-        }
+        // offset 4. Matches layout_of(enum). A deferred enum's waits (finalize_coro_enum_).
+        for (auto& [name, info] : tagged_enums_)
+            if (!coro_enums_pending_.count(name)) set_tagged_enum_body_(info);
     }
     pt.tick("pass0 register types");
 
     // Register struct LLVM types (all_struct_defs_ already built above).
-    for (auto& sd : prog.structs)
-        if (!register_struct(sd)) {
+    bool coro_union = false;   // a union sized (below) over a future's frame not laid out yet
+    for (auto& sd : prog.structs) {
+        coro_early_answered_ = false;
+        const bool ok = register_struct(sd);
+        if (sd.is_union() && coro_early_answered_) coro_union = true;
+        coro_early_answered_ = false;
+        if (!ok) {
             // #61: in a METAPROG FIXPOINT ROUND the program is a snapshot taken
             // before the metaprog finished emitting; a struct whose field type
             // does not exist yet is deferred, not refused. The FINAL gen keeps
@@ -305,14 +288,13 @@ mlir::OwningOpRef<mlir::ModuleOp> MLIRGenImpl::generate(const LProgram& prog) {
             }
             return nullptr;
         }
+    }
     pt.tick("pass0 register_struct");
     // ADR 0069 R3: an async body's future is laid out when its body is generated,
-    // after the functions are declared (below). A type registered before then with
-    // a future inside it by value was sized without the future's frame.
-    if (coro_early_answered_) {
-        user_error_("an enum or union holding an async body's future by value is not supported yet (ADR 0069 R3)");
-        coro_early_answered_ = false;
-    }
+    // after the functions are declared (below). A union registered before then with
+    // a future inside it by value was sized without the future's frame (an enum waits).
+    if (coro_union)
+        user_error_("a union holding an async body's future by value is not supported yet (ADR 0069 R3)");
 
     for (auto& tav : prog.type_aliases)  // Stage E: TypeAliasView over the Writ mirror
         type_aliases_[std::string(tav.name())] =
@@ -431,6 +413,14 @@ mlir::OwningOpRef<mlir::ModuleOp> MLIRGenImpl::generate(const LProgram& prog) {
     coro_early_answered_ = false;
     for (auto& sd : prog.structs)
         if (TypeRef coro_f = coro_closure_of_def_(sd)) coro_ensure_(coro_f);
+    // …and every enum holding one, sized now (those a body asked for already are).
+    while (!coro_enums_pending_.empty()) {
+        const std::string key = *coro_enums_pending_.begin();
+        auto it = tagged_enums_.find(key);
+        if (it == tagged_enums_.end()) { coro_enums_pending_.erase(key); continue; }
+        finalize_coro_enum_(it->second);
+        coro_enums_pending_.erase(key);
+    }
     pt.tick("pass1a async bodies");
 
     // Pass 1b: emit vtable globals for trait impls (&dyn Trait support).

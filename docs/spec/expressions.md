@@ -3170,7 +3170,7 @@ let b: Box<dyn Fn(i32) -> i32> = Box::new(|x| x + 1);
 
 ### `expr.closure.ref-bind-param` — `|ref x: T|` binds x as &T
 
-A closure parameter written `ref x: T` (IS_REF with an explicit TYPE) takes its argument by value of type T under a synthetic name and binds the user-visible `x` to `&T` aliasing the synthetic param. IS_REF without a TYPE is the `&self`/`&mut self` shorthand, not a ref-bind.
+A closure parameter written `ref x: T` (a pattern parameter: PARAM with PAT = `ref x`, since series async-tails, as for a fn) takes its argument by value of type T under a synthetic name and binds the user-visible `x` to `&T` aliasing the synthetic param. A fn parameter `ref x: T` is the same pattern. IS_REF on a PARAM is the `&self`/`&mut self` shorthand only.
 
 ```logos
 let f = |ref x: i32| *x + 1;

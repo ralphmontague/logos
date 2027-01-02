@@ -7899,8 +7899,9 @@ GONE-FILE  stdlib/lcm/deem/facthistory.logos  deleted at P5: FactHistory, the ep
 #                ALL 14858 -> 14862 (+4), NOIMPORTED 10298 -> 10302 (+4), TIERCOMMIT 180 -> 180 — series async-frames: pass async_frame_stack, async_recursion_boxed; fail async_recursion_held, async_recursion_mutual.
 #                ALL 14862 -> 14864 (+2), NOIMPORTED 10302 -> 10304 (+2), TIERCOMMIT 180 -> 180 — series async-loop: pass async_block_on, async_block_on_tcp.
 #                ALL 14864 -> 14879 (+15), NOIMPORTED 10304 -> 10319 (+15), TIERCOMMIT 180 -> 180 — series async-adv: pass async_recursion_moves, async_frame_stack_runs, async_block_on_adversarial, async_recv_cancel_keeps, async_pattern_params, compound_assign_rhs_first, async_pool_wakes, async_pool_shutdown, async_io_cancel_keeps, async_large_frame, async_frame_stack_cancel, async_stash_closed_fd, async_pool_inbox_full, closure_wild_params, large_return_indirect.
-REGISTRY-ALL         14879
-REGISTRY-NOIMPORTED  10319
+#                ALL 14879 -> 14887 (+8), NOIMPORTED 10319 -> 10327 (+8), TIERCOMMIT 180 -> 180 — series async-tails: pass +7 let_deferred_init_opaque, param_ref_binding, tparam_shadows_struct_projection, async_block_output_expected, async_send_reassigned, async_option_future, async_future_in_enum (from fail/async_future_in_enum_refused); fail +2 async_send_reassigned_branch_refused, ambiguous_glob_call_named, -1 async_future_in_enum_refused (now a pass test).
+REGISTRY-ALL         14887
+REGISTRY-NOIMPORTED  10327
 REGISTRY-TIERCOMMIT  180
 RENAMED-FIXTURE  tests/imported/fail/regions/regions-creating-enums.logos  tests/imported/pass/regions/regions-creating-enums.logos  `&Ast::Num(3i64)` (no Box in the imported shape) is a promoted constant once const promotion takes enum values; rustc 1.98.1 compiles it, exit 0
 RENAMED-FIXTURE  tests/imported/admit/regions/outlives-with-missing.logos  tests/imported/fail/regions/outlives-with-missing.logos  2026-09-13f: the bc_admits row it carried (lifereg.R17) was CLOSED, so the program leaves the admit shelf and becomes an ordinary fail fixture pinning the undeclared where SUBJECT refused as an unknown type

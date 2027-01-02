@@ -1,0 +1,8 @@
+// Two imported packages each declare `sleep` and both fit the call (rustc E0659 for two glob
+// imports): the error names both, so the path that settles it can be written, and the await of the
+// call in error adds nothing after it.
+package ambiguous_glob_call_named;
+use logos.std.time;
+use logos.std.io.aio;
+use logos.std.rt.fiber;
+fn main() { block_on(async { sleep(duration_from_millis(1)).await; }); }

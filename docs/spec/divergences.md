@@ -1033,7 +1033,7 @@ Untagged divergence notes whose text marks a Logos-only capability (Writ fabric,
 
 ### `expr.closure.ref-bind-param` — `|ref x: T|` binds x as &T
 - **Divergence**: Logos closure ref-binding param syntax; no direct Rust equivalent.
-- **Rule**: A closure parameter written `ref x: T` (IS_REF with an explicit TYPE) takes its argument by value of type T under a synthetic name and binds the user-visible `x` to `&T` aliasing the synthetic param. IS_REF without a TYPE is the `&self`/`&mut self` shorthand, not a ref-bind.
+- **Rule**: A closure parameter written `ref x: T` (a pattern parameter: PARAM with PAT = `ref x`, since series async-tails, as for a fn) takes its argument by value of type T under a synthetic name and binds the user-visible `x` to `&T` aliasing the synthetic param. A fn parameter `ref x: T` is the same pattern. IS_REF on a PARAM is the `&self`/`&mut self` shorthand only.
 - **Source**: `src/compiler/sema_expr.cpp#L14191-L14206`, `src/compiler/sema_expr.cpp#L14257-L14259`, `src/compiler/sema_expr.cpp#L14304-L14311`
 
 ### `expr.comprehension.list-and-map` — List and map comprehensions

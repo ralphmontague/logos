@@ -1,0 +1,18 @@
+// A fn's type parameter shadows a type of its name in scope (Rust): `F::Out` in `fn call<F: Tr>(f: F)
+// -> F::Out` beside a `struct F` is the parameter's projection. The return type's was resolved by the
+// struct's impl (`i64`), and the body's `F::Out` did not match it.
+package tparam_shadows_struct_projection;
+use logos.std.fmt;
+
+trait Tr { type Out; fn get(&self) -> Self::Out; }
+struct F { a: i64 }
+impl Tr for F { type Out = i64; fn get(&self) -> i64 { self.a } }
+struct G { a: u8 }
+impl Tr for G { type Out = u8; fn get(&self) -> u8 { self.a } }
+fn call<F: Tr>(f: F) -> F::Out { f.get() }
+fn call2<F: Tr>(f: F) -> Option<F::Out> { let x: F::Out = f.get(); Some(x) }
+fn main() {
+    println!("{}", call(G { a: 4 }));
+    println!("{:?}", call2(G { a: 5 }));
+    println!("{}", call(F { a: 6 }));
+}

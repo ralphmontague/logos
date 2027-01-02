@@ -2993,6 +2993,12 @@ lir_view::StmtRef SemaChecker::lower_assign(TinyMapView node) {
 }
 
 lir_view::StmtRef SemaChecker::lower_assign_to(std::string_view name, TinyMapView node) {
+    // The target is written, not read (ADR 0069 R6's liveness): its lookups stamp no use; the
+    // definition is noted once the right-hand side, which may read it, is lowered.
+    struct NoStampScope {
+        std::string_view& slot; std::string_view saved;
+        ~NoStampScope() { slot = saved; }
+    } no_stamp{coro_no_stamp_, std::exchange(coro_no_stamp_, name)};
     auto var_type = lookup(name);
     if (!var_type) {
         error(std::format("assignment to undefined variable '{}'", name));
@@ -3036,9 +3042,12 @@ lir_view::StmtRef SemaChecker::lower_assign_to(std::string_view name, TinyMapVie
     // rustc issue-41888: `status = None` in a loop, then re-matched.)
     // The assignment's right-hand side is a coercion site, and the
     // expectation reaches its branches (`b = if c { rrx } else { b }`).
+    coro_no_stamp_ = no_stamp.saved;
     lir::LExprPtr rhs = node.has_key(la::VALUE)
         ? lower_expr_expecting(map_of(node.get(la::VALUE.code)), var_type)
         : error_expr();
+    coro_no_stamp_ = name;   // the checks below look the target up again
+    if (!coro_bodies_.empty()) note_coro_def_(lookup_var_info_mut_(name));
     // Retype an incompletely-typed generic enum literal in `a = <enum-lit>`
     // to the LHS's concrete enum spec. A literal lowered without the expected
     // type carries either NO type-args (no-payload `Opt::VNone` → bare `Opt`)

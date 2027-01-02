@@ -1,0 +1,20 @@
+// ADR 0069 R3: an enum holding an async body's future by value is laid out after the future's frame
+// (codegen sized enums first and refused it until the async-tails series).
+package async_future_in_enum;
+use logos.std.fmt;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.pin.Pin;
+use logos.lang.future.Future;
+async fn one() -> i64 { 1 }
+fn main() {
+    let o = Option::Some(one());
+    match o {
+        Option::Some(f) => {
+            let mut f = f;
+            let w = Waker::noop();
+            let mut cx = Context::from_waker(&w);
+            match unsafe { Pin::new_unchecked(&mut f) }.poll(&mut cx) { Poll::Ready(v) => println!("{}", v), Poll::Pending => println!("pending") }
+        }
+        Option::None => {}
+    }
+}

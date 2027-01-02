@@ -2134,8 +2134,6 @@
           => { CODE: REPEAT_GROUP, ITEMS: $..., OP: 1 }
            / HASH LPAREN param RPAREN STAR
           => { CODE: REPEAT_GROUP, VALUE: $3, OP: 0 }
-           / KW_REF IDENT COLON type_ref
-          => { CODE: PARAM, NAME: $2, TYPE: $4, IS_REF: true }
            // `fn f(mut x: T)` — the parameter is a *mutable local binding*
            // (Rust-style; the mutability is invisible to callers, it just
            // lets the body reassign / take `&mut` of the param). Sema treats
@@ -2152,7 +2150,8 @@
           => { CODE: PARAM, NAME_VAR: $2, TYPE: $4 }
            / IDENT COLON type_ref
           => { CODE: PARAM, NAME: $1, TYPE: $3 }
-           // Any other irrefutable pattern: `P { x, t: (a, b) }: P`,
+           // Any other irrefutable pattern: `ref x: T` (x is `&T`; the caller passes a `T`),
+           // `P { x, t: (a, b) }: P`,
            // `T2(k, _): T2`, `((a, _), [b, ..]): (…)`, `&P { x, y }: &P`,
            // `w @ P { .. }: P`. LAST, so `x: T` stays a plain parameter.
            // Sema binds it as `let PAT = <param>;` at the top of the body.
