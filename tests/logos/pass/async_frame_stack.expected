@@ -1,0 +1,10 @@
+100000 levels in 4 polls, used 0, peak > 0 true
+drops 100001
+in place 50
+boxed 50, used 0
+fib 6765, used 0
+midway ready false, used > 0 true
+dropped midway: drops 10001, used 0
+too deep: exhausted true, peak <= limit true, used 0
+sticky true
+cleared 10

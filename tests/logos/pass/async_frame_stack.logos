@@ -1,0 +1,102 @@
+// ADR 0069 R6b: recursive async fns on a heap frame stack (logos.mem.frames). Under `run` the driver
+// polls the topmost call alone, so 100000 levels keep the thread's stack flat (polled through
+// nested boxes they would need some hundred MiB of it), and a wake polls only the waiting leaf.
+// Frames come back whatever the order; the byte limit ends runaway recursion in an error, sticky
+// until cleared; dropping a run midway drops every level's future and gives back every frame.
+package async_frame_stack;
+use logos.std.fmt;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.pin.Pin;
+use logos.lang.future.Future;
+use logos.lang.alloc;
+use logos.mem.boxed;
+use logos.mem.frames;
+
+struct Yield { left: u32 }
+impl Future for Yield {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this: &mut Yield = unsafe { self.get_unchecked_mut() };
+        if this.left == 0 { Poll::Ready(()) } else { this.left = this.left - 1; Poll::Pending }
+    }
+}
+
+static mut DROPS: u64 = 0;
+struct Noisy { id: u32 }
+impl Drop for Noisy { fn drop(&mut self) { unsafe { DROPS = DROPS + 1; } } }
+
+// Polls until ready; the number of polls.
+fn drive<F: Future>(mut f: Pin<&mut F>) -> u32 {
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(&w);
+    let mut n: u32 = 1;
+    loop {
+        match f.as_mut().poll(&mut cx) { Poll::Ready(_) => { return n; } Poll::Pending => { n = n + 1; } }
+    }
+}
+fn poll_once<F: Future>(f: Pin<&mut F>) -> bool {
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(&w);
+    match f.poll(&mut cx) { Poll::Ready(_) => true, Poll::Pending => false }
+}
+fn block<F: Future>(f: F) -> F::Output {
+    let mut f = f;
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(&w);
+    loop {
+        match unsafe { Pin::new_unchecked(&mut f) }.poll(&mut cx) { Poll::Ready(v) => { return v; } Poll::Pending => {} }
+    }
+}
+
+// The leaf waits three times.
+async fn depth(fs: &FrameStack, n: u32) -> Result<u32, AllocError> {
+    let _g = Noisy { id: n };
+    if n == 0 { Yield { left: 3 }.await; return Result::Ok(0); }
+    Result::Ok(fs.call(depth(fs, n - 1))?.await? + 1)
+}
+// Boxed in the stack, polled through the boxes.
+async fn bdepth(fs: &FrameStack, n: u32) -> Result<u32, AllocError> {
+    if n == 0 { return Result::Ok(0); }
+    let sub = Box::into_pin(Box::try_new_in(bdepth(fs, n - 1), fs)?);
+    Result::Ok(sub.await? + 1)
+}
+// Two calls made before either is awaited: the first one's frame is freed under the second's.
+async fn ffib(fs: &FrameStack, n: u64) -> Result<u64, AllocError> {
+    if n < 2 { return Result::Ok(n); }
+    let a = fs.call(ffib(fs, n - 1))?;
+    let b = fs.call(ffib(fs, n - 2))?;
+    let x = a.await?;
+    let y = b.await?;
+    Result::Ok(x + y)
+}
+
+fn main() -> i32 {
+    let fs = FrameStack::new();
+    {
+        let mut r = fs.run(depth(&fs, 100000));
+        let polls = drive(unsafe { Pin::new_unchecked(&mut r) });
+        println!("100000 levels in {} polls, used {}, peak > 0 {}", polls, fs.used(), fs.peak() > 0);
+    }
+    println!("drops {}", unsafe { DROPS });
+    println!("in place {}", block(depth(&fs, 50)).unwrap_or(999));
+    println!("boxed {}, used {}", block(bdepth(&fs, 50)).unwrap_or(999), fs.used());
+    println!("fib {}, used {}", block(fs.run(ffib(&fs, 20))).unwrap_or(999), fs.used());
+
+    unsafe { DROPS = 0; }
+    {
+        let mut r = fs.run(depth(&fs, 10000));
+        println!("midway ready {}, used > 0 {}", poll_once(unsafe { Pin::new_unchecked(&mut r) }), fs.used() > 0);
+    }
+    println!("dropped midway: drops {}, used {}", unsafe { DROPS }, fs.used());
+
+    let small = FrameStack::with_limit(1048576);
+    match block(small.run(depth(&small, 100000000))) {
+        Result::Ok(_) => println!("no limit?"),
+        Result::Err(_) => println!("too deep: exhausted {}, peak <= limit {}, used {}",
+                                   small.exhausted(), small.peak() <= small.limit(), small.used()),
+    }
+    println!("sticky {:?}", block(small.run(depth(&small, 10))).is_err());
+    small.clear_exhausted();
+    println!("cleared {}", block(small.run(depth(&small, 10))).unwrap_or(999));
+    0
+}

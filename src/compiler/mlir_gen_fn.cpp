@@ -189,6 +189,9 @@ bool MLIRGenImpl::zero_width_param_(TypeRef t) {
     const auto k = t.kind();
     if (k == LogosType::Kind::Void) return true;
     if (k != LogosType::Kind::Struct && k != LogosType::Kind::Tuple && k != LogosType::Kind::Array) return false;
+    // An async body's future has its state word: never zero-width. Answered without its layout, which
+    // its own body asks while it is generated (a recursive async fn boxing its own future, ADR 0069 R6b).
+    if (coro_closure_of_(t)) return false;
     std::unordered_set<std::string> seen;
     return layout_of(t, seen).size == 0;
 }

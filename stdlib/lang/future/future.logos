@@ -46,6 +46,22 @@ impl<F: Future + Unpin> Future for &mut F {
     }
 }
 
+/// A pinned pointer to a future is a future, as core's `impl<P: DerefMut<Target: Future>> Future
+/// for Pin<P>`. Logos's `Deref<Target>` takes its target as a parameter, which an impl over every P
+/// could not constrain: the pointers are spelled out, `Pin<&mut F>` here and `Pin<Box<F, A>>` in
+/// logos.mem.boxed (what a recursive `async fn` awaits: `Box::pin(f(n - 1)).await`).
+impl<F: ?Sized + Future> Future for Pin<&mut F> {
+    type Output = F::Output;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        // The pointee of a pinned pointer stays where it is: re-pinning it is the pin's own promise.
+        unsafe {
+            let p: &mut Pin<&mut F> = self.get_unchecked_mut();
+            let inner: Pin<&mut F> = Pin::new_unchecked(&mut **p.pointer_mut());
+            return Future::poll(inner, cx);
+        }
+    }
+}
+
 /// The context an `async` body is resumed with, as rustc's `ResumeTy`: a raw
 /// pointer, so the body's state names no lifetime of the poll that resumed it.
 /// The compiler passes it to an `async` body and back from each await point

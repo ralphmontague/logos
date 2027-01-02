@@ -794,6 +794,10 @@ private:
 
     // ── Type substitution (large — defined in mono_subst.cpp) ────────────
     TypeRef subst_type(TypeRef tv, const SubstMap& s) noexcept;
+    // ADR 0069 R6: an async body's interior keeps its opaque types opaque (their arguments substituted):
+    // a recursive async fn's interior holds its own future, and revealing it there unfolds the body
+    // again at each level (exponentially, for two recursive awaits). The auto-trait rule reveals them.
+    bool no_reveal_ = false;
     int reveal_depth_ = 0;   // ADR 0041: an opaque whose hidden type is another opaque
     TypeRef erase_regions_(TypeRef t);
 
