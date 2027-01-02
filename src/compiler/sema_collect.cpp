@@ -1280,9 +1280,9 @@ void SemaChecker::check_type_bounds(const std::string& target_name,
                            const std::vector<TypeRef>& args) {
     if (type_params.empty()) return;
     if (type_sweep_defers_bounds_ && !bounds_probe_) {
-        bounds_probe_ = true; bounds_probe_ok_ = true;
+        bounds_probe_ = true; bounds_probe_ok_ = true; bounds_probe_commits_ = true;
         check_type_bounds(target_name, type_params, args);
-        bounds_probe_ = false;
+        bounds_probe_ = false; bounds_probe_commits_ = false;
         if (!bounds_probe_ok_)
             type_sweep_bounds_.push_back({target_name, type_params, args, ctx_, file_, node_line_, node_span_});
         return;
@@ -1874,8 +1874,14 @@ void SemaChecker::check_type_bounds(const std::string& target_name,
             if (auto* trit = trait_info(bound.trait_def); trit && trit->is_auto) {
                 StrSet visited;
                 last_offender_ = {};
+                last_await_offender_ = nullptr;
                 (void)is_auto_trait_satisfied(concrete, trit->name, visited);
-                if (!last_offender_.field_name.empty())
+                if (last_await_offender_)
+                    error(std::format("'{}': type '{}' does not satisfy auto trait '{}': the future holds a value "
+                                      "of type '{}' across an await point, and that type is not {}",
+                          target_name, concrete_diag, bound.trait_name, type_display(last_await_offender_),
+                          bound.trait_name));
+                else if (!last_offender_.field_name.empty())
                     error(std::format("'{}': type '{}' does not satisfy auto trait '{}' "
                                       "(field '{}' of type '{}' is not {})",
                           target_name, concrete_diag, bound.trait_name,

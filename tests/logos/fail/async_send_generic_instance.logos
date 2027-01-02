@@ -1,0 +1,7 @@
+// ADR 0069 R6: a generic async fn's future is Send only where its T is.
+package async_send_generic_instance;
+use logos.lang.rc;
+async fn tick() {}
+fn need_send<T: Send>(_t: &T) {}
+async fn hold<T>(t: T) -> T { tick().await; t }
+fn main() -> i32 { need_send(&hold(Rc::new(1))); 0 }

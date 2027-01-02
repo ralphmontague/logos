@@ -1,0 +1,8 @@
+// ADR 0069 R6: awaiting a future that is not Send holds it across the await.
+package async_send_awaited_future;
+use logos.lang.rc;
+async fn tick() {}
+fn need_send<T: Send>(_t: &T) {}
+async fn inner() { let _r = Rc::new(1); tick().await; }
+async fn f() { inner().await; }
+fn main() -> i32 { need_send(&f()); 0 }

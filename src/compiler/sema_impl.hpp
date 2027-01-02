@@ -2112,7 +2112,8 @@ private:
                               std::vector<TypeRef> captures = {},
                               std::string def_path = {},
                               std::vector<TypeRef> parent_args = {},
-                              bool async_closure = false, bool async_lending = false) {
+                              bool async_closure = false, bool async_lending = false,
+                              std::vector<TypeRef> interior = {}) {
         LogosTypeBuilder t; t.kind = LogosType::Kind::Closure;
         t.struct_name = std::move(def_path);   // ADR 0053 D3: a literal's def-path, `<item>$<index>`; the mangler's key
         t.type_args = std::move(parent_args);  // ADR 0053 N5: generic over its parent's parameters, as rustc's
@@ -2122,6 +2123,7 @@ private:
         // every erased form leaves the slot absent, which is how a consumer
         // tells "no env recorded" from "an empty env".
         t.closure_captures = std::move(captures);
+        t.closure_interior = std::move(interior);   // ADR 0069 R6: an async body's
         uint64_t cv = 0;
         if (family != TypeRef::FnFamily::Unstated)
             cv |= uint64_t(family) << TypeRef::FN_FAMILY_SHIFT;
@@ -5323,19 +5325,78 @@ private:
     const VarInfo* lookup_var_info(std::string_view name) const {
         for (auto it = scope_.rbegin(); it != scope_.rend(); ++it) {
             auto f = it->vars.find(std::string(name));
-            if (f != it->vars.end()) return &f->second;
+            if (f != it->vars.end()) { note_coro_use_(&f->second); return &f->second; }
         }
         return nullptr;
     }
     VarInfo* lookup_var_info_mut_(std::string_view name) {
         for (auto it = scope_.rbegin(); it != scope_.rend(); ++it) {
             auto f = it->vars.find(std::string(name));
-            if (f != it->vars.end()) return &f->second;
+            if (f != it->vars.end()) { note_coro_use_(&f->second); return &f->second; }
         }
         return nullptr;
     }
+    // ── ADR 0069 R6: an async body's INTERIOR (rustc's coroutine witness) ──
+    // The types of the values an async body holds live across an await point; with its captures they
+    // decide its future's auto traits (CLOSURE_INTERIOR). Live as rustc's MIR liveness has it: a binding
+    // of the body in scope at the await point, not definitely moved out, that is dropped later (it has
+    // drop glue) or read after the await point, on this pass or on the next iteration of a loop that
+    // encloses the await point and not the binding. `drop(guard)` before the `.await` takes it out.
+    //   Reads are counted on a clock: every name lookup while an async body is lowered stamps the
+    // binding it finds (a lookup that is no read only makes a value live: the safe direction), every
+    // frame its opening, every await point its place; the verdict is taken when the body is done.
+    struct CoroCand { const VarInfo* vi; TypeRef type; bool held; uint64_t loop_tick; };
+    struct CoroSuspend { uint64_t tick; std::vector<CoroCand> cands; };
+    struct CoroBody { size_t boundary; std::vector<CoroSuspend> suspends; };
+    std::vector<CoroBody> coro_bodies_;
+    mutable uint64_t coro_tick_ = 0;
+    mutable std::unordered_map<const VarInfo*, uint64_t> coro_last_use_;
+    void note_coro_use_(const VarInfo* vi) const {
+        if (!coro_bodies_.empty()) coro_last_use_[vi] = ++coro_tick_;
+    }
+    // At `coroutine_suspend(..)`, the await point: the body's bindings in scope, and for each whether it
+    // is held regardless of reads (drop glue, not definitely moved) and the loop it may be read again in.
+    void note_coro_suspend_() {
+        CoroBody& b = coro_bodies_.back();
+        CoroSuspend s{++coro_tick_, {}};
+        for (size_t i = b.boundary + 1; i < scope_.size(); ++i) {
+            uint64_t loop_tick = 0;   // the outermost loop body opened inside this binding's frame
+            for (size_t j = i + 1; j < scope_.size(); ++j)
+                if (scope_[j].loop_boundary) { loop_tick = scope_[j].open_tick; break; }
+            for (const auto& name : scope_[i].var_order) {
+                auto f = scope_[i].vars.find(name);
+                if (f == scope_[i].vars.end() || !f->second.type) continue;
+                TypeRef t = f->second.type;
+                if (TypeRef(t).kind() == LogosType::Kind::Error) continue;
+                const bool moved = moved_vars_.count(name) && !scope_[i].cond_move_flags.count(name);
+                s.cands.push_back({&f->second, t, !moved && needs_drop(t), loop_tick});
+            }
+        }
+        b.suspends.push_back(std::move(s));
+    }
+    // The HIR's await point: a call of the lang fn `coroutine_suspend`, named by its path.
+    bool is_coro_suspend_call_(writ::TinyMapView call);
+    // The body is done: the interior, each type once, in the order first held.
+    std::vector<TypeRef> finish_coro_body_() {
+        std::vector<TypeRef> out;
+        CoroBody b = std::move(coro_bodies_.back());
+        coro_bodies_.pop_back();
+        for (auto& s : b.suspends)
+            for (auto& c : s.cands) {
+                auto u = coro_last_use_.find(c.vi);
+                const uint64_t last = u == coro_last_use_.end() ? 0 : u->second;
+                const bool live = c.held || last > s.tick || (c.loop_tick && last > c.loop_tick);
+                if (!live) continue;
+                bool seen = false;
+                for (auto o : out) if (o == c.type) { seen = true; break; }
+                if (!seen) out.push_back(c.type);
+            }
+        if (coro_bodies_.empty()) coro_last_use_.clear();
+        return out;
+    }
     struct Frame {
         logos::compiler::StrMap<VarInfo> vars;  // O(1) lookup
+        uint64_t open_tick = 0;   // ADR 0069 R6: coro_tick_ when pushed (note_coro_suspend_)
         std::vector<std::string> var_order;              // declaration order
         // G156-7: a closure body's own frame is a DROP boundary. The enclosing
         // function's frames stay on the stack (so the body can `lookup` captured
@@ -5692,8 +5753,8 @@ private:
         return false;
     }
 
-    void push_scope() { scope_.emplace_back(); }
-    void push_closure_scope() { scope_.emplace_back(); scope_.back().closure_boundary = true; }
+    void push_scope() { scope_.emplace_back(); scope_.back().open_tick = ++coro_tick_; }
+    void push_closure_scope() { push_scope(); scope_.back().closure_boundary = true; }
     void pop_scope() {
         if (!scope_.empty()) {
             // Remove popped variables from moved set — and every PATH rooted at
@@ -6898,7 +6959,7 @@ private:
     TypeRef lookup(std::string_view name) const {
         for (auto it = scope_.rbegin(); it != scope_.rend(); ++it) {
             auto f = it->vars.find(std::string(name));
-            if (f != it->vars.end()) return f->second.type;
+            if (f != it->vars.end()) { note_coro_use_(&f->second); return f->second.type; }
         }
         // G156-1: package-scoped const — resolve current-package first.
         std::string ck = resolve_const_key(name);
@@ -6911,7 +6972,7 @@ private:
 
     bool is_local_binding_(std::string_view name) const {
         for (auto it = scope_.rbegin(); it != scope_.rend(); ++it)
-            if (it->vars.count(std::string(name))) return true;
+            if (auto f = it->vars.find(std::string(name)); f != it->vars.end()) { note_coro_use_(&f->second); return true; }
         return false;
     }
 
@@ -6923,7 +6984,7 @@ private:
     uint32_t lookup_slot(std::string_view name) const {
         for (auto it = scope_.rbegin(); it != scope_.rend(); ++it) {
             auto f = it->vars.find(std::string(name));
-            if (f != it->vars.end()) return f->second.slot;
+            if (f != it->vars.end()) { note_coro_use_(&f->second); return f->second.slot; }
         }
         return NO_SLOT;
     }
@@ -10571,7 +10632,10 @@ private:
         }
         if (nt.kind == LogosType::Kind::FnItem || nt.kind == LogosType::Kind::Closure)
             for (auto a : TypeRef(t).type_args()) nt.type_args.push_back(a);
-        if (nt.kind == LogosType::Kind::Closure) nt.closure_captures = TypeRef(t).closure_captures();
+        if (nt.kind == LogosType::Kind::Closure) {
+            nt.closure_captures = TypeRef(t).closure_captures();
+            nt.closure_interior = TypeRef(t).closure_interior();
+        }
         return pool_->alloc(std::move(nt));
     }
     static bool fpv_elided_(std::string_view lt) { return lt.empty() || lt == "'_"; }
@@ -11176,6 +11240,7 @@ private:
     // check_type_bounds into `bounds_probe_ok_ = false` instead of error().
     bool bounds_probe_    = false;
     bool bounds_probe_ok_ = true;
+    bool bounds_probe_commits_ = false;   // the type sweep's probe: its verdict is the check's
     // At a call, a type parameter's `T: 'x` with a named region is judged by
     // check_call_tparam_outlives_, which instantiates 'x; check_type_bounds keeps 'static.
     bool tp_outlives_at_call_ = false;
@@ -11410,6 +11475,9 @@ private:
         TypeRef field_ty = nullptr;
     };
     AutoTraitOffender last_offender_;
+    // ADR 0069 R6: the outermost value a future holds across an await point that fails the auto trait
+    // (rustc's "future cannot be sent between threads safely"); null when no interior failed.
+    TypeRef last_await_offender_ = nullptr;
 
     // ── Loop depth / return type ─────────────────────────────────
 

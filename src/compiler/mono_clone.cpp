@@ -202,6 +202,11 @@ bool Mono::is_auto_satisfied(TypeRef tv, std::string_view trait_name, StrSet& vi
     if (tv.kind() == Kind::Error) return true;
 
     auto cycle_key = type_str(tv) + "::" + std::string(trait_name);
+    // Closure literals of one signature print alike (every async body is `|ResumeTy| -> R`), and so
+    // does any type holding one (`AsyncBlock<|ResumeTy| -> ()>`): such a type's key is its interned
+    // identity too, or a second body reads as a cycle and passes.
+    if (cycle_key.find('|') != std::string::npos)
+        cycle_key += "@" + std::to_string(reinterpret_cast<uintptr_t>(tv.addr()));
     if (!visited.insert(cycle_key).second) return true;
 
     // Auto-trait names arrive as bare compiler text ("Fst", "Send", …), so ask
@@ -359,6 +364,17 @@ bool Mono::is_auto_satisfied(TypeRef tv, std::string_view trait_name, StrSet& vi
     // TypeVar: should be substituted before we get here; if not, conservative true.
     case Kind::TypeVar:
         return true;
+
+    // A closure literal: its captures, and an async body's values live across an await point
+    // (ADR 0069 R6), as sema's rule. An erased form records neither: conservative false.
+    case Kind::Closure: {
+        if (!tv.closure_literal_id()) return false;
+        for (auto e : tv.closure_captures())
+            if (!is_auto_satisfied(e, trait_name, visited)) return false;
+        for (auto e : tv.closure_interior())
+            if (!is_auto_satisfied(e, trait_name, visited)) return false;
+        return true;
+    }
 
     default:
         return false;

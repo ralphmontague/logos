@@ -249,7 +249,7 @@ public:
         writ::AnyVal v_lifetime, v_arr_size_var, v_struct_name, v_enum_name;
         writ::AnyVal v_pkg_name, v_trait_name, v_type_var_name, v_assoc_type_name;
         writ::AnyVal v_type_args, v_tuple_elems, v_closure_params, v_gat_args;
-        writ::AnyVal v_closure_captures;
+        writ::AnyVal v_closure_captures, v_closure_interior;
         writ::AnyVal v_lifetime_args;
 
         // mut_ptr slot: *mut vs *const (Ptr). (TraitObject's owning kind rides
@@ -291,6 +291,8 @@ public:
         if (!t.closure_params.empty())  v_closure_params  = put_type_vec(t.closure_params);
         if (!t.closure_captures.empty())
             v_closure_captures = put_type_vec(t.closure_captures);
+        if (!t.closure_interior.empty())
+            v_closure_interior = put_type_vec(t.closure_interior);
         if (!t.gat_args.empty())        v_gat_args        = put_type_vec(t.gat_args);
         if (!t.lifetime_args.empty())   v_lifetime_args   = put_string_vec(t.lifetime_args);
 
@@ -328,6 +330,7 @@ public:
         put(k::TUPLE_ELEMS,      v_tuple_elems);
         put(k::CLOSURE_PARAMS,   v_closure_params);
         put(k::CLOSURE_CAPTURES, v_closure_captures);
+        put(k::CLOSURE_INTERIOR, v_closure_interior);
         put(k::GAT_ARGS,         v_gat_args);
         put(k::LIFETIME_ARGS,    v_lifetime_args);
 
@@ -982,6 +985,11 @@ LogosType::TypeUID compute_type_uid(const TypePoolImpl* impl,
             put_byte(buf, uint8_t(0x45));
             for (auto c : t.closure_captures) put_sub(buf, impl, c);
         }
+        // ADR 0069 R6: the interior is substituted per instantiation as the captures are.
+        if (!t.closure_interior.empty()) {
+            put_byte(buf, uint8_t(0x49));
+            for (auto c : t.closure_interior) put_sub(buf, impl, c);
+        }
         // ADR 0053 N5: the parent's type arguments (one type per parent instance).
         if (!t.type_args.empty()) {
             put_byte(buf, uint8_t(0x47));
@@ -1171,6 +1179,7 @@ bool builder_equals_typeref(const LogosTypeBuilder& t, TypeRef r) noexcept {
                t.trait_name == r.trait_name() &&
                t.const_val == r.const_val() &&
                vec_ptr_eq(t.closure_captures, r.closure_captures()) &&
+               vec_ptr_eq(t.closure_interior, r.closure_interior()) &&
                vec_ptr_eq(t.type_args, r.type_args()) &&
                t.lifetime == r.lifetime();
     case K::FnItem:
@@ -1411,7 +1420,8 @@ bool same_type_by_uid(TypeRef a, TypeRef b) {
            x.const_val == y.const_val && one(x.pointee, y.pointee) && one(x.elem, y.elem) &&
            one(x.assoc_base, y.assoc_base) && one(x.closure_ret, y.closure_ret) && all(x.type_args, y.type_args) &&
            all(x.tuple_elems, y.tuple_elems) && all(x.closure_params, y.closure_params) &&
-           all(x.closure_captures, y.closure_captures) && all(x.gat_args, y.gat_args);
+           all(x.closure_captures, y.closure_captures) && all(x.closure_interior, y.closure_interior) &&
+           all(x.gat_args, y.gat_args);
 }
 // Once every archive is registered, in registration order: a doc is adopted unless
 // it depends on a doc that is not, or shares a type with an adopted sibling (two
@@ -1521,6 +1531,7 @@ TypeRef TypePool::alloc(LogosTypeBuilder t) {
     for (auto& e : t.tuple_elems)    if (e && e.is_external()) e = intern_foreign(e);
     for (auto& p : t.closure_params) if (p && p.is_external()) p = intern_foreign(p);
     for (auto& c : t.closure_captures) if (c && c.is_external()) c = intern_foreign(c);
+    for (auto& c : t.closure_interior) if (c && c.is_external()) c = intern_foreign(c);
     for (auto& g : t.gat_args)       if (g && g.is_external()) g = intern_foreign(g);
 
     LogosType::TypeUID uid = compute_type_uid(impl_.get(), t);
@@ -1753,6 +1764,7 @@ std::vector<TypeRef> TypeRef::type_args()      const noexcept { return type_vec_
 std::vector<TypeRef> TypeRef::tuple_elems()    const noexcept { return type_vec_via_mirror(*this, sema_schema::TUPLE_ELEMS); }
 std::vector<TypeRef> TypeRef::closure_params() const noexcept { return type_vec_via_mirror(*this, sema_schema::CLOSURE_PARAMS); }
 std::vector<TypeRef> TypeRef::closure_captures() const noexcept { return type_vec_via_mirror(*this, sema_schema::CLOSURE_CAPTURES); }
+std::vector<TypeRef> TypeRef::closure_interior() const noexcept { return type_vec_via_mirror(*this, sema_schema::CLOSURE_INTERIOR); }
 std::vector<TypeRef> TypeRef::gat_args()       const noexcept { return type_vec_via_mirror(*this, sema_schema::GAT_ARGS); }
 std::vector<std::string> TypeRef::lifetime_args()  const noexcept { return string_vec_via_mirror(*this, sema_schema::LIFETIME_ARGS); }
 
@@ -1777,6 +1789,7 @@ LogosTypeBuilder TypeRef::to_builder() const {
     b.tuple_elems     = tuple_elems();
     b.closure_params  = closure_params();
     b.closure_captures = closure_captures();
+    b.closure_interior = closure_interior();
     b.closure_ret     = closure_ret();
     b.trait_name      = std::string(trait_name());
     b.type_var_name   = std::string(type_var_name());
@@ -8792,11 +8805,16 @@ TypeRef SemaChecker::subst_type_sema(TypeRef t, const SemaSubst& s,
         // would hand every instantiation the pre-substitution env, i.e. the
         // TypeVar, and the auto-trait walk would answer about `T` instead of
         // the argument it was instantiated at.
-        std::vector<TypeRef> new_caps;
+        std::vector<TypeRef> new_caps, new_interior;
         for (auto c : t.closure_captures()) {
             auto nc = subst_type_sema(c, s, ls);
             changed |= (nc != c);
             new_caps.push_back(nc);
+        }
+        for (auto c : t.closure_interior()) {   // ADR 0069 R6: as the captures
+            auto nc = subst_type_sema(c, s, ls);
+            changed |= (nc != c);
+            new_interior.push_back(nc);
         }
         if (t.kind() == LogosType::Kind::Closure || t.kind() == LogosType::Kind::FnItem)   // ADR 0053 N5, N3
             for (auto a : t.type_args()) changed |= (subst_type_sema(a, s, ls) != a);
@@ -8806,8 +8824,10 @@ TypeRef SemaChecker::subst_type_sema(TypeRef t, const SemaSubst& s,
         nt.kind = t.kind();  // preserve Closure vs FnPtr vs FnItem
         nt.closure_params = std::move(new_params);
         nt.closure_ret = new_ret;
-        if (t.kind() == LogosType::Kind::Closure)
+        if (t.kind() == LogosType::Kind::Closure) {
             nt.closure_captures = std::move(new_caps);
+            nt.closure_interior = std::move(new_interior);
+        }
         if (t.kind() == LogosType::Kind::Closure) {   // a synthesised signature keeps its family / owning kind / slot
             nt.struct_name = std::string(t.struct_name());   // a literal its def-path (ADR 0053 D3)
             for (auto a : t.type_args()) nt.type_args.push_back(subst_type_sema(a, s, ls));   // N5

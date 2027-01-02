@@ -1,8 +1,7 @@
 # ADR 0069. async / .await as in Rust, at home on fibers
 
 Status: PROPOSED (User asked for async that works well with fibers, 2026-12-31; Q1-Q3 answered the same
-day, folded into D2, D4 and D5). R1 to R5 are implemented, and R6's
-`async fn` in traits and async closures (Progress, below).
+day, folded into D2, D4 and D5). R1 to R6 are implemented (Progress, below).
 
 ## Problem
 
@@ -91,6 +90,10 @@ kernel writes into freed memory.
 - R5. Async I/O on the reactor with cancellation: sockets and timers first, then files, processes and
   the rest, so that a target without fibers can wait on all of them.
 - R6. `async fn` in traits, async closures, `Send` analysis of futures (locals across awaits).
+- R6b. Recursion on a heap frame stack, as ADR 0070's parsers: a recursive async fn boxes its
+  future (E0733), and a `FrameBox` puts it on a `FrameStack` instead of the general heap: frames are
+  cut from blocks (a segmented stack), the stack has a byte limit, and past it boxing fails, so deep
+  recursion ends in an error the caller sees, not in exhausted memory (User asked for it 2027-01-01).
 - R7. An executor without fibers, driven from a plain loop, for targets without a context switch
   (WebAssembly).
 
@@ -383,3 +386,28 @@ kernel writes into freed memory.
     (was async_closure_refused), async_closure_future_outlives, async_closure_mut_calls_overlap,
     async_closure_capture_outlived, async_fn_mut_bound_overlap, async_fn_bound_future_outlives,
     async_fn_once_bound_lending, async_closure_lending_once, rpit_closure_arg_distinct.
+- R6 (third part), series async-send (2027-01-01): `Send` analysis of futures, as rustc's coroutine
+  witness.
+  - Sema records, at each await point of an async body (the HIR's `coroutine_suspend` call), the body's
+    bindings in scope; when the body is done it keeps those live there as the body's INTERIOR: a value
+    not definitely moved out that has drop glue (it is dropped after the await point), or one read after
+    it, on this pass or on a later pass of a loop that encloses the await point and not the binding.
+    Reads are stamped on a clock by every name lookup while an async body is lowered (a lookup that is
+    no read only makes a value live, the safe direction). The awaited future is such a value, so a
+    future awaiting one that is not Send is not Send.
+  - The interior rides on the body closure's type (CLOSURE_INTERIOR, beside the captures): substituted
+    per instance, persisted in an archive, part of the type's identity. Sema's and mono's auto-trait
+    rules require it of a future as they require the captures (mono had no closure rule at all: every
+    closure was `!Send` there). The diagnostic names the value: "the future holds a value of type
+    'Rc<i32>' across an await point, and that type is not Send".
+  - A trait's `-> impl Future<Output = R> + Send` now binds an impl's `async fn`: the type sweep's probe
+    of an opaque type whose hidden type is not known yet registers the deferred check it registers
+    outside a probe. The auto-trait cycle guard keyed types by their printed form, and every async body
+    prints `|ResumeTy| -> R`: a second body read as a cycle and passed; a type holding a closure is now
+    keyed by its interned identity too.
+  - Divergences (DIVERGENCES A4): a value moved out before the await point is not held even if it was
+    borrowed first (rustc keeps such a local live and refuses); the temporaries of the statement around
+    an `.await` are not counted yet.
+  - Tests: async_send; fail/async_send_rc_read_after, async_send_rc_dropped_after,
+    async_send_awaited_future, async_send_ptr_in_loop, async_send_trait_future,
+    async_send_generic_instance (rustc 1.100.1 gives the same verdicts, `dropped_before` excepted).
