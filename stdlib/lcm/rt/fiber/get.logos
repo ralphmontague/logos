@@ -24,6 +24,7 @@ struct FiberWake {
     notified: AtomicI32,   // 1 from a wake until the fiber polls again
     fiber:    i64,         // *mut Fiber of the waiting fiber
     thr:      i64,         // *mut Thread it runs on (0: not a pool thread)
+    sched:    i64,         // *mut Scheduler it runs on
 }
 
 unsafe fn fiber_wake_clone(p: *const u8) -> RawWaker {
@@ -38,10 +39,14 @@ unsafe fn fiber_wake_by_ref(p: *const u8) {
     let fiber: i64 = unsafe { w.fiber };
     let thr: i64 = unsafe { w.thr };
     let here: i64 = unsafe { logos_thread_get() } as i64;
-    if thr == 0 || thr == here {
-        let s: *mut Scheduler = unsafe { logos_sched_get() } as *mut Scheduler;
-        if s != 0 as *mut Scheduler { unsafe { sched_enqueue(s, fiber); } }
+    if thr == here && (thr != 0 || unsafe { logos_sched_get() } as i64 == unsafe { w.sched }) {
+        unsafe { sched_enqueue(w.sched as *mut Scheduler, fiber); }
         return;
+    }
+    if thr == 0 {
+        // A scheduler of a thread outside any pool has no inbox another thread could reach: the
+        // fiber would resume on the waking thread's scheduler (or not at all).
+        logos.lang.panic::panic("a fiber waiting in `get()` was woken on another thread, but its thread is not a worker of a thread pool: nothing can wake it there (ADR 0069 R4)");
     }
     let hook: i64 = unsafe { logos_xwake_get() };
     if hook != 0 as i64 {
@@ -79,8 +84,11 @@ pub fn fiber_get<F: Future>(f: F) -> F::Output {
             notified: atomic_i32_new(0),
             fiber: fiber,
             thr: logos_thread_get() as i64,
+            sched: logos_sched_get() as i64,
         });
     }
+    let sched: *mut Scheduler = unsafe { logos_sched_get() } as *mut Scheduler;
+    unsafe { sched.waiting.fetch_add(1); }
     let waker: Waker = unsafe { Waker::from_raw(RawWaker::new(w as *const u8, &FIBER_WAKER_VTABLE)) };
     let mut cx: Context<'_> = Context::from_waker(&waker);
     let mut f: F = f;
@@ -95,9 +103,15 @@ pub fn fiber_get<F: Future>(f: F) -> F::Output {
                 // that resume is consumed here, or it would resume the fiber
                 // later wherever it parks next, for something else.
                 if unsafe { w.notified.swap(1) } != 0i32 { park_fiber(); }
+                unsafe { sched.waiting.fetch_sub(1); }
                 return v;
             }
             Poll::Pending => {}
+        }
+        // Pending, not woken, and no waker kept anywhere (this call holds the only count): nothing
+        // can ever wake the fiber, and its worker would wait for it forever (thread_pool_join too).
+        if unsafe { w.refs.load() } == 1 && unsafe { w.notified.load() } == 0i32 {
+            logos.lang.panic::panic("`get()`: the future returned Pending and kept no waker, so nothing can wake the fiber (ADR 0069 D3)");
         }
         // Woken already (during the poll), the fiber is queued and parking
         // hands the thread to the others until it comes round; not woken, it

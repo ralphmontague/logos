@@ -1798,10 +1798,31 @@ private:
     // `fail/mlirgen_place_slot_decline`.
     bool slot_decline_canary_ = false;
     mlir::Value size_const(TypeRef t) {
+        // ADR 0069 R6b: a size asked while an async body whose future `t` holds is being generated
+        // (its frame not laid out yet: a recursive body moving its own future, `let g = f;`) is left
+        // to LLVM, `ptrtoint(gep null, 1)`, folded once the frame's body is set.
+        ++coro_size_probe_;
+        const bool was = std::exchange(coro_size_deferred_, false);
+        const Layout lo = layout_of(t);
+        --coro_size_probe_;
+        const bool deferred = std::exchange(coro_size_deferred_, was);
+        if (deferred)   // the type by value (logos_to_mlir answers `ptr` for a struct)
+            if (mlir::Type lt = ret_abi_type(t); lt && !mlir::isa<mlir::LLVM::LLVMPointerType>(lt)) {
+                auto ptr = mlir::LLVM::LLVMPointerType::get(builder_.getContext());
+                mlir::Value null = builder_.create<mlir::LLVM::ZeroOp>(loc_, ptr);
+                mlir::Value end = builder_.create<mlir::LLVM::GEPOp>(loc_, ptr, lt, null,
+                                                                     llvm::ArrayRef<mlir::LLVM::GEPArg>{1});
+                return builder_.create<mlir::LLVM::PtrToIntOp>(loc_, builder_.getI64Type(), end);
+            }
+        if (deferred)
+            bug("size_const: the size of `{}` waits on an async body's frame, and the type has no "
+                "LLVM form to defer it to", type_str(t));
         return builder_.create<mlir::LLVM::ConstantOp>(
             loc_, builder_.getI64Type(),
-            builder_.getI64IntegerAttr((int64_t)layout_of(t).size));
+            builder_.getI64IntegerAttr((int64_t)lo.size));
     }
+    int coro_size_probe_ = 0;          // inside size_const: an active body's frame defers, not E0733
+    bool coro_size_deferred_ = false;  // size_const's layout met a frame not laid out yet
 
     // Resolve a tagged enum name from the expression type (handles generic enums).
     const TaggedEnumInfo* resolve_tagged_enum(const std::string& name, TypeRef type);

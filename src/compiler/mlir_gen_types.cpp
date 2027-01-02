@@ -529,7 +529,7 @@ MLIRGenImpl::Layout MLIRGenImpl::struct_def_layout(
     }
     auto ans = lay::aggregate_layout(
         lay::agg_shape(sv.repr_transparent(), sv.is_union(), ml.size()), ml);
-    if (layout_ledger_open_)
+    if (layout_ledger_open_ && !coro_size_deferred_)   // a deferred frame: no answer to record
         lay::record("layout_of", lay::type_key(sv.pkg(), sv.name()), ans);
     return { ans.layout.size, ans.layout.align };
 }

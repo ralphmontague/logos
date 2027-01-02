@@ -5,9 +5,9 @@
 // thread's stack (a fiber's is 256 KiB), and every wake polls the whole chain down to the leaf.
 // `FrameStack` keeps the chain off the thread's stack, as ADR 0070's frame stack does for C++
 // coroutines: `fs.call(fut)` puts the callee's future in a frame of the stack, and awaiting it,
-// under `fs.run(root)`, hands it to the driver instead of polling it: the driver polls the topmost
-// frame alone, and when it completes, pops it and resumes its caller. The thread's stack stays
-// flat at any depth, and a wake polls only the frame that waits.
+// under `fs.run(root)`, hands it to the run's driver instead of polling it. The driver polls each
+// call on its own, with a waker of its own, and when one completes it wakes its caller. The
+// thread's stack stays flat at any depth, and a wake polls only the call it was meant for.
 //
 //     async fn depth(fs: &FrameStack, n: u32) -> Result<u32, AllocError> {
 //         if n == 0 { return Result::Ok(0); }
@@ -22,11 +22,19 @@
 // it `call` gives `AllocError`, and so does every later one until `clear_exhausted`, so runaway
 // recursion ends in an error its caller sees, not in exhausted memory.
 //
-// Calls on one stack run one at a time: a caller awaiting two of them at once (a join) has them run
-// one after the other, the later one first. Awaited outside `run`, a call is polled in place, as a
-// box would be. `FrameStack` is also an `Allocator` (`Box::try_new_in(f, &fs)`) for futures that
-// are not calls. Frames are freed from the top; a frame freed while others above it live is marked
-// free and given back when the top comes down to it. The stack is not shared between threads.
+// Under `run` a caller stays a future like any other while its call runs: it is polled when its
+// own waker is woken (a timer of a `timeout` around the call, the other branch of a select, the
+// other call of a join), and dropping the call drops its future. Runs of one stack, interleaved on
+// one thread or nested, each drive their own calls. A call is pushed only when the driver's own
+// poll reaches it (the waker it is polled with is the driver's); under an executor nested inside a
+// call (a `block_on` in its body) it is polled in place, as a box would be, and so is one awaited
+// again before the driver got it back, and one awaited outside any run. A call dropped by its
+// caller (a select, a timeout) drops the calls pushed under it first, newest first: each drop is
+// shallow whatever the depth. A call still held when its run is dropped
+// has its future dropped with the run's. `FrameStack` is also an `Allocator`
+// (`Box::try_new_in(f, &fs)`) for futures that are not calls. Frames are freed from the top; a
+// frame freed while others above it live is marked free and given back when the top comes down to
+// it. The stack is not shared between threads; the wakers of its calls may be woken from any.
 package logos.mem.frames;
 use logos.lang.alloc;      // Allocator, Layout, AllocError, Global
 use logos.lang.ptr;        // NonNull
@@ -39,6 +47,8 @@ use logos.lang.future;     // Future
 use logos.lang.task;       // Context, Poll
 use logos.lang.option;
 use logos.lang.panic;
+use logos.lang.atomic;
+use logos.lang.clone;
 
 const FRAME_BLOCK: usize = 65536;
 const FRAME_LIMIT_DEFAULT: usize = 67108864;   // 64 MiB
@@ -56,24 +66,32 @@ struct FrameState {
     peak: usize,
     limit: usize,              // 0: none
     exhausted: bool,
-    run_top: *mut CallHdr,     // the topmost call handed to the driver (null: none)
-    driving: bool,             // a `run` of this stack is polling
+    current: *mut RunShared,   // the run polling now (null: none); a call awaited is handed to it
 }
 
 // A call's states.
 const CALL_NEW: u32 = 0;       // not awaited yet
-const CALL_PUSHED: u32 = 1;    // on the run stack: the driver polls it
-const CALL_INLINE: u32 = 2;    // awaited with no driver: polled in place
+const CALL_PUSHED: u32 = 1;    // handed to a run: its driver polls it
+const CALL_INLINE: u32 = 2;    // polled in place (no run, or awaited again before the driver had it)
 const CALL_DONE: u32 = 3;      // completed: its output waits for the caller, its future is dropped
 const CALL_TAKEN: u32 = 4;     // completed and its output taken
-const CALL_GONE: u32 = 5;      // its future dropped unfinished (a run dropped)
+const CALL_GONE: u32 = 5;      // its future dropped unfinished (its run dropped)
 
 // What every call's frame begins with, whatever its future.
 struct CallHdr {
-    below: *mut CallHdr,                                  // the call under it on the run stack
     poll: fn(*mut CallHdr, *mut Context<'_>) -> bool,     // polls once; on completion keeps the output
     drop_fut: fn(*mut CallHdr),                           // drops the future unfinished
     state: u32,
+    // While PUSHED:
+    run: *mut RunShared,                                  // the run driving it
+    cell: *mut WakeCell,                                  // its waker's cell
+    caller: Option<Waker>,                                // woken when it completes
+    newer: *mut CallHdr,                                  // the run's pushed calls, newest first
+    older: *mut CallHdr,
+    push_step: u64,                                       // the driver's step it was pushed in
+    polled: bool,                                         // the driver has polled it
+    parent: *mut CallHdr,                                 // the pushed call being polled when it was pushed (null: the root)
+    doomed: bool,                                         // its caller's call is being dropped (Call::drop)
 }
 struct CallNode<F, T> { hdr: CallHdr, out: Option<T>, fut: F }
 
@@ -104,12 +122,152 @@ fn call_drop_impl<F: Future<Output = T>, T>(h: *mut CallHdr) {
     }
 }
 
+// ── A run's driver ────────────────────────────────────────────────────────────────────────────
+//
+// Each polled thing (the root, each pushed call) has a cell, and its waker is the cell's: a wake
+// queues the cell on its run (once until the driver takes it) and wakes the task polling the run.
+// The run's shared part and the cells are counted, as wakers outlive polls; the queue and the
+// task's waker are behind a spin lock, as a wake may come from any thread. The rest (the pushed
+// calls, the step) is the driving thread's alone.
+
+struct RunShared {
+    refs: AtomicI64,
+    lock: AtomicI32,
+    queue: *mut WakeCell,      // cells woken, not taken yet: each holds a count
+    task: Option<Waker>,       // the waker of the task polling the run
+    closed: bool,              // the run is dropped: wakes are ignored
+    pushed: *mut CallHdr,      // its pushed calls, newest first
+    step: u64,                 // polls the driver made
+    root: *mut WakeCell,
+    cur_cell: *mut WakeCell,   // the cell whose waker the driver polls with now (null: none)
+    cur_call: *mut CallHdr,    // the pushed call it polls now (null: the root or none)
+}
+struct WakeCell {
+    refs: AtomicI64,
+    queued: AtomicI32,
+    next: *mut WakeCell,       // in the run's queue
+    run: *mut RunShared,       // counted
+    node: *mut CallHdr,        // null: the root
+    dead: bool,                // its call completed or was dropped (the driving thread's)
+}
+
+fn run_lock(r: *mut RunShared) {
+    unsafe { while !(*r).lock.compare_exchange(0i32, 1i32) { logos.lang.hint::spin_loop(); } }
+}
+fn run_unlock(r: *mut RunShared) { unsafe { (*r).lock.store(0i32); } }
+
+fn run_release(r: *mut RunShared) {
+    unsafe {
+        if (*r).refs.fetch_sub(1) == 1 {
+            logos.lang.ptr::drop_in_place(&mut (*r).task as *mut Option<Waker>);
+            dealloc(r as *mut u8, Layout::new::<RunShared>());
+        }
+    }
+}
+
+fn cell_new(r: *mut RunShared, node: *mut CallHdr) -> *mut WakeCell {
+    let c: *mut WakeCell = unsafe { alloc(Layout::new::<WakeCell>()) as *mut WakeCell };
+    if (c as usize) == 0 { panic("logos.mem.frames: out of memory for a call's waker"); }
+    unsafe {
+        (*r).refs.fetch_add(1);
+        logos.lang.ptr::write(c, WakeCell { refs: atomic_i64_new(1), queued: atomic_i32_new(0),
+                                            next: 0 as *mut WakeCell, run: r, node: node, dead: false });
+    }
+    return c;
+}
+fn cell_release(c: *mut WakeCell) {
+    unsafe {
+        if (*c).refs.fetch_sub(1) == 1 {
+            let r: *mut RunShared = (*c).run;
+            dealloc(c as *mut u8, Layout::new::<WakeCell>());
+            run_release(r);
+        }
+    }
+}
+
+// Queues `c` on its run; with `notify`, wakes the task polling the run.
+fn cell_wake(c: *mut WakeCell, notify: bool) {
+    unsafe {
+        if (*c).queued.swap(1i32) != 0i32 { return; }
+        let r: *mut RunShared = (*c).run;
+        let mut task: Option<Waker> = Option::None;
+        run_lock(r);
+        if !(*r).closed {
+            (*c).refs.fetch_add(1);
+            (*c).next = (*r).queue;
+            (*r).queue = c;
+            if notify { task = (*r).task.clone(); }
+        }
+        run_unlock(r);
+        match task { Option::Some(w) => { w.wake(); } Option::None => {} }
+    }
+}
+
+unsafe fn cell_waker_clone(p: *const u8) -> RawWaker {
+    let c: *mut WakeCell = p as *mut WakeCell;
+    unsafe { (*c).refs.fetch_add(1); }
+    RawWaker::new(p, &CELL_WAKER_VTABLE)
+}
+unsafe fn cell_waker_wake_by_ref(p: *const u8) { cell_wake(p as *mut WakeCell, true); }
+unsafe fn cell_waker_drop(p: *const u8) { cell_release(p as *mut WakeCell); }
+unsafe fn cell_waker_wake(p: *const u8) { cell_wake(p as *mut WakeCell, true); cell_release(p as *mut WakeCell); }
+static CELL_WAKER_VTABLE: RawWakerVTable = RawWakerVTable {
+    clone: cell_waker_clone, wake: cell_waker_wake, wake_by_ref: cell_waker_wake_by_ref, drop: cell_waker_drop };
+
+// A pushed call leaves its run: off the pushed list, its cell dead, its caller's waker dropped.
+fn call_detach(h: *mut CallHdr) {
+    unsafe {
+        let r: *mut RunShared = (*h).run;
+        if ((*h).newer as usize) != 0 { (*(*h).newer).older = (*h).older; } else { (*r).pushed = (*h).older; }
+        if ((*h).older as usize) != 0 { (*(*h).older).newer = (*h).newer; }
+        (*h).newer = 0 as *mut CallHdr;
+        (*h).older = 0 as *mut CallHdr;
+        let c: *mut WakeCell = (*h).cell;
+        (*c).dead = true;
+        (*c).node = 0 as *mut CallHdr;
+        cell_release(c);
+        (*h).cell = 0 as *mut WakeCell;
+        (*h).run = 0 as *mut RunShared;
+    }
+}
+
+// The driver polls one call with its cell's waker; completed, the call leaves the run and its caller
+// is woken.
+fn drive_call(r: *mut RunShared, h: *mut CallHdr) {
+    unsafe {
+        (*r).step = (*r).step + 1;
+        (*h).polled = true;
+        let w: Waker = Waker::from_raw(RawWaker::new((*h).cell as *const u8, &CELL_WAKER_VTABLE));
+        let mut cx: Context<'_> = Context::from_waker(&w);
+        let pf: fn(*mut CallHdr, *mut Context<'_>) -> bool = (*h).poll;
+        let pc: *mut WakeCell = (*r).cur_cell;
+        let pp: *mut CallHdr = (*r).cur_call;
+        (*r).cur_cell = (*h).cell;
+        (*r).cur_call = h;
+        let done: bool = pf(h, &mut cx as *mut Context<'_>);
+        (*r).cur_cell = pc;
+        (*r).cur_call = pp;
+        logos.lang.mem::forget(w);
+        if done {
+            let caller: Option<Waker> = (*h).caller.take();
+            call_detach(h);
+            match caller { Option::Some(cw) => { cw.wake(); } Option::None => {} }
+        }
+    }
+}
+
 /// A stack of frames in the heap, an `Allocator` for recursive futures (see the package comment).
 pub struct FrameStack { st: *mut FrameState }
 
 fn hdr_size() -> usize { return sizeof::<FrameHdr>(); }
 fn blk_size() -> usize { return (sizeof::<FrameBlock>() + 15) & !15; }
 fn align_up(x: usize, a: usize) -> usize { return (x + a - 1) & !(a - 1); }
+// Where in block `b` the next frame's payload goes, aligned to `a` as an address (a block is only
+// 16-aligned), its header right before it.
+fn frame_at(b: *mut FrameBlock, a: usize) -> usize {
+    let base: usize = b as usize;
+    return align_up(base + unsafe { (*b).top } + hdr_size(), a) - base;
+}
 
 fn block_new(cap: usize, prev: *mut FrameBlock) -> *mut FrameBlock {
     let p: *mut u8 = unsafe { alloc(Layout::from_size_align_unchecked(cap, 16)) };
@@ -132,7 +290,7 @@ impl FrameStack {
         unsafe {
             *p = FrameState { block: 0 as *mut FrameBlock, spare: 0 as *mut FrameBlock, last: 0 as *mut FrameHdr,
                               used: 0, peak: 0, limit: limit, exhausted: false,
-                              run_top: 0 as *mut CallHdr, driving: false };
+                              current: 0 as *mut RunShared };
         }
         return FrameStack { st: p };
     }
@@ -154,16 +312,18 @@ impl FrameStack {
         let n: *mut CallNode<F, F::Output> = p as *mut CallNode<F, F::Output>;
         unsafe {
             logos.lang.ptr::write(n, CallNode {
-                hdr: CallHdr { below: 0 as *mut CallHdr, poll: call_poll_impl::<F, F::Output>,
-                               drop_fut: call_drop_impl::<F, F::Output>, state: CALL_NEW },
+                hdr: CallHdr { poll: call_poll_impl::<F, F::Output>, drop_fut: call_drop_impl::<F, F::Output>,
+                               state: CALL_NEW, run: 0 as *mut RunShared, cell: 0 as *mut WakeCell,
+                               caller: Option::None, newer: 0 as *mut CallHdr, older: 0 as *mut CallHdr,
+                               push_step: 0, polled: false, parent: 0 as *mut CallHdr, doomed: false },
                 out: Option::None, fut: f });
         }
         return Result::Ok(Call { fs: self, node: n });
     }
 
-    /// Drives `root` and every call awaited under it, polling the topmost call alone.
+    /// Drives `root` and every call awaited under it, each polled on its own, off the thread's stack.
     pub fn run<F: Future>(&self, root: F) -> Run<'_, F> {
-        return Run { fs: self, root: root, base: 0 as *mut CallHdr, started: false };
+        return Run { fs: self, root: root, shared: 0 as *mut RunShared, done: false };
     }
 
     fn push(&self, size: usize, align: usize) -> *mut u8 {
@@ -171,16 +331,24 @@ impl FrameStack {
         unsafe {
             if (*s).exhausted { return 0 as *mut u8; }
             let a: usize = if align < 16 { 16 } else { align };
+            // The most a frame can take. Past the limit (or any sane size), refused before a block is
+            // asked of the allocator.
+            let most: usize = hdr_size() + a + size;
+            if size > (1usize << 62) || a > (1usize << 30) { return 0 as *mut u8; }
+            if (*s).limit != 0 && (*s).used + size + hdr_size() > (*s).limit {
+                (*s).exhausted = true;
+                return 0 as *mut u8;
+            }
             let mut b: *mut FrameBlock = (*s).block;
             let mut pay: usize = 0;
             let mut end: usize = 0;
             if (b as usize) != 0 {
-                pay = align_up((*b).top + hdr_size(), a);
+                pay = frame_at(b, a);
                 end = pay + size;
             }
             if (b as usize) == 0 || end > (*b).cap {
                 // A new block: the spare if the frame fits it, else one of the frame's size.
-                let need: usize = blk_size() + hdr_size() + a + size;
+                let need: usize = blk_size() + most;
                 let cap: usize = if need > FRAME_BLOCK { align_up(need, 4096) } else { FRAME_BLOCK };
                 let sp: *mut FrameBlock = (*s).spare;
                 let nb: *mut FrameBlock = if (sp as usize) != 0 && (*sp).cap >= need {
@@ -192,7 +360,7 @@ impl FrameStack {
                 if (nb as usize) == 0 { return 0 as *mut u8; }
                 b = nb;
                 (*s).block = b;
-                pay = align_up((*b).top + hdr_size(), a);
+                pay = frame_at(b, a);
                 end = pay + size;
             }
             let grow: usize = end - (*b).top;
@@ -254,14 +422,45 @@ impl<'a, F: Future<Output = T>, T> Future for Call<'a, F, T> {
         let s: *mut FrameState = me.fs.st;
         unsafe {
             if (*h).state == CALL_NEW {
-                if (*s).driving {
-                    // The driver polls it next: it is the top now.
+                let r: *mut RunShared = (*s).current;
+                // Pushed only when the driver's own poll reaches it (the waker is the cell's the
+                // driver polls with, a combinator passing it on included): under an executor nested
+                // in the poll (a `block_on` in a call's body), nothing would drive the run meanwhile.
+                if (r as usize) != 0 && ((*r).cur_cell as usize) != 0 &&
+                   cx.waker().data() == (*r).cur_cell as *const u8 {
+                    // Handed to the run: its driver polls it next, with a waker of its own.
                     (*h).state = CALL_PUSHED;
-                    (*h).below = (*s).run_top;
-                    (*s).run_top = h;
+                    (*h).run = r;
+                    (*h).cell = cell_new(r, h);
+                    (*h).caller = Option::Some(cx.waker().clone());
+                    (*h).older = (*r).pushed;
+                    if ((*r).pushed as usize) != 0 { (*(*r).pushed).newer = h; }
+                    (*r).pushed = h;
+                    (*h).push_step = (*r).step;
+                    (*h).polled = false;
+                    (*h).parent = (*r).cur_call;
+                    (*h).doomed = false;
+                    cell_wake((*h).cell, false);
                     return Poll::Pending;
                 }
                 (*h).state = CALL_INLINE;
+            }
+            if (*h).state == CALL_PUSHED {
+                let r: *mut RunShared = (*h).run;
+                if !(*h).polled && (*r).step == (*h).push_step {
+                    // Awaited again before the driver had it back: an executor nested in the poll
+                    // that pushed it, waiting on it. It is polled in place from now on.
+                    let _: Option<Waker> = (*h).caller.take();
+                    call_detach(h);
+                    (*h).state = CALL_INLINE;
+                } else {
+                    let stale: bool = match &(*h).caller {
+                        Option::Some(w) => !w.will_wake(cx.waker()),
+                        Option::None => true,
+                    };
+                    if stale { (*h).caller = Option::Some(cx.waker().clone()); }
+                    return Poll::Pending;
+                }
             }
             if (*h).state == CALL_INLINE {
                 let p: Pin<&mut F> = Pin::new_unchecked(&mut (*n).fut);
@@ -281,7 +480,7 @@ impl<'a, F: Future<Output = T>, T> Future for Call<'a, F, T> {
                     Option::None => {}
                 }
             }
-            if (*h).state == CALL_PUSHED { return Poll::Pending; }
+            if (*h).state == CALL_GONE { panic("logos.mem.frames: a call was awaited after its run was dropped"); }
         }
         panic("logos.mem.frames: a call was awaited after it completed");
     }
@@ -291,22 +490,39 @@ impl<'a, F, T> Drop for Call<'a, F, T> {
     fn drop(&mut self) {
         let n: *mut CallNode<F, T> = self.node;
         let h: *mut CallHdr = n as *mut CallHdr;
-        let s: *mut FrameState = self.fs.st;
         unsafe {
             let st: u32 = (*h).state;
+            // Dropped by its caller while its run had it (a select's other branch won): out of the run,
+            // and the calls pushed under it first, newest first, each drop shallow (the future's own
+            // drop would reach them one level at a time, on the thread's stack, whatever the depth).
             if st == CALL_PUSHED {
-                // Dropped by its caller while the driver had it (a select's other branch won):
-                // off the run stack.
-                if (*s).run_top == h { (*s).run_top = (*h).below; }
-                else {
-                    let mut x: *mut CallHdr = (*s).run_top;
-                    while (x as usize) != 0 && (*x).below != h { x = (*x).below; }
-                    if (x as usize) != 0 { (*x).below = (*h).below; }
+                (*h).doomed = true;
+                let mut x: *mut CallHdr = (*h).newer;   // pushed after it, oldest first: a parent before its children
+                while (x as usize) != 0 {
+                    let p: *mut CallHdr = (*x).parent;
+                    (*x).doomed = (p as usize) != 0 && (*p).doomed;
+                    x = (*x).newer;
                 }
+                let r: *mut RunShared = (*h).run;
+                let mut y: *mut CallHdr = (*r).pushed;
+                while (y as usize) != 0 && y != h {
+                    let older: *mut CallHdr = (*y).older;
+                    if (*y).doomed {
+                        (*y).doomed = false;
+                        let _: Option<Waker> = (*y).caller.take();
+                        call_detach(y);
+                        let df: fn(*mut CallHdr) = (*y).drop_fut;
+                        df(y);
+                    }
+                    y = older;
+                }
+                (*h).doomed = false;
+                call_detach(h);
             }
             if st == CALL_NEW || st == CALL_PUSHED || st == CALL_INLINE {
                 logos.lang.ptr::drop_in_place(&mut (*n).fut as *mut F);
             }
+            logos.lang.ptr::drop_in_place(&mut (*h).caller as *mut Option<Waker>);
             logos.lang.ptr::drop_in_place(&mut (*n).out as *mut Option<T>);
             self.fs.pop(n as *mut u8);
         }
@@ -317,57 +533,106 @@ impl<'a, F, T> Drop for Call<'a, F, T> {
 pub struct Run<'a, F> {
     fs: &'a FrameStack,
     root: F,
-    base: *mut CallHdr,    // the run stack's top when it was first polled: its calls are above
-    started: bool,
+    shared: *mut RunShared,    // made at the first poll
+    done: bool,
 }
 
 impl<'a, F: Future> Future for Run<'a, F> {
     type Output = F::Output;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
         let me: &mut Run<'a, F> = unsafe { self.get_unchecked_mut() };
+        if me.done { panic("logos.mem.frames: a run was polled after it completed"); }
         let s: *mut FrameState = me.fs.st;
         unsafe {
-            // Inside a run of the same stack: that one drives.
-            if (*s).driving { return Pin::new_unchecked(&mut me.root).poll(cx); }
-            (*s).driving = true;
-            if !me.started { me.started = true; me.base = (*s).run_top; }
-            let base: *mut CallHdr = me.base;
-            let cxp: *mut Context<'_> = cx as *mut Context<'_>;
-            loop {
-                let top: *mut CallHdr = (*s).run_top;
-                if top == base {
-                    match Pin::new_unchecked(&mut me.root).poll(&mut *cxp) {
-                        Poll::Ready(v) => { (*s).driving = false; return Poll::Ready(v); }
-                        Poll::Pending => {}
-                    }
-                } else {
-                    let pf: fn(*mut CallHdr, *mut Context<'_>) -> bool = (*top).poll;
-                    if pf(top, cxp) {
-                        // Completed: its caller, under it, resumes next.
-                        (*s).run_top = (*top).below;
-                        continue;
-                    }
-                }
-                // Pending with nothing new on top: it waits for a wake, which polls the top again.
-                if (*s).run_top == top { (*s).driving = false; return Poll::Pending; }
+            if (me.shared as usize) == 0 {
+                let r: *mut RunShared = alloc(Layout::new::<RunShared>()) as *mut RunShared;
+                if (r as usize) == 0 { panic("logos.mem.frames: out of memory for a run"); }
+                logos.lang.ptr::write(r, RunShared { refs: atomic_i64_new(1), lock: atomic_i32_new(0),
+                    queue: 0 as *mut WakeCell, task: Option::None, closed: false,
+                    pushed: 0 as *mut CallHdr, step: 0, root: 0 as *mut WakeCell,
+                    cur_cell: 0 as *mut WakeCell, cur_call: 0 as *mut CallHdr });
+                (*r).root = cell_new(r, 0 as *mut CallHdr);
+                me.shared = r;
+                cell_wake((*r).root, false);
             }
+            let r: *mut RunShared = me.shared;
+            // The task's waker, for wakes from the calls.
+            run_lock(r);
+            let stale: bool = match &(*r).task { Option::Some(w) => !w.will_wake(cx.waker()), Option::None => true };
+            let old: Option<Waker> = if stale { (*r).task.replace(cx.waker().clone()) } else { Option::None };
+            run_unlock(r);
+            logos.lang.drop::drop(old);
+            let prev: *mut RunShared = (*s).current;
+            (*s).current = r;
+            loop {
+                run_lock(r);
+                let mut c: *mut WakeCell = (*r).queue;
+                (*r).queue = 0 as *mut WakeCell;
+                run_unlock(r);
+                if (c as usize) == 0 { break; }
+                while (c as usize) != 0 {
+                    let next: *mut WakeCell = (*c).next;
+                    (*c).queued.store(0i32);
+                    if !(*c).dead {
+                        if ((*c).node as usize) != 0 { drive_call(r, (*c).node); }
+                        else {
+                            (*r).step = (*r).step + 1;
+                            let w: Waker = Waker::from_raw(RawWaker::new(c as *const u8, &CELL_WAKER_VTABLE));
+                            let mut rcx: Context<'_> = Context::from_waker(&w);
+                            (*r).cur_cell = c;
+                            (*r).cur_call = 0 as *mut CallHdr;
+                            let res: Poll<F::Output> = Pin::new_unchecked(&mut me.root).poll(&mut rcx);
+                            (*r).cur_cell = 0 as *mut WakeCell;
+                            logos.lang.mem::forget(w);
+                            match res {
+                                Poll::Ready(v) => {
+                                    cell_release(c);
+                                    let mut rest: *mut WakeCell = next;
+                                    while (rest as usize) != 0 { let nx: *mut WakeCell = (*rest).next; (*rest).queued.store(0i32); cell_release(rest); rest = nx; }
+                                    (*s).current = prev;
+                                    me.done = true;
+                                    return Poll::Ready(v);
+                                }
+                                Poll::Pending => {}
+                            }
+                        }
+                    }
+                    cell_release(c);
+                    c = next;
+                }
+            }
+            (*s).current = prev;
+            return Poll::Pending;
         }
     }
 }
 
 impl<'a, F> Drop for Run<'a, F> {
     fn drop(&mut self) {
-        // Drop the calls' futures from the top, each before its caller's: each drop is shallow,
-        // whatever the depth (the frames go when their callers drop the calls, with the root).
-        let s: *mut FrameState = self.fs.st;
+        let r: *mut RunShared = self.shared;
+        if (r as usize) == 0 { return; }
         unsafe {
-            if (*s).driving { return; }   // a run nested in another: that one's calls are its own
-            while (*s).run_top != self.base && ((*s).run_top as usize) != 0 {
-                let top: *mut CallHdr = (*s).run_top;
-                (*s).run_top = (*top).below;
-                let df: fn(*mut CallHdr) = (*top).drop_fut;
-                df(top);
+            run_lock(r);
+            (*r).closed = true;
+            let mut c: *mut WakeCell = (*r).queue;
+            (*r).queue = 0 as *mut WakeCell;
+            let task: Option<Waker> = (*r).task.take();
+            run_unlock(r);
+            logos.lang.drop::drop(task);
+            while (c as usize) != 0 { let nx: *mut WakeCell = (*c).next; cell_release(c); c = nx; }
+            // The calls still pushed, newest first: each is its caller's callee, so each drop is
+            // shallow whatever the depth (the frames go when their callers drop the calls).
+            while ((*r).pushed as usize) != 0 {
+                let h: *mut CallHdr = (*r).pushed;
+                let _: Option<Waker> = (*h).caller.take();
+                call_detach(h);
+                let df: fn(*mut CallHdr) = (*h).drop_fut;
+                df(h);
             }
+            let rc: *mut WakeCell = (*r).root;
+            (*rc).dead = true;
+            cell_release(rc);
+            run_release(r);
         }
     }
 }

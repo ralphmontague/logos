@@ -1,0 +1,62 @@
+// ADR 0069, adversarial series (round 5): a stream closed while a receive on it is in flight, its
+// descriptor number taken by a new connection, then the receive dropped: io_uring completed it on
+// the old socket, and its bytes were kept for the number, so the new connection read the old
+// one's. What a cancelled operation got is kept only if its descriptor was not closed since.
+package async_stash_closed_fd;
+use logos.std.fmt;
+use logos.std.time;
+use logos.std.rt.fiber;
+use logos.std.io.net;
+use logos.std.io.aio;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.pin.Pin;
+use logos.lang.future.Future;
+extern fn usleep(us: u32) -> i32;
+
+fn poll_once<F: Future>(f: Pin<&mut F>) -> bool {
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(&w);
+    match f.poll(&mut cx) { Poll::Ready(_) => true, Poll::Pending => false }
+}
+
+fn main() -> i32 {
+    let l: TcpListener = tcp_listen(ip4(127, 0, 0, 1), 23495, 4);
+    block_on(async move {
+        // connection 1
+        let c1: TcpStream = connect(ip4(127, 0, 0, 1), 23495).await.ok().unwrap();
+        let mut s1: TcpStream = accept(&l).await.ok().unwrap();
+        let fd1 = s1.raw_fd();
+        let mut buf: [u8; 16] = [0u8; 16];
+        {
+            let mut op = recv(&s1, &mut buf);
+            let mut p = unsafe { Pin::new_unchecked(&mut op) };
+            println!("recv submitted, ready {}", poll_once(p.as_mut()));
+            let c2: TcpStream = connect(ip4(127, 0, 0, 1), 23495).await.ok().unwrap();
+            println!("c2 connected");
+            s1.close();    // the stream is closed while its receive is in flight
+            // a new connection: its accepted socket takes the same descriptor number
+            let s2: TcpStream = accept(&l).await.ok().unwrap();
+            println!("fd reused {}", s2.raw_fd() == fd1);
+            // the old connection's peer sends
+            let _ = send(&c1, b"OLD-CONN").await;
+            sleep_ms(20).await;
+            println!("op dropped unpolled");
+            // the op is dropped here (unreturned)
+            drop_later(s2, c2);
+        }
+        // the new connection's peer sends its own bytes; read them on s2
+        let s2 = tcp_stream_from_fd(unsafe { KEEP_S2 });
+        let c2 = tcp_stream_from_fd(unsafe { KEEP_C2 });
+        let _ = send(&c2, b"new").await;
+        let mut b2: [u8; 16] = [0u8; 16];
+        let n = recv(&s2, &mut b2).await.ok().unwrap();
+        print!("s2 first recv {} bytes: ", n);
+        let mut i = 0usize; while i < n { print!("{}", b2[i] as char); i = i + 1; }
+        println!("");
+        0
+    });
+    0
+}
+static mut KEEP_S2: i32 = -1;
+static mut KEEP_C2: i32 = -1;
+fn drop_later(s2: TcpStream, c2: TcpStream) { unsafe { KEEP_S2 = s2.raw_fd(); KEEP_C2 = c2.raw_fd(); } }

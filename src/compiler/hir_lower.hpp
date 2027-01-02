@@ -200,6 +200,8 @@ private:
     // in Rust). A value path whose name is bound anywhere in the body carries
     // no RES: the binding may shadow the item.
     void collect_binders(writ::AnyVal v);
+    void pattern_arg_moves(std::vector<writ::AnyVal>& moves, writ::AnyVal pat, const std::string& arg,
+                           writ::TinyMapView at, Origin o);
     writ::AnyVal with_res(writ::AnyVal cur, std::string_view res);
     std::unordered_set<std::string> bound_;
     writ::AnyVal list_map(const std::vector<writ::AnyVal>& items);   // `{ITEMS: [...]}`

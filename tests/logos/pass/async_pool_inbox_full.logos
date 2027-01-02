@@ -1,0 +1,45 @@
+// ADR 0069, adversarial series (round 5): a worker's inbox is bounded (256 jobs). Two workers
+// each submitting 2000 jobs to the other at once, and a worker submitting 300 to itself, spun
+// forever on the full inboxes; a worker that finds an inbox full drains its own meanwhile.
+package async_pool_inbox_full;
+use logos.std.fmt;
+use logos.std.rt.fiber;
+use logos.lcm.fiber;
+
+extern fn logos_atomic_fetch_add64(ptr: *mut i64, v: i64) -> i64;
+static mut POOL: *mut ThreadPool = 0 as *mut ThreadPool;
+static mut COUNT: i64 = 0;
+static mut BAR: i64 = 0;
+static mut EXPECT: i64 = 0;
+let N: i64 = 2000;
+fn job(arg: i64) {
+    unsafe { if logos_atomic_fetch_add64(&mut COUNT as *mut i64, 1) == EXPECT - 1 { thread_pool_signal_done(POOL); } }
+}
+fn flood_other(arg: i64) {
+    let other: i32 = 1 - arg as i32;
+    unsafe { let _ = logos_atomic_fetch_add64(&mut BAR as *mut i64, 1); while logos_atomic_fetch_add64(&mut BAR as *mut i64, 0) < 2 {} }
+    let mut i: i64 = 0;
+    while i < N { unsafe { thread_submit(POOL, other, job, i); } i = i + 1; }
+}
+fn flood_self(arg: i64) { let mut i: i64 = 0; while i < 300 { unsafe { thread_submit(POOL, 0, job, i); } i = i + 1; } }
+fn main() -> i32 {
+    unsafe {
+        EXPECT = 2 * N;
+        POOL = thread_pool_new(2);
+        thread_pool_start(POOL);
+        thread_submit(POOL, 0, flood_other, 0);
+        thread_submit(POOL, 1, flood_other, 1);
+        thread_pool_join(POOL);
+        thread_pool_free(POOL);
+        println!("two workers filling each other's inbox: {} jobs", COUNT);
+        COUNT = 0;
+        EXPECT = 300;
+        POOL = thread_pool_new(1);
+        thread_pool_start(POOL);
+        thread_submit(POOL, 0, flood_self, 0);
+        thread_pool_join(POOL);
+        thread_pool_free(POOL);
+        println!("a worker filling its own: {} jobs", COUNT);
+    }
+    0
+}

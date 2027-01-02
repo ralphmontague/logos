@@ -1,6 +1,7 @@
 // ADR 0069 R6b: recursive async fns on a heap frame stack (logos.mem.frames). Under `run` the driver
-// polls the topmost call alone, so 100000 levels keep the thread's stack flat (polled through
-// nested boxes they would need some hundred MiB of it), and a wake polls only the waiting leaf.
+// polls each call on its own, so 100000 levels keep the thread's stack flat (polled through nested
+// boxes they would need some hundred MiB of it); the wakes are the run's own, so one outer poll
+// runs them all.
 // Frames come back whatever the order; the byte limit ends runaway recursion in an error, sticky
 // until cleared; dropping a run midway drops every level's future and gives back every frame.
 package async_frame_stack;
@@ -17,8 +18,14 @@ impl Future for Yield {
     type Output = ();
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let this: &mut Yield = unsafe { self.get_unchecked_mut() };
-        if this.left == 0 { Poll::Ready(()) } else { this.left = this.left - 1; Poll::Pending }
+        if this.left == 0 { Poll::Ready(()) } else { this.left = this.left - 1; cx.waker().wake_by_ref(); Poll::Pending }
     }
+}
+// Never ready, and never wakes.
+struct Never {}
+impl Future for Never {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> { Poll::Pending }
 }
 
 static mut DROPS: u64 = 0;
@@ -54,6 +61,11 @@ async fn depth(fs: &FrameStack, n: u32) -> Result<u32, AllocError> {
     if n == 0 { Yield { left: 3 }.await; return Result::Ok(0); }
     Result::Ok(fs.call(depth(fs, n - 1))?.await? + 1)
 }
+async fn stuck(fs: &FrameStack, n: u32) -> Result<u32, AllocError> {
+    let _g = Noisy { id: n };
+    if n == 0 { Never {}.await; return Result::Ok(0); }
+    Result::Ok(fs.call(stuck(fs, n - 1))?.await? + 1)
+}
 // Boxed in the stack, polled through the boxes.
 async fn bdepth(fs: &FrameStack, n: u32) -> Result<u32, AllocError> {
     if n == 0 { return Result::Ok(0); }
@@ -84,7 +96,7 @@ fn main() -> i32 {
 
     unsafe { DROPS = 0; }
     {
-        let mut r = fs.run(depth(&fs, 10000));
+        let mut r = fs.run(stuck(&fs, 10000));
         println!("midway ready {}, used > 0 {}", poll_once(unsafe { Pin::new_unchecked(&mut r) }), fs.used() > 0);
     }
     println!("dropped midway: drops {}, used {}", unsafe { DROPS }, fs.used());

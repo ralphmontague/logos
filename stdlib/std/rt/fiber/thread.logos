@@ -1,12 +1,11 @@
-// Logos stdlib — fiber/thread: per-thread reactor + thread pool + SPSC submit.
+// Logos stdlib — fiber/thread: per-thread reactor + thread pool + inbox submit.
 //
 // Architecture: Seastar-style per-thread reactor.
 // Each thread owns a cooperative Scheduler (fiber/fiber.logos).
-// Cross-thread tasks arrive via a bounded SPSC ring; the worker sleeps
-// via poll(2) on an eventfd when idle.
-//
-// MVP: single producer per inbox assumed.  x86 TSO + extern-fn boundaries
-// act as compiler barriers.
+// Cross-thread jobs and wakes arrive via a bounded ring (one consumer, the worker; any number of
+// producers, which take turns: every thread that wakes a fiber of the worker pushes); the worker
+// sleeps via poll(2) on an eventfd when idle, and drains the ring between fibers too (the
+// scheduler's I/O tick).
 
 package logos.std.rt.fiber;
 
@@ -66,6 +65,7 @@ pub struct SpscRing {
     head: AtomicI64,
     tail: AtomicI64,
     cap:  i64,
+    push_lock: AtomicI64,   // producers: any thread that wakes a fiber of the worker pushes
 }
 
 fn spsc_ring_new(cap: i64) -> *mut SpscRing {
@@ -76,6 +76,7 @@ fn spsc_ring_new(cap: i64) -> *mut SpscRing {
         r.head = atomic_i64_new(0);
         r.tail = atomic_i64_new(0);
         r.cap  = cap;
+        r.push_lock = atomic_i64_new(0);
     }
     return r;
 }
@@ -92,6 +93,14 @@ fn spsc_empty(r: *const SpscRing) -> bool {
 }
 
 fn spsc_push(r: *mut SpscRing, fn_ptr: i64, arg: i64) -> bool {
+    // Many producers (wakes come from any thread), one consumer: producers take turns.
+    while !unsafe { r.push_lock.compare_exchange(0, 1) } {}
+    let ok: bool = spsc_push_locked(r, fn_ptr, arg);
+    unsafe { r.push_lock.store(0); }
+    return ok;
+}
+
+fn spsc_push_locked(r: *mut SpscRing, fn_ptr: i64, arg: i64) -> bool {
     let tail: i64 = unsafe { r.tail.load() };
     let cap:  i64 = unsafe { r.cap  };
     let next: i64 = (tail + 1) % cap;
@@ -149,7 +158,7 @@ fn wait_eventfd(notify_fd: i32) {
 
 // ── Thread ────────────────────────────────────────────────────────────────
 
-/// A worker thread: cooperative `Scheduler`, io_uring `Reactor`, SPSC inbox, wakeup eventfd.
+/// A worker thread: cooperative `Scheduler`, io_uring `Reactor`, inbox (SpscRing, now multi-producer), wakeup eventfd.
 pub struct Thread {
     idx:        i32,
     pthread_id: i64,
@@ -199,10 +208,21 @@ fn drain_inbox(t: *mut Thread) -> bool {
 // Push a fiber pointer into the target thread's inbox so that thread will
 // re-enqueue and resume the fiber.  fn_ptr=0 is the sentinel for "resume".
 // Called from future_complete (future.logos, same package) for cross-thread wakeup.
+// Pushes into `t`'s inbox; while it is full, a worker pushing drains its own inbox meanwhile (two
+// workers filling each other's, or one its own, waited on each other forever).
+fn push_helping(t: *mut Thread, fn_ptr: i64, arg: i64) {
+    let inbox: *mut SpscRing = unsafe { t.inbox };
+    while !spsc_push(inbox, fn_ptr, arg) {
+        let me: *mut Thread = unsafe { logos_thread_get() } as *mut Thread;
+        if me != 0 as *mut Thread { let _: bool = drain_inbox(me); }
+        logos.lang.hint::spin_loop();
+    }
+}
+
 fn cross_thread_enqueue(target_thr: i64, fiber_ptr: i64) {
     let t: *mut Thread = target_thr as *mut Thread;
     let inbox: *mut SpscRing = unsafe { t.inbox };
-    while !spsc_push(inbox, 0, fiber_ptr) { }
+    push_helping(t, 0, fiber_ptr);
     let sleeping: i64 = unsafe { t.sleeping.fetch_add(0) };
     if sleeping != 0 {
         let nfd: i32 = unsafe { t.notify_fd };
@@ -245,7 +265,9 @@ fn thread_reactor(t: *mut Thread) {
         let parked:      bool = r != 0 as *mut Reactor
                                 && unsafe { reactor_has_parked(r as *const Reactor) };
 
-        if shutdown != 0 && unsafe { sched_empty(s) } && inbox_empty && !parked {
+        // Fibers parked in `get()` and tasks not completed keep the worker: their wakes are to come.
+        let expects: bool = unsafe { sched_expects_wakes(s as *const Scheduler) };
+        if shutdown != 0 && unsafe { sched_empty(s) } && inbox_empty && !parked && !expects {
             done = true;
         } else if unsafe { sched_empty(s) } && inbox_empty {
             // Sleep until a CQE arrives — either real fiber I/O, or the
@@ -258,7 +280,7 @@ fn thread_reactor(t: *mut Thread) {
             let shutdown2: i64 = unsafe { pool.shutdown };
             if !unsafe { sched_empty(s) } || !spsc_empty(inbox2 as *const SpscRing) {
                 unsafe { t.sleeping.store(0); }
-            } else if shutdown2 != 0 && !parked {
+            } else if shutdown2 != 0 && !parked && !expects {
                 unsafe { t.sleeping.store(0); }
                 done = true;
             } else {
@@ -266,6 +288,12 @@ fn thread_reactor(t: *mut Thread) {
                 // the multishot poll on notify_fd is armed; it wakes on
                 // both fiber I/O CQEs and cross-thread eventfd writes.
                 if r != 0 as *mut Reactor {
+                    // Re-armed if the kernel ended the poll (a CQ overflow would otherwise leave
+                    // this worker deaf to wakes from other threads).
+                    if !unsafe { reactor_arm_notify(r, nfd) } {
+                        let _: i32 = unsafe { reactor_poll(r, false) };
+                        let _: bool = unsafe { reactor_arm_notify(r, nfd) };
+                    }
                     let _: i32 = unsafe { reactor_poll(r, true) };
                     drain_eventfd_nb(nfd);
                 } else {
@@ -275,8 +303,8 @@ fn thread_reactor(t: *mut Thread) {
             }
         }
     }
-
-    let _: i32 = unsafe { close(nfd) };
+    // The eventfd stays open until thread_pool_free: closed here, a late waker would write to
+    // whatever descriptor reuses its number (and thread_pool_free closed it again).
 }
 
 fn thread_entry(arg: *mut u8) -> *mut u8 {
@@ -292,15 +320,7 @@ fn thread_entry(arg: *mut u8) -> *mut u8 {
     // in the same ring.  reactor_dispatch_cqe ignores ud=0, and the
     // idle loop calls drain_eventfd_nb after every wake.
     if r != 0 as *mut Reactor {
-        let sqe: *mut u8 = unsafe { reactor_get_sqe(r) };
-        if sqe != 0 as *mut u8 {
-            unsafe {
-                logos_io_uring_prep_poll_multishot(sqe, nfd, POLLIN as i32);
-                logos_uring_sqe_set_data64(sqe, 0 as i64);
-                let _: i32 = logos_io_uring_submit_and_wait(
-                    (r.ring) as *mut u8, 0);
-            }
-        }
+        let _: bool = unsafe { reactor_arm_notify(r, nfd) };
     }
     thread_reactor(t);
     return 0 as *mut u8;
@@ -379,15 +399,14 @@ pub unsafe fn thread_pool_start(pool: *mut ThreadPool) {
 }
 
 /// Submits `f(arg)` to run as a new fiber on worker `target_idx`, waking it if asleep.
-/// Spins while the target inbox is full. Assumes a single producer per inbox.
+/// Spins while the target inbox is full. Any number of threads may submit to one worker.
 pub unsafe fn thread_submit(pool: *mut ThreadPool, target_idx: i32,
                      f: fn(i64) -> (), arg: i64) {
     let threads_buf: *mut i64 = unsafe { pool.threads };
     let slot: *const i64 = (threads_buf as i64 + target_idx as i64 * 8) as *const i64;
     let t: *mut Thread = unsafe { *slot } as *mut Thread;
     let fn_ptr: i64 = f as *const u8 as i64;
-    let inbox: *mut SpscRing = unsafe { t.inbox };
-    while !spsc_push(inbox, fn_ptr, arg) { }
+    push_helping(t, fn_ptr, arg);
 
     // Wake the thread if it is sleeping in poll() (a read-modify-write: see `sleeping`).
     let sleeping: i64 = unsafe { t.sleeping.fetch_add(0) };
@@ -399,7 +418,8 @@ pub unsafe fn thread_submit(pool: *mut ThreadPool, target_idx: i32,
 }
 
 /// Sets the shutdown flag and wakes every worker; each exits once its scheduler,
-/// inbox, and parked I/O are all drained.
+/// inbox, and parked I/O are all drained, and no fiber of it waits in `get()` and no task of its
+/// executor is left (their wakes may still come from other threads).
 pub unsafe fn thread_pool_signal_done(pool: *mut ThreadPool) {
     unsafe { pool.shutdown = 1; }
     let n:           i32      = unsafe { pool.count };
@@ -415,7 +435,9 @@ pub unsafe fn thread_pool_signal_done(pool: *mut ThreadPool) {
     }
 }
 
-/// Blocks until every worker's OS thread exits (`pthread_join` on each).
+/// Blocks until every worker's OS thread exits (`pthread_join` on each): after
+/// `thread_pool_signal_done`, once each worker's work is done, including a task or a `get()` still
+/// waiting (one that never completes keeps its worker, and this call, waiting).
 pub unsafe fn thread_pool_join(pool: *mut ThreadPool) {
     let n:           i32      = unsafe { pool.count };
     let threads_buf: *mut i64 = unsafe { pool.threads };

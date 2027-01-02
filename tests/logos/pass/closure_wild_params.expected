@@ -1,0 +1,17 @@
+sync body
+drop 2
+drop 1
+-> 1
+boxed body
+drop 4
+drop 3
+-> 7
+future made
+async body
+drop 6
+drop 5
+-> 1
+future made
+one body
+drop 7
+-> 2

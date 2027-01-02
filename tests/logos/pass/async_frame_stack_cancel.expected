@@ -1,0 +1,6 @@
+first poll done false
+frames in use true
+the other branch Some(8)
+frames in use after the select 0
+drops 1
+block_on nested in a call: 6

@@ -1,0 +1,5 @@
+recv submitted, ready false
+c2 connected
+fd reused true
+op dropped unpolled
+s2 first recv 3 bytes: new

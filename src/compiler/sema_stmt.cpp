@@ -2735,8 +2735,33 @@ lir_view::StmtRef SemaChecker::lower_compound_assign(TinyMapView node) {
     compound_operand_(name, base_op, var_type, rhs);
     // Synthesize the binop LIR node
     if (base_op != "<<" && base_op != ">>") widen_int_expr(rhs, var_type, builder());
+    // A primitive `x op= e` evaluates `e` before it reads `x` (rustc): `x += { x = 100; 1 }` adds to
+    // 100, and so does `x += f(&mut x).await`. An operand that is not a literal or a variable is
+    // taken into a temporary first, then `x = x op tmp`.
+    lir_view::StmtRef spill_let{};
+    bool spilled = false;
+    if (node.has_key(la::VALUE)) {
+        const int32_t vc = code_of(map_of(node.get(la::VALUE.code)));
+        if (vc != la::LIT_INT && vc != la::LIT_FLOAT && vc != la::LIT_BOOL && vc != la::LIT_CHAR &&
+            vc != la::VAR_REF) {
+            TypeRef rt = expr_type(rhs);
+            std::string tmp = std::format("__cas_{}", tmp_var_count_++);
+            define(tmp, rt, /*is_mut=*/false);
+            lir::SLet sl;
+            sl.name = tmp; sl.type = rt; sl.value = std::move(rhs);
+            spill_let = make_stmt_emit(node_line_, std::move(sl));
+            rhs = builder().var_ref(tmp, rt);
+            spilled = true;
+        }
+    }
     auto binop = kp_site_(builder().bin_op(base_op, std::move(lhs_ref), std::move(rhs), var_type), node);
-    return builder().stmt_assign(std::string(name), std::move(binop), node_line_);
+    auto assign = builder().stmt_assign(std::string(name), std::move(binop), node_line_);
+    if (!spilled) return assign;
+    std::vector<lir_view::StmtRef> blk{spill_let, assign};
+    lir::SBlock sb;
+    sb.transparent = true;
+    sb.body = lir_mirror_block(*cur_prog_, blk);
+    return make_stmt_emit(node_line_, std::move(sb));
 }
 
 // Render a place AST node to its source-like form (`p.x`, `arr[i]`, `t.0`,

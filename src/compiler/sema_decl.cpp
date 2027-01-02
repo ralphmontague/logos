@@ -1295,6 +1295,15 @@ DeclBuilder SemaChecker::lower_fn(TinyMapView node, std::string_view struct_ctx,
                     // any irrefutable pattern; PARAM.PAT) is `let PAT = synth;`
                     // at the top of the body: the `let` door's lowering; a
                     // refutable one is E0005.
+                    if (p.has_key(la::PAT) && p.get(la::PAT.code).is_pointer() && fn_node_is_async_(node)) {
+                        // An async fn's: the future takes the argument whole and binds the pattern
+                        // in its body (the HIR's `let mut __async_arg_i = ..; let PAT = ..;`), so a
+                        // part the pattern does not bind (`_`) is dropped when the body ends.
+                        std::string synth = std::format("__async_arg_{}", i);
+                        define(synth, pt);
+                        params.push_back({synth, pt, false});
+                        continue;
+                    }
                     if (p.has_key(la::PAT) && p.get(la::PAT.code).is_pointer()) {
                         std::string synth = std::format("__pat_param_{}__{}", mangled, i);
                         define(synth, pt);
@@ -1306,6 +1315,14 @@ DeclBuilder SemaChecker::lower_fn(TinyMapView node, std::string_view struct_ctx,
                     }
 
                     auto pname = str_of(p.get(la::NAME.code));
+                    if (pname == "_" && !p.has_key(la::IS_REF) && fn_node_is_async_(node)) {
+                        // `_: T` of an async fn: the future holds the argument until its body ends
+                        // (rustc), under the name the HIR moves in (`let __async_arg_i = ..;`).
+                        std::string synth = std::format("__async_arg_{}", i);
+                        define(synth, pt);
+                        params.push_back({synth, pt, false});
+                        continue;
+                    }
                     refuse_const_shadow_(pname, "function argument",
                                          !(p.has_key(la::IS_MUT) && p.get(la::IS_MUT.code).is_value() &&
                                            p.get(la::IS_MUT.code).as_value<uint8_t>() != 0));

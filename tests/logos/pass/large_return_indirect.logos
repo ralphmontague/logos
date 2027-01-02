@@ -1,0 +1,37 @@
+// Aggregates over 1 KiB returned by value are returned through an explicit `sret` pointer
+// (compile_pipeline's demote_large_returns): the direct calls, the calls through a fn pointer or a
+// trait object, and a function passed as an argument (its address, not a call of it). A 100 KB
+// return through a fn pointer crashed SelectionDAG; a call passing such a function was once
+// rewritten as a call of it.
+package large_return_indirect;
+use logos.std.fmt;
+use logos.mem.boxed;
+
+struct H { a: [u8; 100000], t: u64 }
+fn mk(t: u64) -> H { let mut h = H { a: [1u8; 100000], t: t }; h.a[99999] = 9; h }
+
+struct Big { a: [u64; 200], tag: u64 }
+fn make(t: u64) -> Big { let mut b = Big { a: [3u64; 200], tag: t }; b.a[199] = t * 2; b }
+fn make2(t: u64) -> Big { let mut b = Big { a: [4u64; 200], tag: t + 1 }; b.a[199] = 5; b }
+fn apply(f: fn(u64) -> Big, t: u64) -> Big { f(t) }
+trait Mk { fn mk(&self, t: u64) -> Big; }
+struct M { k: u64 }
+impl Mk for M { fn mk(&self, t: u64) -> Big { make(t + self.k) } }
+
+fn main() -> i32 {
+    let fp: fn(u64) -> H = mk;
+    let h = fp(1);
+    println!("100 KB through a fn pointer: {} {}", h.t, h.a[99999]);
+    let a = apply(make, 21);
+    let b = apply(make2, 20);
+    println!("a function passed along: {} {} / {} {}", a.tag, a.a[199], b.tag, b.a[199]);
+    let fns: [fn(u64) -> Big; 2] = [make, make2];
+    let mut s: u64 = 0;
+    let mut i: usize = 0;
+    while i < 2 { let x = fns[i](10); s = s + x.tag + x.a[199] + x.a[0]; i = i + 1; }
+    println!("a table of them: {}", s);
+    let d: Box<dyn Mk> = Box::new(M { k: 100 });
+    let c = d.mk(1);
+    println!("through a trait object: {} {}", c.tag, c.a[199]);
+    0
+}

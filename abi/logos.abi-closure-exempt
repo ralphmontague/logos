@@ -41,3 +41,8 @@
 # `HashMap.entries: *mut Entry<K, V>` (+ HashMapIter/Keys/Values)
 # `Bytes.inner: *mut BytesInner` (+ BytesMut)
 logos.std.io.bytes.BytesInner	not-pub-behind-indirection
+# logos.mem.frames (ADR 0069 R6b): `FrameStack.st: *mut FrameState`, `Call.node: *mut CallNode<F, T>`,
+# `Run.shared: *mut RunShared`: the stack's, a call's and a run's state, behind the public handles.
+logos.mem.frames.CallNode	not-pub-behind-indirection
+logos.mem.frames.FrameState	not-pub-behind-indirection
+logos.mem.frames.RunShared	not-pub-behind-indirection

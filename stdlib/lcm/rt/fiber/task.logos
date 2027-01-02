@@ -307,6 +307,18 @@ fn run_task(h: *mut TaskHeader) {
     local_push(unsafe { h.exec }, h);
 }
 
+// Runs the tasks queued now: as many as there are, not "up to the one queued last", as a task may
+// run rounds of its own over the same queue (a nested `block_on`) and run, and free, that one.
+fn run_queued(e: *mut Executor) {
+    let mut n: i64 = 0;
+    let mut x: i64 = unsafe { e.head };
+    while x != 0 { n = n + 1; x = unsafe { (x as *mut TaskHeader).next }; }
+    while n > 0 && unsafe { e.head } != 0 {
+        run_task(local_pop(e));
+        n = n - 1;
+    }
+}
+
 fn executor_main(arg: i64) {
     let e: *mut Executor = arg as *mut Executor;
     unsafe { e.fiber = current_fiber(); }
@@ -315,12 +327,7 @@ fn executor_main(arg: i64) {
         if unsafe { e.head } != 0 {
             // One round: the tasks ready now. Those woken during it wait for the
             // next round, after the other fibers of the thread have run.
-            let last: i64 = unsafe { e.tail };
-            loop {
-                let h: *mut TaskHeader = local_pop(e);
-                run_task(h);
-                if h as i64 == last || unsafe { e.head } == 0 { break; }
-            }
+            run_queued(e);
             yield_fiber();
             continue;
         }
@@ -398,19 +405,30 @@ pub fn loop_executor() -> *mut Executor {
     e
 }
 
+/// Frees this thread's loop executor if it has no task left, at the thread's exit; true if it did
+/// (or there was none). With tasks left it stays, as their wakers may still reach it.
+pub fn loop_executor_release() -> bool {
+    let e: *mut Executor = unsafe { logos_loop_exec_get() } as *mut Executor;
+    if e == 0 as *mut Executor { return true; }
+    if unsafe { e.live.load() } != 0 || unsafe { e.head } != 0 || unsafe { e.remote.load() } != 0 { return false; }
+    unsafe {
+        logos_loop_exec_set(0 as *mut u8);
+        dealloc(e as *mut u8, Layout::new::<Executor>());
+    }
+    true
+}
+
 /// Polls once each task of loop executor `e` ready at the start of the round (those woken during
 /// it wait for the next one); true if any ran.
 pub fn loop_run_round(e: *mut Executor) -> bool {
     remote_drain(e);
     if unsafe { e.head } == 0 { return false; }
-    let last: i64 = unsafe { e.tail };
-    loop {
-        let h: *mut TaskHeader = local_pop(e);
-        run_task(h);
-        if h as i64 == last || unsafe { e.head } == 0 { break; }
-    }
+    run_queued(e);
     true
 }
+
+/// Tasks of executor `e` (an `i64` as the scheduler keeps it) spawned and not completed.
+pub fn executor_live(e: i64) -> i64 { unsafe { (e as *mut Executor).live.load() } }
 
 /// Tasks of `e` spawned and not completed.
 pub fn loop_live(e: *mut Executor) -> i64 { unsafe { e.live.load() } }

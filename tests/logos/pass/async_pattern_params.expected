@@ -1,0 +1,55 @@
+== by_val
+created
+body start
+body end
+drop 10
+r 1
+== under
+created
+under body
+under end
+drop 20
+== tup
+created
+tup body
+tup end
+drop 30
+drop 31
+r 30
+== tup2
+created
+tup2 body
+tup2 end
+drop 41
+drop 40
+r 40
+== st
+created
+st body
+st end
+drop 50
+r 5
+== un
+created
+un body
+un end
+drop 60
+== cancel tup
+tup body
+dropping
+drop 70
+drop 71
+== cancel unpolled under
+dropping
+drop 80
+== perm
+created
+perm body
+perm end
+drop 90
+r 3
+== closure
+created
+drop 6
+drop 5
+r 5

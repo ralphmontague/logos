@@ -1,0 +1,94 @@
+// ADR 0069 R6b, adversarial round: what the stack-slot rule and the frame sizes get right. Boxed
+// recursion inside a loop (the temp of one iteration is dead across the next one's await); the
+// recursive future moved through another local, a block's value or an async block's env before the
+// box (sizes asked while the body is generated are left to LLVM); an inner block capturing the
+// enclosing body's future; a future with no drop glue (ManuallyDrop), pinned in place across an
+// await, kept in the frame although nothing reads its slot after the await.
+package async_recursion_moves;
+use logos.std.fmt;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.pin.Pin;
+use logos.lang.future.Future;
+use logos.mem.boxed;
+use logos.mem.frames;
+use logos.mem.manually_drop;
+
+struct Yield { left: u32 }
+impl Future for Yield {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this: &mut Yield = unsafe { self.get_unchecked_mut() };
+        if this.left == 0 { Poll::Ready(()) } else { this.left = this.left - 1; cx.waker().wake_by_ref(); Poll::Pending }
+    }
+}
+// Writes over the stack between polls: a future left on it would be garbage.
+#[inline(never)]
+fn scribble(d: u32) -> u64 {
+    let mut junk: [u64; 512] = [0xAAAAAAAAAAAAAAAA; 512];
+    junk[(d % 512) as usize] = d as u64;
+    if d == 0 { return junk[7]; }
+    scribble(d - 1) + junk[3] % 2
+}
+fn block<F: Future>(f: F) -> F::Output {
+    let mut f = f;
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(&w);
+    loop {
+        match unsafe { Pin::new_unchecked(&mut f) }.poll(&mut cx) { Poll::Ready(v) => { return v; } Poll::Pending => {} }
+        let _ = scribble(8);
+    }
+}
+
+async fn tree(n: u32) -> u64 {
+    let mut s: u64 = 1;
+    let mut i: u32 = 0;
+    while i < n { s = s + Box::pin(tree(i)).await; i = i + 1; }
+    s
+}
+async fn binary(fs: &FrameStack, n: u32) -> u32 {
+    if n == 0 { Yield { left: 1 }.await; return 1; }
+    let mut t: u32 = 0;
+    let mut i: u32 = 0;
+    while i < 2 { t = t + fs.call(binary(fs, n - 1)).unwrap().await; i = i + 1; }
+    t
+}
+async fn via_local(n: u32) -> u32 {
+    if n == 0 { Yield { left: 1 }.await; return 0; }
+    let f = via_local(n - 1);
+    let g = f;
+    Box::pin(g).await + 1
+}
+async fn via_block(n: u32) -> u32 {
+    if n == 0 { return 0; }
+    let b = { let f = via_block(n - 1); let g = f; Box::pin(g) };
+    b.await + 1
+}
+async fn via_env(n: u32) -> u32 {
+    if n == 0 { Yield { left: 1 }.await; return 1; }
+    let f = via_env(n - 1);
+    Box::pin(async move { f.await + 1 }).await
+}
+async fn leaf() -> u32 { Yield { left: 1 }.await; 1 }
+async fn awaits_in_env(n: u32) -> u32 {
+    let f = leaf();
+    (async move { f.await + n }).await
+}
+async fn pinned_leaf(x: u64) -> u64 { let a: [u64; 8] = [x; 8]; Yield { left: 2 }.await; a[0] + a[7] }
+async fn holder() -> u64 {
+    let mut m = manually_drop_new(pinned_leaf(21));
+    let p = unsafe { Pin::new_unchecked(&mut m.value) };
+    Yield { left: 1 }.await;
+    p.await
+}
+
+fn main() -> i32 {
+    println!("tree {}", block(tree(5)));
+    let fs = FrameStack::new();
+    println!("binary {}, used {}", block(fs.run(binary(&fs, 10))), fs.used());
+    println!("via local {}", block(via_local(10)));
+    println!("via block {}", block(via_block(10)));
+    println!("via env {}", block(via_env(10)));
+    println!("awaits in env {}", block(awaits_in_env(100)));
+    println!("pinned in place {}", block(holder()));
+    0
+}

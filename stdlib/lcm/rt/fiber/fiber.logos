@@ -7,6 +7,7 @@ package logos.lcm.fiber;
 
 use logos.lang.mem;
 use logos.lang.alloc;
+use logos.lang.atomic;
 
 // ── Native symbols from fiber_ctx.S ────────────────────────────────────────
 
@@ -125,6 +126,9 @@ pub struct Scheduler {
     // The executor of async tasks on this scheduler (task.logos), 0 until the
     // first `spawn_task`; never freed (a task's waker may outlive everything).
     executor: i64,
+    // Fibers parked in `get()` on a future (get.logos): a pool worker does not exit under them,
+    // as their wakes are still to come.
+    waiting: AtomicI64,
 }
 
 // ── Internal queue helpers ─────────────────────────────────────────────────
@@ -227,8 +231,17 @@ pub fn sched_new() -> *mut Scheduler {
         s.sched_ctx.w5 = 0;
         s.sched_ctx.w6 = 0;
         s.executor = 0;
+        logos.lang.ptr::write(&mut s.waiting as *mut AtomicI64, atomic_i64_new(0));
     }
     return s;
+}
+
+/// Whether work of this scheduler is still to come from elsewhere: fibers parked in `get()`, or
+/// tasks of its executor not completed (their wakes may come from other threads).
+pub unsafe fn sched_expects_wakes(s: *const Scheduler) -> bool {
+    if unsafe { s.waiting.load() } != 0 { return true; }
+    let e: i64 = unsafe { s.executor };
+    return e != 0 && executor_live(e) != 0;
 }
 
 /// Registers this scheduler as the current one for this thread.
@@ -359,10 +372,31 @@ pub fn logos_fiber_done() {
 
 /// Runs the scheduler loop until the ready queue is empty.
 /// Sets the per-thread scheduler pointer so `spawn()` and `yield_fiber()` work.
+// The reactor's tick (std, above this tier): completions ready now, taken without waiting. Called
+// every SCHED_IO_EVERY switches, so fibers that stay ready (a loop of `yield_fiber`, a task that
+// wakes itself) do not keep the I/O they wait on from being reaped. 0: no reactor made yet.
+static mut SCHED_IO_HOOK: i64 = 0;
+const SCHED_IO_EVERY: i64 = 61;
+
+/// Installs the reactor's tick (`fn()`) the schedulers call while fibers stay ready.
+pub fn sched_set_io_hook(f: i64) { unsafe { SCHED_IO_HOOK = f; } }
+
+/// Calls the reactor's tick, if there is one.
+pub fn sched_io_tick() {
+    let h: i64 = unsafe { SCHED_IO_HOOK };
+    if h != 0 {
+        let f: fn() -> () = unsafe { h as fn() -> () };
+        f();
+    }
+}
+
 pub unsafe fn sched_run(s: *mut Scheduler) {
     unsafe { logos_sched_set(s as *mut u8); }
 
+    let mut switches: i64 = 0;
     while !sched_empty(s) {
+        switches = switches + 1;
+        if switches % SCHED_IO_EVERY == 0 { sched_io_tick(); }
         // Free any fiber that finished in the previous iteration.
         let pf: i64 = unsafe { s.pending_free };
         if pf != 0 {

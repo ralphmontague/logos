@@ -4,6 +4,7 @@
 
 #include <liburing.h>
 #include <poll.h>      // POLLIN
+#include <signal.h>    // SIGPIPE
 #include <fcntl.h>     // O_* constants
 #include <stddef.h>
 
@@ -66,8 +67,19 @@ int logos_io_uring_sizeof(void)
 }
 
 // Initialize the ring.  Returns 0 on success, negative errno on failure.
+// A write to a socket or a pipe whose reader is gone fails with EPIPE rather than killing the
+// process, once an async runtime is made (what Rust's runtime does for every program): left at
+// its default only, a handler the program installed is kept.
+void logos_io_ignore_sigpipe(void)
+{
+    struct sigaction old;
+    if (sigaction(SIGPIPE, NULL, &old) == 0 && old.sa_handler == SIG_DFL && !(old.sa_flags & SA_SIGINFO))
+        signal(SIGPIPE, SIG_IGN);
+}
+
 int logos_io_uring_init(int entries, struct io_uring *ring)
 {
+    logos_io_ignore_sigpipe();
     return io_uring_queue_init(entries, ring, 0);
 }
 
@@ -193,6 +205,12 @@ void logos_io_uring_prep_connect(struct io_uring_sqe *sqe, int fd,
 uint64_t logos_io_uring_cqe_user_data(struct io_uring_cqe *cqe)
 {
     return io_uring_cqe_get_data64(cqe);
+}
+
+// The CQE's flags: IORING_CQE_F_MORE (2) says a multishot request stays armed.
+unsigned logos_io_uring_cqe_flags(struct io_uring_cqe *cqe)
+{
+    return cqe->flags;
 }
 
 // Prepare a no-op SQE — generates a CQE with res=0.  Useful for unit

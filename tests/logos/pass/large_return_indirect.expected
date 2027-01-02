@@ -1,0 +1,4 @@
+100 KB through a fn pointer: 1 9
+a function passed along: 21 42 / 21 5
+a table of them: 53
+through a trait object: 101 202

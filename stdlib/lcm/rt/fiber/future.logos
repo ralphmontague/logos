@@ -13,6 +13,7 @@ package logos.lcm.fiber;
 
 use logos.lang.mem;
 use logos.lang.alloc;
+use logos.lang.atomic;
 
 // Externs needed from fiber_ctx.S (also declared in fiber.logos; safe to repeat).
 extern fn logos_fiber_switch(from: *mut FiberCtx, to: *const FiberCtx);
@@ -31,6 +32,9 @@ pub struct FutureSlot<T: Send> {
     waiter:     i64,      // *mut Fiber of the suspended consumer, or 0
     /// `*mut Thread` of the waiting consumer as `i64`; 0 means same-thread.
     waiter_thr: i64,      // *mut Thread of consumer as i64 (0 = same-thread)
+    // The handshake: 0 nothing yet, 1 the value is in, 2 the consumer is parked (waiter set).
+    // One atomic word, so a producer and a consumer on two threads cannot both miss the other.
+    state:      AtomicI64,
 }
 
 /// Allocates a new `FutureSlot<T>`, shared between the producer and consumer.
@@ -41,6 +45,7 @@ pub fn future_slot_new<T: Send>() -> *mut FutureSlot<T> {
         slot.value_ptr  = 0 as *mut T;
         slot.waiter     = 0;
         slot.waiter_thr = 0;
+        logos.lang.ptr::write(&mut slot.state as *mut AtomicI64, atomic_i64_new(0));
     }
     return slot;
 }
@@ -52,8 +57,8 @@ pub unsafe fn future_complete<T: Send>(slot: *mut FutureSlot<T>, val: T) {
     unsafe { logos.lang.ptr::write(vp, val); }
     unsafe { slot.value_ptr = vp; }
 
-    let waiter: i64 = unsafe { slot.waiter };
-    if waiter != 0 {
+    if unsafe { slot.state.swap(1) } == 2 {
+        let waiter: i64 = unsafe { slot.waiter };
         let wt: i64 = unsafe { slot.waiter_thr };
         if wt == 0 {
             // Same-thread: push waiter directly onto the local run queue.
@@ -70,7 +75,6 @@ pub unsafe fn future_complete<T: Send>(slot: *mut FutureSlot<T>, val: T) {
                 xwake(wt, waiter);
             }
         }
-        unsafe { slot.waiter = 0; }
     }
 }
 
@@ -78,9 +82,8 @@ pub unsafe fn future_complete<T: Send>(slot: *mut FutureSlot<T>, val: T) {
 /// Caller is responsible for freeing `slot` itself after `future_get` returns.
 pub unsafe fn future_get<T: Send>(slot: *mut FutureSlot<T>) -> T {
     // Fast path: value already available.
-    let vp0: i64 = unsafe { slot.value_ptr } as i64;
-    if vp0 != 0 {
-        let vp: *mut T = vp0 as *mut T;
+    if unsafe { slot.state.load() } == 1 {
+        let vp: *mut T = unsafe { slot.value_ptr };
         let val: T = unsafe { logos.lang.ptr::read(vp as *const T) };   // #463
         unsafe { dealloc(vp as *mut u8, Layout::new::<T>()); }
         return val;
@@ -96,8 +99,15 @@ pub unsafe fn future_get<T: Send>(slot: *mut FutureSlot<T>) -> T {
     unsafe {
         slot.waiter     = cur;
         slot.waiter_thr = cur_thr;
-        s.current       = 0;
     }
+    if !unsafe { slot.state.compare_exchange(0, 2) } {
+        // The value came in meanwhile: no one will wake this fiber, so it does not park.
+        let vp: *mut T = unsafe { slot.value_ptr };
+        let val: T = unsafe { logos.lang.ptr::read(vp as *const T) };
+        unsafe { dealloc(vp as *mut u8, Layout::new::<T>()); }
+        return val;
+    }
+    unsafe { s.current = 0; }
     let fiber: *mut Fiber      = cur as *mut Fiber;
     let from:  *mut FiberCtx   = fiber as *mut FiberCtx;
     let to:    *const FiberCtx = unsafe { &s.sched_ctx as *const FiberCtx };

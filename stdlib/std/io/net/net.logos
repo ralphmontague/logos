@@ -157,6 +157,8 @@ impl TcpListener {
             let mut addr: SockAddr4 = SockAddr4 { family: 0 as u16, port: 0 as u16,
                                                    addr: 0 as u32, zero0: 0 as u32, zero1: 0 as u32 };
             let mut addrlen: i32 = 16;
+            let kept: i32 = accept_stash_take(self.fd);   // taken by a cancelled aio accept
+            if kept >= 0 { return TcpStream { fd: kept }; }
             let cfd: i32 = accept(self.fd, &mut addr as *mut SockAddr4 as *mut u8, &mut addrlen);
             return TcpStream { fd: cfd };
         }
@@ -165,7 +167,7 @@ impl TcpListener {
     /// Closes the listening socket and marks the listener invalid; idempotent.
     pub fn close(self: &mut TcpListener) {
         unsafe {
-            if self.fd >= 0 { close(self.fd); self.fd = 0 - 1; }
+            if self.fd >= 0 { recv_stash_drop(self.fd); close(self.fd); self.fd = 0 - 1; }
         }
     }
 }
@@ -208,7 +210,7 @@ impl TcpStream {
     /// Closes the socket and marks the stream invalid; idempotent.
     pub fn close(self: &mut TcpStream) {
         unsafe {
-            if self.fd >= 0 { close(self.fd); self.fd = 0 - 1; }
+            if self.fd >= 0 { recv_stash_drop(self.fd); close(self.fd); self.fd = 0 - 1; }
         }
     }
 
@@ -222,6 +224,8 @@ impl TcpStream {
 
 impl Read for TcpStream {
     fn read(self: &mut TcpStream, buf_s: &mut [u8]) -> i64 { let buf: *mut u8 = buf_s.as_mut_ptr(); let len: i64 = buf_s.len() as i64;
+        // Bytes a cancelled async receive got come first (std.rt.fiber's stash).
+        if len > 0 { let k: i64 = recv_stash_take(self.fd, buf, len as usize); if k >= 0 { return k; } }
         unsafe { return recv(self.fd, buf, len, 0); }
     }
 }
@@ -267,6 +271,10 @@ impl UdpSocket {
                      from: &mut SockAddr4) -> i64 {
         unsafe {
             let mut addrlen: i32 = 16;
+            if len >= 0 {   // a datagram a cancelled aio receive got comes first
+                let k: i64 = dgram_stash_take(self.fd, from as *mut SockAddr4 as *mut u8, buf, len as usize);
+                if k >= 0 { return k; }
+            }
             return recvfrom(self.fd, buf, len, 0, from as *mut SockAddr4 as *mut u8, &mut addrlen);
         }
     }
@@ -283,7 +291,7 @@ impl UdpSocket {
     /// Closes the socket and marks it invalid; idempotent.
     pub fn close(self: &mut UdpSocket) {
         unsafe {
-            if self.fd >= 0 { close(self.fd); self.fd = 0 - 1; }
+            if self.fd >= 0 { recv_stash_drop(self.fd); close(self.fd); self.fd = 0 - 1; }
         }
     }
 }
@@ -319,6 +327,8 @@ impl TcpListener {
     pub fn async_accept(self: &TcpListener) -> TcpStream {
         let r: *mut Reactor = reactor_current();
         if r == 0 as *mut Reactor { return TcpStream { fd: 0 - 1 }; }
+        let kept: i32 = accept_stash_take(self.fd);   // taken by a cancelled aio accept
+        if kept >= 0 { return TcpStream { fd: kept }; }
         unsafe {
             let sqe: *mut u8 = reactor_get_sqe(r);
             if sqe == 0 as *mut u8 { return TcpStream { fd: 0 - 1 }; }
@@ -342,6 +352,8 @@ impl TcpStream {
         if n < 0 as i64 { n = 0 as i64; }
         let i32_max: i64 = 2147483647;
         if n > i32_max { n = i32_max; }
+        // Bytes a cancelled aio receive took from the socket come first (aio.logos keeps them).
+        if n > 0 { let k: i64 = recv_stash_take(self.fd, buf, n as usize); if k >= 0 { return k; } }
         unsafe {
             let sqe: *mut u8 = reactor_get_sqe(r);
             if sqe == 0 as *mut u8 { return 0 - 1 as i64; }

@@ -3771,9 +3771,9 @@ void MLIRGenImpl::bind_name_at_slot(const std::string& name, mlir::Value slot_pt
                         if (auto al = it->second.getDefiningOp<mlir::LLVM::AllocaOp>())
                             if (al.getElemType() == arr_t) target = it->second;
                 if (!target) target = create_entry_alloca(arr_t);
-                auto szv = builder_.create<mlir::LLVM::ConstantOp>(
-                    loc_, builder_.getI64Type(), builder_.getI64IntegerAttr((int64_t)mlir_abi_size(arr_t)));
-                builder_.create<mlir::LLVM::MemcpyOp>(loc_, target, slot_ptr, szv, /*isVolatile=*/false);
+                // The Logos layout, not the LLVM type's: an async body's future inside has a frame
+                // its LLVM type learns only when that body is generated (ADR 0069 R6b).
+                builder_.create<mlir::LLVM::MemcpyOp>(loc_, target, slot_ptr, size_const(ty), /*isVolatile=*/false);
                 scope_[name] = target;
                 let_vars_.insert(name);
                 var_elem_types_[name] = arr_t.getElementType();
@@ -3806,10 +3806,10 @@ void MLIRGenImpl::bind_name_at_slot(const std::string& name, mlir::Value slot_pt
                         if (auto al = it->second.getDefiningOp<mlir::LLVM::AllocaOp>())
                             if (al.getElemType() == agg_t) target = it->second;
                 if (!target) target = create_entry_alloca(agg_t);
-                uint64_t sz = mlir_abi_size(agg_t);
-                auto szv = builder_.create<mlir::LLVM::ConstantOp>(
-                    loc_, builder_.getI64Type(), builder_.getI64IntegerAttr((int64_t)sz));
-                builder_.create<mlir::LLVM::MemcpyOp>(loc_, target, slot_ptr, szv, /*isVolatile=*/false);
+                // The Logos layout, not the LLVM type's: the future of an async body not generated yet
+                // has a frame its LLVM type does not have (`.await`'s `__awaitee` binding copied 4 of
+                // a future's 48 bytes, ADR 0069 R6b).
+                builder_.create<mlir::LLVM::MemcpyOp>(loc_, target, slot_ptr, size_const(ty), /*isVolatile=*/false);
                 slot_ptr = target;
             }
             scope_[name] = slot_ptr;

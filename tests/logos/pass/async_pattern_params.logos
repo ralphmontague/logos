@@ -1,0 +1,77 @@
+// ADR 0069, adversarial series: an async fn's pattern parameters (`(a, _): T`, `S { x, .. }: S`,
+// `_: T`) and a by-value `self` belong to its future whole, as rustc's `let __arg = __arg;` moves
+// them in: each part is dropped when the body ends (or the future is dropped), not when the future
+// is made. An async closure's pattern parameter the same. The order is rustc's.
+package async_pattern_params;
+use logos.std.fmt;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.pin.Pin;
+use logos.lang.future.Future;
+
+struct YieldOnce { v: i64, done: bool }
+impl Future for YieldOnce {
+    type Output = i64;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<i64> {
+        let this: &mut YieldOnce = unsafe { self.get_unchecked_mut() };
+        if this.done { Poll::Ready(this.v) } else { this.done = true; Poll::Pending }
+    }
+}
+fn y(v: i64) -> YieldOnce { YieldOnce { v: v, done: false } }
+
+struct Noisy { id: i64 }
+impl Drop for Noisy { fn drop(&mut self) { println!("drop {}", self.id); } }
+
+fn block_on<F: Future>(f: F) -> F::Output {
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(&w);
+    let mut f: F = f;
+    loop {
+        let p = unsafe { Pin::new_unchecked(&mut f) };
+        match p.poll(&mut cx) { Poll::Ready(v) => return v, Poll::Pending => {} }
+    }
+}
+fn poll_n<F: Future>(f: &mut F, n: i64) -> bool {
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(&w);
+    let mut i = 0;
+    while i < n {
+        let p = unsafe { Pin::new_unchecked(&mut *f) };
+        match p.poll(&mut cx) { Poll::Ready(_) => return true, Poll::Pending => {} }
+        i = i + 1;
+    }
+    false
+}
+fn mk(id: i64) -> Noisy { Noisy { id: id } }
+struct H { id: i64, n: Noisy }
+impl H { async fn by_val(self) -> i64 { println!("body start"); y(0).await; println!("body end"); self.id } }
+async fn under(_: Noisy) { println!("under body"); y(0).await; println!("under end"); }
+async fn tup((a, _): (Noisy, Noisy)) -> i64 { println!("tup body"); y(0).await; println!("tup end"); a.id }
+async fn tup2((a, _b): (Noisy, Noisy)) -> i64 { println!("tup2 body"); y(0).await; println!("tup2 end"); a.id }
+async fn st(H { id, .. }: H) -> i64 { println!("st body"); y(0).await; println!("st end"); id }
+async fn under_named(_x: Noisy) { println!("un body"); y(0).await; println!("un end"); }
+fn main() {
+  println!("== by_val");
+  let f = H { id: 1, n: mk(10) }.by_val(); println!("created"); println!("r {}", block_on(f));
+  println!("== under");
+  let f = under(mk(20)); println!("created"); block_on(f);
+  println!("== tup");
+  let f = tup((mk(30), mk(31))); println!("created"); println!("r {}", block_on(f));
+  println!("== tup2");
+  let f = tup2((mk(40), mk(41))); println!("created"); println!("r {}", block_on(f));
+  println!("== st");
+  let f = st(H { id: 5, n: mk(50) }); println!("created"); println!("r {}", block_on(f));
+  println!("== un");
+  let f = under_named(mk(60)); println!("created"); block_on(f);
+  println!("== cancel tup");
+  { let mut f = tup((mk(70), mk(71))); poll_n(&mut f, 1); println!("dropping"); }
+  println!("== cancel unpolled under");
+  { let f = under(mk(80)); println!("dropping"); }
+  main2();
+}
+async fn perm((_p, x): (Noisy, i64)) -> i64 { println!("perm body"); y(0).await; println!("perm end"); x }
+fn main2() {
+  println!("== perm"); let f = perm((mk(90), 3)); println!("created"); println!("r {}", block_on(f));
+  println!("== closure");
+  let c = async |(a, _b): (Noisy, Noisy)| -> i64 { y(0).await; a.id };
+  let f = c((mk(5), mk(6))); println!("created"); println!("r {}", block_on(f));
+}
