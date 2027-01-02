@@ -1,0 +1,13 @@
+plain 42
+woke 7
+nap 7
+woke 1
+woke 2
+woke 3
+sum 6
+timed out true
+signalled from another thread
+task signalled 5
+blocking sleeps 0 0
+woke 9
+nested 9
