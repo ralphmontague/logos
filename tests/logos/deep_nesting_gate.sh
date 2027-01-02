@@ -14,7 +14,11 @@
 #      diagnostic, from the parser (parentheses, calls, unary minus, blocks) or from
 #      sema (a left-deep `1 + 1 + .. + 1`, which the parser reads in a loop);
 #   2. a depth the old compiler could not reach compiles: the instrument is a compiler
-#      that works, not one that fails every way the gate wants.
+#      that works, not one that fails every way the gate wants;
+#   3. nesting costs memory linearly: `if` nested 8000 deep compiles in under 1.5 GB of
+#      resident memory (measured 0.6 GB; before series nest-depth 6.4 GB, because each
+#      level's branch join copied the move state of every frame below it, and 20000
+#      levels took 38 GB).
 set -u
 LOGOSC=$1
 T=$(mktemp -d)
@@ -31,6 +35,7 @@ body = {
     'unary':  lambda: '- ' * n + '1',
     'block':  lambda: '{ ' * n + '0' + ' }' * n,
     'lchain': lambda: ' + '.join(['1'] * n),
+    'ifs':    lambda: 'if true { ' * n + '0' + ' } else { 1 }' * n,
 }[k]()
 print('package deep;\nfn id(x: i32) -> i32 { x }\nfn main() -> i32 { return ' + body + '; }')
 PY
@@ -57,6 +62,21 @@ for spec in "paren 3000" "call 3000" "unary 3000" "block 3000" "lchain 5000"; do
         head -c 400 "$T/ok_$1.err"; fail=1
     fi
 done
+
+prog ifs 8000 > "$T/ifs.logos"
+rss=$(python3 - "$LOGOSC" "$T/ifs.logos" "$T/ifs.o" "$T/ifs.err" <<'PY'
+import resource, subprocess, sys
+with open(sys.argv[4], 'w') as err:
+    rc = subprocess.call([sys.argv[1], sys.argv[2], '-o', sys.argv[3]], stdout=err, stderr=err)
+print(rc, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024)
+PY
+)
+set -- $rss
+if [ "$1" != 0 ]; then
+    echo "FAIL: ifs x8000 does not compile (exit $1)"; head -c 400 "$T/ifs.err"; fail=1
+elif [ "$2" -gt 1536 ]; then
+    echo "FAIL: ifs x8000 took $2 MB resident (want under 1536: nesting must cost memory linearly)"; fail=1
+fi
 
 [ $fail -eq 0 ] && echo "deep_nesting_gate: OK"
 exit $fail   # lint:exit-ok — fail is 0 or 1

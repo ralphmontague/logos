@@ -5381,6 +5381,13 @@ private:
         std::vector<std::string> upvar_premoved;
     };
     std::vector<Frame> scope_;
+    // The indexes of scope_'s frames whose cond_move_static_moves is not empty, so a branch
+    // join snapshots and restores those frames only: a snapshot of every frame made `if`
+    // nested N deep cost N² in time and memory (each level's join copied the N frames
+    // below it). Kept by note_static_move, JoinBuilder::statics_set_, pop_scope and
+    // clear_scopes_.
+    std::set<size_t> static_move_frames_;
+    void clear_scopes_() { scope_.clear(); static_move_frames_.clear(); }
     // #118 — hidden `let mut __df_N: bool = true;` statements waiting to be
     // spliced into the block of the frame whose local they guard. The move
     // that needs a flag is discovered at a BRANCH MERGE, arbitrarily deep
@@ -5698,6 +5705,7 @@ private:
                     it = shadow_is_path_of(*it, name) ? moved_vars_.erase(it) : std::next(it);
             auto shadow_ren = std::move(scope_.back().shadow_outer_renames);
             auto premoved = std::move(scope_.back().upvar_premoved);
+            static_move_frames_.erase(scope_.size() - 1);
             scope_.pop_back();
             moved_vars_.insert(premoved.begin(), premoved.end());
             for (auto it = shadow_ren.rbegin(); it != shadow_ren.rend(); ++it) {
@@ -5878,6 +5886,7 @@ private:
         for (size_t i = scope_.size(); i-- > 0; ) {
             if (scope_[i].vars.count(root)) {
                 scope_[i].cond_move_static_moves.insert(name);
+                static_move_frames_.insert(i);
                 return;
             }
             if (scope_[i].closure_boundary) return;
@@ -6130,17 +6139,41 @@ private:
         // and the join keeps those of the branches that reach it. A branch that returns takes its own with it
         // (an `if let Some(d) = s { eat(d); }` in it proved `s.#1.0` moved on ITS paths, and the frame's other
         // exits skipped the payload; rustc's drop elaboration has the paths that reach each exit only).
-        std::vector<std::set<std::string>> statics_pre, statics_post;
-        void statics_set_(const std::vector<std::set<std::string>>& v) {
-            for (size_t i = 0; i < v.size() && i < s.scope_.size(); ++i) s.scope_[i].cond_move_static_moves = v[i];
+        // Sparse, by frame index: only the frames below `depth` with moves (s.static_move_frames_); a frame
+        // absent from a map has none.
+        using Statics = std::map<size_t, std::set<std::string>>;
+        Statics statics_pre, statics_post;
+        size_t depth = 0;
+        bool snapped = false;
+        template <class F> void each_static_frame_(size_t below, F&& f) {
+            for (size_t i : s.static_move_frames_) {
+                if (i >= below || i >= s.scope_.size()) break;
+                f(i, s.scope_[i].cond_move_static_moves);
+            }
+        }
+        void statics_set_(const Statics& v) {
+            std::vector<size_t> clear;
+            each_static_frame_(depth, [&](size_t i, const std::set<std::string>&) {
+                if (!v.count(i)) clear.push_back(i);
+            });
+            for (size_t i : clear) { s.scope_[i].cond_move_static_moves.clear(); s.static_move_frames_.erase(i); }
+            for (auto& [i, m] : v) {
+                if (i >= s.scope_.size()) break;
+                s.scope_[i].cond_move_static_moves = m;
+                if (m.empty()) s.static_move_frames_.erase(i); else s.static_move_frames_.insert(i);
+            }
+        }
+        void statics_begin_() {
+            if (!snapped) {
+                snapped = true;
+                depth = s.scope_.size();
+                each_static_frame_(depth, [&](size_t i, const std::set<std::string>& m) { statics_pre[i] = m; });
+            } else statics_set_(statics_pre);
         }
         void begin() {
             s.moved_vars_ = pre;
             mark = s.flag_clear_log_.size();
-            if (statics_pre.empty()) {
-                for (auto& f : s.scope_) statics_pre.push_back(f.cond_move_static_moves);
-                statics_post.assign(statics_pre.size(), {});
-            } else statics_set_(statics_pre);
+            statics_begin_();
         }
         // `exit_of`: the arm value whose terminator names the loop left, when `val` is not given yet.
         void end(std::vector<lir_view::StmtRef>* blk, lir::LExprPtr* val, BranchExit ex,
@@ -6148,9 +6181,9 @@ private:
             const size_t floor = ex == BranchExit::LeavesLoop
                 ? s.loop_exit_floor_(blk, val ? val : exit_of) : SIZE_MAX;
             if (ex != BranchExit::Returns)
-                for (size_t i = 0; i < statics_post.size() && i < s.scope_.size() && i < floor; ++i)
-                    statics_post[i].insert(s.scope_[i].cond_move_static_moves.begin(),
-                                           s.scope_[i].cond_move_static_moves.end());
+                each_static_frame_(std::min(depth, floor), [&](size_t i, const std::set<std::string>& m) {
+                    statics_post[i].insert(m.begin(), m.end());
+                });
             if (ex != BranchExit::Returns)
                 reaching.push_back({blk, val, s.moved_vars_, mark, s.flag_clear_log_.size(), floor});
             if (ex == BranchExit::FallsThrough) {
@@ -6164,15 +6197,12 @@ private:
             reaching.push_back({blk, nullptr, pre, m, m});
             any_falls_through = true;
             post.insert(pre.begin(), pre.end());
-            if (statics_pre.empty()) {
-                for (auto& f : s.scope_) statics_pre.push_back(f.cond_move_static_moves);
-                statics_post.assign(statics_pre.size(), {});
-            } else statics_set_(statics_pre);
-            for (size_t i = 0; i < statics_post.size(); ++i) statics_post[i].insert(statics_pre[i].begin(), statics_pre[i].end());
+            statics_begin_();
+            for (auto& [i, v] : statics_pre) statics_post[i].insert(v.begin(), v.end());
         }
         void merge() {
             s.moved_vars_ = any_falls_through ? post : pre;
-            if (!statics_pre.empty()) statics_set_(reaching.empty() ? statics_pre : statics_post);
+            if (snapped && depth) statics_set_(reaching.empty() ? statics_pre : statics_post);
         }
         void elaborate() { s.elaborate_cond_moves(pre, reaching); }
         void finish() { merge(); elaborate(); }

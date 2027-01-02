@@ -60,9 +60,23 @@ on what sema accepted; at sema's limit (about 14000 terms) the program compiles 
   heap a level costs and raise the depth a budget admits.
 - The parse's own cost, independent of this change: the memo tables are filled per rule per source byte (6% of a
   parse), and every token's text is interned as an arena string.
-- `peg_gen_logos`, the Logos backend, still generates recursive parsers.
-- Nested `if` expressions cost memory quadratically in logosc (20000 levels: 38 GB, 156 s); not a stack matter,
-  found by the gate's probes.
+- `peg_gen_logos`, the Logos backend, still generates recursive parsers. Deferred by the user until async
+  (ADR 0069) is done: its rules are to become `async fn`s whose recursion is boxed, the Logos counterpart of D1.
+
+## Follow-up: nesting that costs memory quadratically (series nest-depth)
+
+The gate's probes found nested `if` expressions costing logosc memory and time quadratically (8000 levels:
+6.4 GB, 5.6 s; 20000 levels: 38 GB, 156 s), not a stack matter. Two causes, both in sema:
+
+- Each branch join (`JoinBuilder`) snapshotted `cond_move_static_moves` of every scope frame, and the joins of
+  the levels above were alive at once: N joins of N frames each. The snapshot is now sparse: sema keeps the
+  indexes of the frames whose set is not empty (`static_move_frames_`), and a join saves and restores those.
+- `retype_aggregate_lit_to` runs at every coercion site and walked the whole chain of `if`/`match`/block
+  wrappers below the expression before a literal arm refused a target that was not a tuple, array or enum. It
+  now answers such a target before the walk.
+
+After: 8000 levels 0.6 GB, 1.2 s; 20000 levels 1.1 GB, 3.5 s. The gate compiles 8000 levels under 1.5 GB of
+resident memory.
 
 ## Tests
 
@@ -71,4 +85,4 @@ on what sema accepted; at sema's limit (about 14000 terms) the program compiles 
 alternative is tried; a deep memoized fold), `peg_gen_cpp_value` (the same for value mode),
 `logos_00_deep_nesting` (`tests/logos/deep_nesting_gate.sh`: 100000 levels of parentheses, calls, unary minus,
 blocks and a left-deep sum each give an error exit and the diagnostic, never a signal; 3000 to 5000 levels of
-each compile).
+each compile; `if` nested 8000 deep compiles in under 1.5 GB).

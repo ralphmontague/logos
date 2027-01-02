@@ -21263,6 +21263,15 @@ bool SemaChecker::aggregate_slot_needs_unsize(TypeRef at, TypeRef tgt) {
 
 bool SemaChecker::retype_aggregate_lit_to(lir_view::ExprRef er, TypeRef target) {
     if (!er || !target) return false;
+    // Only a tuple, array or enum target can stamp a literal (the LITERAL arms below
+    // refuse every other kind), and a wrapper hands its own target down unchanged: any
+    // other target is answered here, before the wrappers are walked. Every coercion
+    // site calls this, so a walk that cannot succeed made `if` nested N deep cost N²
+    // (each level's arm coercion walked the whole chain below it).
+    switch (TypeRef(target).kind()) {
+    case LogosType::Kind::Tuple: case LogosType::Kind::Array: case LogosType::Kind::Enum: break;
+    default: return false;
+    }
     TypeRef et(er.type(cur_prog_->type_pool.impl()));
     if (!et) return false;
     // ── the WRAPPERS: the literal is a sub-expression, retype it where it is ──
