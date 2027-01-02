@@ -1,0 +1,7 @@
+// ADR 0069 R6: an Rc read after the await is held across it.
+package async_send_rc_read_after;
+use logos.lang.rc;
+async fn tick() {}
+fn need_send<T: Send>(_t: &T) {}
+async fn f() -> i32 { let r = Rc::new(1); tick().await; *r }
+fn main() -> i32 { need_send(&f()); 0 }

@@ -3796,7 +3796,7 @@ static lc::TypeRef mp_adopt_(lc::TypeRef t) {
     if (!t) return t;
     lc::LogosTypeBuilder b = t.to_builder();
     for (lc::TypeRef* r : {&b.pointee, &b.elem, &b.assoc_base, &b.closure_ret}) *r = mp_adopt_(*r);
-    for (auto* v : {&b.type_args, &b.tuple_elems, &b.closure_params, &b.closure_captures, &b.gat_args})
+    for (auto* v : {&b.type_args, &b.tuple_elems, &b.closure_params, &b.closure_captures, &b.closure_interior, &b.gat_args})
         for (auto& r : *v) r = mp_adopt_(r);
     return g_mp_pool.alloc(std::move(b));
 }

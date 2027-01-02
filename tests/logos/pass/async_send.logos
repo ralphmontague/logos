@@ -1,0 +1,42 @@
+// ADR 0069 R6: a future is Send when its captures and the values it holds live across an await
+// point are (rustc's coroutine witness). Each future here is Send; rustc 1.100.1 agrees on all but
+// `dropped_before`, which it refuses because `r` was borrowed (DIVERGENCES async.send-moved-borrowed).
+package async_send;
+use logos.std.fmt;
+use logos.lang.rc;
+async fn tick() {}
+fn need_send<T: Send>(_t: &T) {}
+// nothing held across the await is !Send
+async fn plain() -> i32 { let x = 5; tick().await; x }
+// an Rc moved out before the await, never borrowed
+fn eat(_r: Rc<i32>) {}
+async fn moved_before() { let r = Rc::new(2); eat(r); tick().await; }
+// an Rc borrowed, then dropped before the await
+async fn dropped_before() -> i32 { let r = Rc::new(1); let v = *r; drop(r); tick().await; v }
+// an Rc in a block that ends before the await
+async fn scoped() -> i32 { let v = { let r = Rc::new(3); *r }; tick().await; v }
+// a raw pointer read before the await only: no drop glue, dead at the await
+async fn ptr_before() -> i32 { let x = 5; let q = &x as *const i32; let v = unsafe { *q }; tick().await; v }
+// generic: the T held across the await is Send at each instance here
+async fn hold<T>(t: T) -> T { tick().await; t }
+// awaiting a Send future
+async fn outer() -> i32 { plain().await + scoped().await }
+fn rpit() -> impl Future<Output = i32> + Send { async { let x = 1i32; tick().await; x } }
+trait Svc { fn call(&self) -> impl Future<Output = i32> + Send; }
+struct B;
+impl Svc for B { async fn call(&self) -> i32 { tick().await; 3 } }
+fn main() -> i32 {
+    need_send(&plain());
+    need_send(&moved_before());
+    need_send(&dropped_before());
+    need_send(&scoped());
+    need_send(&ptr_before());
+    need_send(&hold(5i32));
+    need_send(&hold(String::from("s")));
+    need_send(&outer());
+    need_send(&async { let x = 1; tick().await; x });
+    need_send(&rpit());
+    need_send(&B.call());
+    println!("send");
+    0
+}

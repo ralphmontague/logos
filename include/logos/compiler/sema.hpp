@@ -571,6 +571,8 @@ public:
     // erased `dyn Fn` both read empty; `closure_literal_id() != 0` is what
     // separates them, and every consumer must ask that first.
     std::vector<TypeRef> closure_captures() const noexcept;
+    // ADR 0069 R6: an async body's values live across an await point (CLOSURE_INTERIOR).
+    std::vector<TypeRef> closure_interior() const noexcept;
     std::vector<TypeRef> gat_args()       const noexcept;
     std::vector<std::string> lifetime_args() const noexcept;
 
@@ -768,6 +770,8 @@ struct LogosTypeBuilder {
     // ADR 0029 S2 — the captures of the LITERAL this type belongs to. See
     // TypeRef::closure_captures().
     std::vector<TypeRef> closure_captures;
+    // ADR 0069 R6 — an async body's interior. See TypeRef::closure_interior().
+    std::vector<TypeRef> closure_interior;
 
     // UnsizedDyn — `dyn Trait`
     std::string trait_name;

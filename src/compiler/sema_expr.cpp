@@ -3160,7 +3160,9 @@ lir::LExprPtr SemaChecker::lower_expr_inner(TinyMapView expr) {
         return builder().call(symbol_of_(*fi),
                               {}, std::move(args), rt);
     }
-    case la::CALL:         return lower_call(expr);
+    case la::CALL:
+        if (!coro_bodies_.empty() && is_coro_suspend_call_(expr)) note_coro_suspend_();
+        return lower_call(expr);
     case la::GENERIC_CALL:
         if (auto lts = written_lifetime_args_(expr); !lts.empty()) return lower_with_written_regions_(expr, lts);
         return lower_generic_call(expr);
@@ -23669,6 +23671,14 @@ std::vector<ClosureLit>& closure_literals_() { static std::vector<ClosureLit> v;
 std::mutex& closure_literals_mu_() { static std::mutex m; return m; }
 }
 
+// ADR 0069 R6: the HIR's await point is a call of the lang fn `coroutine_suspend`, named by its path.
+bool SemaChecker::is_coro_suspend_call_(TinyMapView call) {
+    if (!call.has_key(la::RES)) return false;
+    const LangItem* li = lang_item("coroutine_suspend");
+    if (!li) return false;
+    return str_of(call.get(la::RES.code)) == "fn:" + (li->package.empty() ? li->name : li->package + "::" + li->name);
+}
+
 lir::LExprPtr SemaChecker::lower_closure_expr(TinyMapView node) {
     std::string closure_id = "__closure_" + std::to_string(closure_counter_++);
     if (!node.is_null()) {
@@ -24017,6 +24027,16 @@ lir::LExprPtr SemaChecker::lower_closure_expr(TinyMapView node) {
     const size_t closure_frame = scope_.size();   // the frame adopt_upvar_ copies upvars into
     push_closure_scope();
     if (is_async_closure) async_closure_frames_.push_back(closure_frame);
+    // ADR 0069 R6: an async body records its await points' live bindings (note_coro_suspend_).
+    const bool coro_body = is_async_closure_body || hir_origin_(node) == hir::Origin::AsyncBlock ||
+                           hir_origin_(node) == hir::Origin::AsyncFn;
+    const size_t coro_depth = coro_bodies_.size();
+    if (coro_body) coro_bodies_.push_back({closure_frame, {}});
+    struct CoroGuard {
+        SemaChecker& s; size_t d;
+        ~CoroGuard() { while (s.coro_bodies_.size() > d) s.coro_bodies_.pop_back(); }
+    } coro_guard{*this, coro_depth};
+    std::vector<TypeRef> coro_interior;
     for (auto& p : params) {
         // Skip mut-bind synths: the user name is defined mutable below; defining
         // the synth too would give move-type params double drop glue.
@@ -24169,6 +24189,7 @@ lir::LExprPtr SemaChecker::lower_closure_expr(TinyMapView node) {
     ret_type_ = saved_ret;
     inside_unsafe_ = saved_unsafe;
     closure_returns_ = saved_closure_returns;
+    if (coro_body && coro_bodies_.size() > coro_depth) coro_interior = finish_coro_body_();
     pop_scope();
     if (is_async_closure) async_closure_frames_.pop_back();
     // §7.1: which outer vars did the body itself move?
@@ -25230,7 +25251,8 @@ lir::LExprPtr SemaChecker::lower_closure_expr(TinyMapView node) {
       : closure_kind_value == 1 ? TypeRef::FnFamily::FnMut
                                 : TypeRef::FnFamily::Fn,
         closure_literal_identity(emit_pkg_(), closure_id),
-        literal_captures, closure_def_path_(), closure_parent_args_(), is_async_closure, async_lending);
+        literal_captures, closure_def_path_(), closure_parent_args_(), is_async_closure, async_lending,
+        std::move(coro_interior));
     // A lending async closure is called through `&self` / `&mut self` (its future borrows the
     // environment): one whose body also moves a capture out needs a by-move future of its own
     // (rustc's `AsyncFnOnce::CallOnceFuture`), which is not built.

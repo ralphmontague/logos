@@ -290,11 +290,16 @@ TypeRef Mono::subst_type(TypeRef tv, const SubstMap& s) noexcept {
         // a closure literal in a generic fn has a signature free of the
         // generic's vars far more often than it has an env free of them. See
         // the twin arm in sema.cpp's subst_type_sema.
-        std::vector<TypeRef> new_caps;
+        std::vector<TypeRef> new_caps, new_interior;
         for (auto c : tv.closure_captures()) {
             TypeRef nc = subst_type(c, s);
             changed |= (nc != c);
             new_caps.push_back(nc);
+        }
+        for (auto c : tv.closure_interior()) {   // ADR 0069 R6: as the captures
+            TypeRef nc = subst_type(c, s);
+            changed |= (nc != c);
+            new_interior.push_back(nc);
         }
         // ADR 0053 N5: a literal's type is generic over its parent's parameters.
         std::vector<TypeRef> new_args;
@@ -310,6 +315,7 @@ TypeRef Mono::subst_type(TypeRef tv, const SubstMap& s) noexcept {
         nt.closure_ret    = new_ret;
         if (tv.kind() == LogosType::Kind::Closure) {
             nt.closure_captures = std::move(new_caps);
+            nt.closure_interior = std::move(new_interior);
             nt.type_args = std::move(new_args);
         }
         return out_.type_pool.alloc(std::move(nt));

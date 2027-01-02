@@ -32,10 +32,17 @@ using Kind = LogosType::Kind;
 void SemaChecker::check_deferred_opaque_auto_() {
     auto pending = std::move(deferred_opaque_auto_);
     deferred_opaque_auto_.clear();
+    std::set<std::pair<const uint8_t*, std::string>> judged;   // the probe and the check ask alike
     for (auto& d : pending) {
+        if (!judged.insert({d.opaque.addr(), d.trait}).second) continue;
         StrSet visited;
         TypeRef h = reveal_opaque_(d.opaque);
+        last_await_offender_ = nullptr;
         if (!h || is_auto_trait_satisfied(h, d.trait, visited)) continue;
+        if (last_await_offender_)   // ADR 0069 R6: say which value the future holds across an await
+            d.diag.message = std::format("type '{}' does not satisfy auto trait '{}': the future holds a value of "
+                                         "type '{}' across an await point, and that type is not {}",
+                                         type_display(d.opaque), d.trait, type_display(last_await_offender_), d.trait);
         result_.diags.push_back(std::move(d.diag));
     }
 }
@@ -56,6 +63,11 @@ bool SemaChecker::is_auto_trait_satisfied(
 
     // Cycle guard — prevents infinite recursion on recursive types.
     auto cycle_key = type_str(tv) + "::" + std::to_string(auto_trait_id.v);
+    // Closure literals of one signature print alike (every async body is `|ResumeTy| -> R`), and so
+    // does any type holding one (`AsyncBlock<|ResumeTy| -> ()>`): such a type's key is its interned
+    // identity too, or a second body reads as a cycle and passes.
+    if (cycle_key.find('|') != std::string::npos)
+        cycle_key += "@" + std::to_string(reinterpret_cast<uintptr_t>(tv.addr()));
     if (visited.count(cycle_key)) return true;
     visited.insert(cycle_key);
     // ADR 0030 S9b row 2: the impl of this auto trait for `ty` by the owner's
@@ -199,7 +211,10 @@ bool SemaChecker::is_auto_trait_satisfied(
         // ADR 0041 D3: an opaque type's auto traits are its hidden type's (Rust leaks them).
         if (is_opaque_(tv)) {
             if (TypeRef h = reveal_opaque_(tv)) return is_auto_trait_satisfied(h, trait_name, visited);
-            if (!bounds_probe_)
+            // The type sweep's probe is the check itself when it passes (check_type_bounds): an opaque
+            // type whose hidden type is not known yet is judged later from there too (an impl's
+            // `async fn` at a trait's `-> impl Future + Send`, ADR 0069 R6). A quiet probe is not.
+            if (!bounds_probe_ || bounds_probe_commits_)
                 deferred_opaque_auto_.push_back({tv, std::string(trait_name),
                     Diag{Diag::Level::Error, ctx_,
                          std::format("type '{}' does not satisfy auto trait '{}': its hidden type does not",
@@ -352,6 +367,13 @@ bool SemaChecker::is_auto_trait_satisfied(
         if (!tv.closure_literal_id()) return false;
         for (auto e : tv.closure_captures())
             if (!is_auto_trait_satisfied(e, trait_name, visited)) return false;
+        // ADR 0069 R6: an async body's values live across an await point are held by its future
+        // as its captures are (rustc's coroutine witness).
+        for (auto e : tv.closure_interior())
+            if (!is_auto_trait_satisfied(e, trait_name, visited)) {
+                last_await_offender_ = e;   // the outermost: a caller's await overrides a callee's
+                return false;
+            }
         return true;
     }
 

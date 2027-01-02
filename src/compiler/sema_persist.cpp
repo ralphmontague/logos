@@ -72,7 +72,7 @@ template <class T, class M> struct Fld { const char* name; M T::* ptr; int nk = 
 
 FIELDS(LogosTypeBuilder, F(kind), F(mut_ptr), F(pointee), F(lifetime), F(elem), F(arr_size),
        F(arr_size_var), F(struct_name), F(enum_name), F(pkg_name), F(type_args), F(lifetime_args),
-       F(tuple_elems), F(closure_params), F(closure_ret), F(closure_captures), F(trait_name),
+       F(tuple_elems), F(closure_params), F(closure_ret), F(closure_captures), F(closure_interior), F(trait_name),
        F(type_var_name), F(assoc_base), F(assoc_type_name), F(gat_args), F(const_val));
 FIELDS(TraitBound, F(trait_name), F(canonical_trait), F(identity_trait), F(trait_def), F(type_args),
        F(lifetime_args), F(hrtb_binders), F(assoc_eqs), F(assoc_bounds), F(fn_params), F(fn_ret),

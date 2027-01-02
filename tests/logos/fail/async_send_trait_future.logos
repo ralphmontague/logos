@@ -1,0 +1,9 @@
+// ADR 0069 R6: an impl's async fn meets the trait's `-> impl Future + Send` only with a Send future.
+package async_send_trait_future;
+use logos.lang.rc;
+async fn tick() {}
+fn need_send<T: Send>(_t: &T) {}
+trait Svc { fn call(&self) -> impl Future<Output = i32> + Send; }
+struct A;
+impl Svc for A { async fn call(&self) -> i32 { let r = Rc::new(2); tick().await; *r } }
+fn main() -> i32 { let _ = A.call(); 0 }

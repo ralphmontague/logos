@@ -75,6 +75,11 @@ inline constexpr Key CLOSURE_CAPTURES  {"CLOSURE_CAPTURES", 21}; // Array<RelPtr
 // ADR 0045 R5j: an archive type's index in its archive's type table (LR_TYPES).
 inline constexpr Key TYPE_RID          {"TYPE_RID",        22}; // i64
 
+// Closure — ADR 0069 R6: an async body's INTERIOR, the types of the values it holds live across an
+// await point (rustc's coroutine witness). With the captures they decide the future's auto traits.
+// Present only on the type of an async body that holds one.
+inline constexpr Key CLOSURE_INTERIOR  {"CLOSURE_INTERIOR", 23}; // Array<RelPtr<LogosType>>
+
 // A type of another archive (schema CAT_TYPE_IMPORT): its home and its TYPE_RID there.
 namespace type_import {
 inline constexpr Key MODULE            {"MODULE",           0}; // Varchar

@@ -1,0 +1,7 @@
+// ADR 0069 R6: an Rc in scope at the await is held across it: it is dropped after it, read or not.
+package async_send_rc_dropped_after;
+use logos.lang.rc;
+async fn tick() {}
+fn need_send<T: Send>(_t: &T) {}
+async fn f() { let _r = Rc::new(1); tick().await; }
+fn main() -> i32 { need_send(&f()); 0 }

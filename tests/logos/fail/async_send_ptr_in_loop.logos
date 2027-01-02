@@ -1,0 +1,7 @@
+// ADR 0069 R6: a raw pointer read in a loop before the await is read again after it, on the next pass.
+package async_send_ptr_in_loop;
+use logos.lang.rc;
+async fn tick() {}
+fn need_send<T: Send>(_t: &T) {}
+async fn f() -> i32 { let x = 5; let q = &x as *const i32; let mut s = 0; let mut i = 0; loop { if i == 3 { break; } s = s + unsafe { *q }; tick().await; i = i + 1; } s }
+fn main() -> i32 { need_send(&f()); 0 }
