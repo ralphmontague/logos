@@ -68,7 +68,13 @@ TypeRef Mono::subst_type(TypeRef tv, const SubstMap& s) noexcept {
             }
         }
         auto it = s.find(tv.type_var_name());   // transparent: no std::string
-        if (it != s.end()) return it->second;
+        if (it != s.end()) {
+            // A local inference variable's solution (`let r; r = mk();`, LProgram::infer_substs)
+            // is sema's type, which may be an opaque one: it reveals like any other written here.
+            if (std::string_view(tv.type_var_name()).starts_with("?") && it->second && it->second != tv)
+                return subst_type(it->second, SubstMap{});
+            return it->second;
+        }
         // ADR 0041 D4: an opaque type reveals to its hidden type, over its arguments.
         if (std::string_view(tv.struct_name()).starts_with("impl#") && no_reveal_) {
             auto ta = tv.type_args();

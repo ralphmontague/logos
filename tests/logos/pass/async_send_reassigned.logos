@@ -1,0 +1,31 @@
+// ADR 0069 R6: a value is held across an await point when a read follows it before an assignment
+// that every path from the await point runs. A `!Send` local moved out before the await and assigned
+// a new value after it holds nothing across it (rustc 1.100.1 agrees): the assignment counted as a
+// read. An assignment in a branch kills nothing (async_send_reassigned_branch_refused).
+package async_send_reassigned;
+use logos.std.fmt;
+use logos.lang.rc;
+async fn tick() {}
+fn need_send<T: Send>(_t: &T) {}
+fn eat(_r: Rc<i32>) {}
+async fn reassigned() -> i32 { let mut r = Rc::new(2); eat(r); tick().await; r = Rc::new(3); *r }
+async fn ptr_def() -> i32 {
+    let x = 5; let y = 6;
+    let mut q = &x as *const i32;
+    let a = unsafe { *q };
+    tick().await;
+    q = &y as *const i32;
+    a + unsafe { *q }
+}
+async fn in_loop() -> i32 {
+    let mut s = 0; let mut i = 0;
+    while i < 3 { let r = Rc::new(i); s = s + *r; eat(r); tick().await; i = i + 1; }
+    s
+}
+fn main() -> i32 {
+    need_send(&reassigned());
+    need_send(&ptr_def());
+    need_send(&in_loop());
+    println!("send");
+    0
+}

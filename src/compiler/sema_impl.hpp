@@ -5325,14 +5325,14 @@ private:
     const VarInfo* lookup_var_info(std::string_view name) const {
         for (auto it = scope_.rbegin(); it != scope_.rend(); ++it) {
             auto f = it->vars.find(std::string(name));
-            if (f != it->vars.end()) { note_coro_use_(&f->second); return &f->second; }
+            if (f != it->vars.end()) { note_coro_use_(&f->second, name); return &f->second; }
         }
         return nullptr;
     }
     VarInfo* lookup_var_info_mut_(std::string_view name) {
         for (auto it = scope_.rbegin(); it != scope_.rend(); ++it) {
             auto f = it->vars.find(std::string(name));
-            if (f != it->vars.end()) { note_coro_use_(&f->second); return &f->second; }
+            if (f != it->vars.end()) { note_coro_use_(&f->second, name); return &f->second; }
         }
         return nullptr;
     }
@@ -5346,19 +5346,29 @@ private:
     // binding it finds (a lookup that is no read only makes a value live: the safe direction), every
     // frame its opening, every await point its place; the verdict is taken when the body is done.
     struct CoroCand { const VarInfo* vi; TypeRef type; bool held; uint64_t loop_tick; };
-    struct CoroSuspend { uint64_t tick; std::vector<CoroCand> cands; };
+    struct CoroSuspend { uint64_t tick; std::vector<CoroCand> cands; std::vector<uint64_t> frames; };
     struct CoroBody { size_t boundary; std::vector<CoroSuspend> suspends; };
     std::vector<CoroBody> coro_bodies_;
     mutable uint64_t coro_tick_ = 0;
-    mutable std::unordered_map<const VarInfo*, uint64_t> coro_last_use_;
-    void note_coro_use_(const VarInfo* vi) const {
-        if (!coro_bodies_.empty()) coro_last_use_[vi] = ++coro_tick_;
+    // A binding's reads and whole assignments, in lowering order: a read stamps a use; `x = e` a
+    // definition, in the frame it stands in (the frame's open tick names it).
+    struct CoroEvent { uint64_t tick; bool def; size_t depth; uint64_t frame; };
+    mutable std::unordered_map<const VarInfo*, std::vector<CoroEvent>> coro_events_;
+    std::string_view coro_no_stamp_;   // the name an assignment writes: its lookups are no reads
+    void note_coro_use_(const VarInfo* vi, std::string_view name) const {
+        if (!coro_bodies_.empty() && (coro_no_stamp_.empty() || name != coro_no_stamp_))
+            coro_events_[vi].push_back({++coro_tick_, false, 0, 0});
+    }
+    void note_coro_def_(const VarInfo* vi) const {
+        if (!coro_bodies_.empty() && vi && !scope_.empty())
+            coro_events_[vi].push_back({++coro_tick_, true, scope_.size() - 1, scope_.back().open_tick});
     }
     // At `coroutine_suspend(..)`, the await point: the body's bindings in scope, and for each whether it
     // is held regardless of reads (drop glue, not definitely moved) and the loop it may be read again in.
     void note_coro_suspend_() {
         CoroBody& b = coro_bodies_.back();
-        CoroSuspend s{++coro_tick_, {}};
+        CoroSuspend s{++coro_tick_, {}, {}};
+        for (const auto& f : scope_) s.frames.push_back(f.open_tick);
         for (size_t i = b.boundary + 1; i < scope_.size(); ++i) {
             uint64_t loop_tick = 0;   // the outermost loop body opened inside this binding's frame
             for (size_t j = i + 1; j < scope_.size(); ++j)
@@ -5376,22 +5386,34 @@ private:
     }
     // The HIR's await point: a call of the lang fn `coroutine_suspend`, named by its path.
     bool is_coro_suspend_call_(writ::TinyMapView call);
-    // The body is done: the interior, each type once, in the order first held.
+    // The body is done: the interior, each type once, in the order first held. A binding not held is
+    // live across an await point when a read follows it before an assignment that every path from the
+    // await point runs (one in a frame the await point stands in): `r = Rc::new(3)` after the await of
+    // a moved-out `r` is a new value, not one held across it. An assignment in a branch kills nothing.
     std::vector<TypeRef> finish_coro_body_() {
         std::vector<TypeRef> out;
         CoroBody b = std::move(coro_bodies_.back());
         coro_bodies_.pop_back();
+        auto read_after = [&](const CoroSuspend& s, const std::vector<CoroEvent>* evs, uint64_t from) {
+            if (!evs) return false;
+            for (auto& e : *evs) {
+                if (e.tick <= from) continue;
+                if (!e.def) return true;
+                if (e.depth < s.frames.size() && s.frames[e.depth] == e.frame) return false;
+            }
+            return false;
+        };
         for (auto& s : b.suspends)
             for (auto& c : s.cands) {
-                auto u = coro_last_use_.find(c.vi);
-                const uint64_t last = u == coro_last_use_.end() ? 0 : u->second;
-                const bool live = c.held || last > s.tick || (c.loop_tick && last > c.loop_tick);
+                auto u = coro_events_.find(c.vi);
+                const std::vector<CoroEvent>* evs = u == coro_events_.end() ? nullptr : &u->second;
+                const bool live = c.held || read_after(s, evs, s.tick) || (c.loop_tick && read_after(s, evs, c.loop_tick));
                 if (!live) continue;
                 bool seen = false;
                 for (auto o : out) if (o == c.type) { seen = true; break; }
                 if (!seen) out.push_back(c.type);
             }
-        if (coro_bodies_.empty()) coro_last_use_.clear();
+        if (coro_bodies_.empty()) coro_events_.clear();
         return out;
     }
     struct Frame {
@@ -6959,7 +6981,7 @@ private:
     TypeRef lookup(std::string_view name) const {
         for (auto it = scope_.rbegin(); it != scope_.rend(); ++it) {
             auto f = it->vars.find(std::string(name));
-            if (f != it->vars.end()) { note_coro_use_(&f->second); return f->second.type; }
+            if (f != it->vars.end()) { note_coro_use_(&f->second, name); return f->second.type; }
         }
         // G156-1: package-scoped const — resolve current-package first.
         std::string ck = resolve_const_key(name);
@@ -6972,7 +6994,7 @@ private:
 
     bool is_local_binding_(std::string_view name) const {
         for (auto it = scope_.rbegin(); it != scope_.rend(); ++it)
-            if (auto f = it->vars.find(std::string(name)); f != it->vars.end()) { note_coro_use_(&f->second); return true; }
+            if (auto f = it->vars.find(std::string(name)); f != it->vars.end()) { note_coro_use_(&f->second, name); return true; }
         return false;
     }
 
@@ -6984,7 +7006,7 @@ private:
     uint32_t lookup_slot(std::string_view name) const {
         for (auto it = scope_.rbegin(); it != scope_.rend(); ++it) {
             auto f = it->vars.find(std::string(name));
-            if (f != it->vars.end()) { note_coro_use_(&f->second); return f->second.slot; }
+            if (f != it->vars.end()) { note_coro_use_(&f->second, name); return f->second.slot; }
         }
         return NO_SLOT;
     }
@@ -12502,6 +12524,41 @@ private:
     // argument for a formal bounded `T: Iterator<Item = X>` (rustc infers the
     // `{integer}` from the obligation); consumed by the range lowering.
     TypeRef range_item_hint_ = nullptr;
+    // ADR 0069: the `Output` an async block's future is expected to have (a formal `F: Future<Output =
+    // T>`, an `impl Future<Output = T>` return): its body's return type when it names none, as
+    // rustc's expectation. Set for the async block's `AsyncBlock::new(closure)`; its closure takes it.
+    TypeRef async_out_hint_ = nullptr;
+    size_t infer_err_mark_ = 0;   // the errors before this fn body: after one of its own, an open variable is its cascade
+    mutable bool ambiguous_call_reported_ = false;   // resolve_function_call said E0659: the call is an error
+    // An argument that is an async block, at a formal `F: Future<Output = T>`: T, for its body.
+    void async_arg_hint_(writ::TinyMapView arg, const SemaFuncInfo* fi, size_t formal, const SemaSubst& binds);
+    // The `Output = T` a `Future` bound among `bounds` fixes, else null.
+    TypeRef future_output_of_bounds_(const std::vector<TraitBound>& bounds) {
+        const TraitBound fb = lang_trait_bound_("future_trait");
+        if (fb.trait_name.empty()) return nullptr;
+        for (auto& b : bounds) {
+            if (canonical_trait_name(b.trait_name) != canonical_trait_name(fb.trait_name) &&
+                !trait_key_is_lang_item(canonical_trait_name(b.trait_name), "future_trait"))
+                continue;
+            for (auto& [an, aty] : b.assoc_eqs)
+                if (an == "Output" && aty) return aty;
+        }
+        return nullptr;
+    }
+    // The `Output` an expected type fixes for a future: an opaque type's bound (`impl Future<Output =
+    // T>`, this fn's own written return included).
+    TypeRef future_output_of_expected_(TypeRef t) {
+        if (!t) return nullptr;
+        if (TypeRef(t).kind() == LogosType::Kind::TypeVar) {
+            // KEY-IDENTITY: a type variable's name in scope (a parameter, or an opaque type's unique `impl …@fn` name).
+            auto it = current_type_bounds_.find(std::string(TypeRef(t).type_var_name()));
+            return it != current_type_bounds_.end() ? future_output_of_bounds_(it->second) : nullptr;
+        }
+        if (TypeRef(t).kind() == LogosType::Kind::ImplTrait && !own_opaque_prefix_.empty())
+            if (auto od = opaque_defs_.find(own_opaque_prefix_ + "0"); od != opaque_defs_.end())
+                return future_output_of_bounds_(od->second.bounds);
+        return nullptr;
+    }
     // >0 while the arguments of a generic type / turbofish resolve: a bare
     // const item there is a const-generic argument (`B<SIZE>`).
     int generic_arg_depth_ = 0;

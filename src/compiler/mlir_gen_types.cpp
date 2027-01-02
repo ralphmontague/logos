@@ -548,6 +548,10 @@ MLIRGenImpl::Layout MLIRGenImpl::enum_def_layout(const std::string& ename,
     // reaching one number by three routes is how they drift, even when all
     // three routes currently agree.
     auto* te = resolve_tagged_enum(ename, t);
+    // Before pass 1a an enum holding a future answers without the frame (a lower bound), as a
+    // struct holding one does: an enum holding it by value is then deferred too.
+    const bool early_coro = te && coro_early_ && coro_enums_pending_.count(te->name);
+    if (early_coro) coro_early_answered_ = true;
     lay::L payload  = te ? lay::L{ te->payload_bytes, te->payload_align }
                          : lay::L{ 0, 1 };
     lay::L prefixed = te ? lay::L{ te->prefixed_bytes, te->prefixed_align }
@@ -574,7 +578,7 @@ MLIRGenImpl::Layout MLIRGenImpl::enum_def_layout(const std::string& ename,
     }
     auto ans = lay::enum_layout(te != nullptr, te && te->niche.packed,
                                 payload, prefixed, backing);
-    if (layout_ledger_open_)
+    if (layout_ledger_open_ && !early_coro)
         lay::record("layout_of", lay::type_key(epkg, ekey), ans);
     return { ans.layout.size, ans.layout.align };
 }
@@ -1222,6 +1226,77 @@ lir_view::StructView MLIRGenImpl::struct_instance_(TypeRef t) {
     return it == all_struct_defs_.end() ? lir_view::StructView{} : it->second;
 }
 
+// ADR 0069: the deferred enum's payload, now that the futures it holds can be laid out (their bodies
+// generated on demand, the enums it holds finalized first), and its LLVM body.
+void MLIRGenImpl::finalize_coro_enum_(TaggedEnumInfo& info) {
+    if (coro_early_ || coro_enums_busy_.count(info.name)) return;
+    auto dit = coro_enum_decls_.find(info.name);
+    if (dit == coro_enum_decls_.end()) { coro_enums_pending_.erase(info.name); return; }
+    coro_enums_busy_.insert(info.name);
+    lir_view::EnumView ed = dit->second;
+    std::optional<Layout> backing;
+    if (auto bt = ed.backing_type(pool_impl())) backing = lay::backing_layout(TypeRef(bt).kind());
+    auto pl = enum_payload_of(ed, backing);
+    info.payload_bytes  = pl.payload().size;
+    info.payload_align  = pl.payload().align;
+    info.prefixed_bytes = pl.prefixed().size;
+    info.prefixed_align = pl.prefixed().align;
+    classify_enum_niche_(info);
+    coro_enums_busy_.erase(info.name);
+    coro_enums_pending_.erase(info.name);
+    coro_enum_keys_.insert(info.name);
+    set_tagged_enum_body_(info);
+}
+
+// The identified LLVM struct's body of a tagged enum, from its final payload (set once).
+void MLIRGenImpl::set_tagged_enum_body_(TaggedEnumInfo& info) {
+    if (!info.llvm_type) return;
+    auto i32 = builder_.getI32Type();
+    // A payload of ZERO bytes is zero bytes. The floor `pb ? pb : 1`
+    // that used to sit here gave `Option<ConvertError>` (payload = an
+    // EMPTY struct) the body `{i32, [1 x i8]}` = 8 bytes, while
+    // `layout_of` sized the same enum from payload_bytes = 0 and said
+    // 4. Every read stepped 8 and `size_of` / the Vec stride said 4.
+    // Found by verify_layout_engines on the stdlib's own iterators, not
+    // by a failing program.
+    uint64_t pb = info.prefixed ? info.prefixed_bytes : info.payload_bytes;
+    uint64_t pa = info.prefixed ? info.prefixed_align : info.payload_align;
+    if (!pa) pa = 1;
+    uint64_t count = (pb + pa - 1) / pa;  // round up to whole elements
+    auto elem = builder_.getIntegerType((unsigned)(pa * 8));
+    auto payload = mlir::LLVM::LLVMArrayType::get(elem, count);
+    // The primitive representation: one blob holding the union of the
+    // `{ tag, fields... }` variant structs, tag at offset 0.
+    // Phase 3.5: a niche-packed enum has NO disc word — its body is just
+    // the payload (the niche-bearing pointer), so it is pointer-sized.
+    // A null-pointer niche whose never-null word is a whole aligned i64 types that
+    // word `ptr`, not i64: same size and align, but SROA then carries the payload as
+    // a pointer. As an i64, `Option<&T>` crossed every inlined `next()` as a
+    // ptrtoint/inttoptr pair, and `is null` on a ptrtoint of an inbounds address
+    // does not fold — so a slice `for` loop kept a select on its index and was never
+    // counted (bench/parity/byteparse, ir/niche_ptr_word).
+    if (info.niche.packed && info.niche.kind == TaggedEnumInfo::Niche::NullPtr &&
+        pa == 8 && info.niche.null_off % 8 == 0 && info.niche.null_off / 8 < count) {
+        // Up to four words, each its own i64 field (a struct of scalars, which
+        // SplitScalarAggregatePhis splits: `Option<(&T, &U)>` is `{ptr, i64}`); a
+        // longer payload keeps array runs around the pointer.
+        llvm::SmallVector<mlir::Type, 4> body;
+        uint64_t w = info.niche.null_off / 8;
+        auto run = [&](uint64_t n) {
+            if (!n) return;
+            if (count <= 4) for (uint64_t k = 0; k < n; ++k) body.push_back(elem);
+            else body.push_back(mlir::LLVM::LLVMArrayType::get(elem, n));
+        };
+        run(w);
+        body.push_back(ptr_type());
+        run(count - w - 1);
+        (void)info.llvm_type.setBody(body, false);
+    } else if (info.niche.packed || info.prefixed)
+        (void)info.llvm_type.setBody({payload}, false);
+    else
+        (void)info.llvm_type.setBody({i32, payload}, false);
+}
+
 void MLIRGenImpl::register_tagged_enum(lir_view::EnumView ed) {
     // Skip if fully populated already (variants filled in). Stub entries
     // (pre-registered by mlir_gen.cpp's two-pass loop) have empty variants
@@ -1306,8 +1381,8 @@ std::string MLIRGenImpl::enum_drop_key_(TypeRef ty) {
                                            : Mono::enum_instance_name(ty);
 }
 
-const TaggedEnumInfo* MLIRGenImpl::resolve_tagged_enum(const std::string& name,
-                                                        TypeRef type) {
+const TaggedEnumInfo* MLIRGenImpl::resolve_tagged_enum_raw_(const std::string& name,
+                                                            TypeRef type) {
     // QUALIFIED FIRST — a lookup key is not an identity, exactly as in
     // `find_enum_decl` one registry over. The TypeRef carries the package the
     // name was written in; that pair IS the identity. The bare map below is a
@@ -1623,7 +1698,10 @@ void MLIRGenImpl::verify_layout_engines() {
         if (!st) return false;
         if (auto it = frame_memo.find(t); it != frame_memo.end()) return it->second;
         frame_memo[t] = false;   // a cycle is through a pointer, never by value
-        bool r = st.isIdentified() && st.getName().starts_with("logos.coro.frame$");
+        // …or an enum holding one (its body is a blob: finalize_coro_enum_ noted it).
+        bool r = st.isIdentified() && (st.getName().starts_with("logos.coro.frame$") ||
+                                       (st.getName().starts_with("enum.") &&
+                                        coro_enum_keys_.count(st.getName().substr(5).str())));
         if (!r && (!st.isIdentified() || st.isInitialized()))
             for (auto e : st.getBody()) if ((r = holds_frame(e))) break;
         return frame_memo[t] = r;
@@ -1760,6 +1838,7 @@ void MLIRGenImpl::verify_layout_engines() {
             if (!lt) continue;
             truth[key] = Layout{ DL.getTypeAllocSize(lt).getFixedValue(),
                                  DL.getABITypeAlign(lt).value() };
+            if (holds_frame(mt)) coro_keys.insert(key);
             // Ask the TypeRef engine about the same enum, by registry name, so
             // its answer lands in the ledger alongside sema's and mono's and
             // the enum cells of the matrix have a `layout_of` row at all.

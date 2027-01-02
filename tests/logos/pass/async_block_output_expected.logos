@@ -1,0 +1,41 @@
+// ADR 0069: an async block's output is inferred from what its future is expected to be, as rustc's:
+// a formal `F: Future<Output = T>` (of a fn, a method, an associated fn), an `impl Future<Output =
+// T>` return (a trait method's too). The body's literals took their default (`i32`), and
+// `Vec::new()` / `None` stayed unsolved (E0271, E0282).
+package async_block_output_expected;
+use logos.std.fmt;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.pin.Pin;
+use logos.lang.future.Future;
+use logos.mem.boxed;
+
+fn block_on<F: Future>(f: F) -> F::Output {
+    let mut f = f; let w = Waker::noop(); let mut cx = Context::from_waker(&w);
+    loop { match unsafe { Pin::new_unchecked(&mut f) }.poll(&mut cx) { Poll::Ready(v) => { return v; } Poll::Pending => {} } }
+}
+fn want<F: Future<Output = u8>>(f: F) -> u8 { block_on(f) }
+fn want_vec<F: Future<Output = Vec<i64>>>(f: F) -> usize { block_on(f).len() }
+fn want_opt<F: Future<Output = Option<String>>>(f: F) -> bool { block_on(f).is_none() }
+fn want_pair<A: Future<Output = u8>, B: Future<Output = i64>>(a: A, b: B) -> i64 { block_on(a) as i64 + block_on(b) }
+struct R;
+impl R {
+    fn run<F: Future<Output = u8>>(&self, f: F) -> u8 { block_on(f) }
+    fn srun<F: Future<Output = u16>>(f: F) -> u16 { block_on(f) }
+}
+fn mk() -> impl Future<Output = u8> { async move { let x = 4; x } }
+trait Tr { fn m(&self) -> impl Future<Output = u64>; }
+struct A;
+impl Tr for A { fn m(&self) -> impl Future<Output = u64> { async { 1 << 40 } } }
+fn main() {
+    println!("{}", want(async { 200 }));
+    println!("{}", want(async { let g = async { 300 }; let v: i64 = block_on(g); if v > 0 { 201 } else { 1 } }));
+    println!("{}", want_vec(async { Vec::new() }));
+    println!("{}", want_opt(async { None }));
+    println!("{}", want_pair(async { 7 }, async { 1 << 40 }));
+    println!("{}", R.run(async { 202 }));
+    println!("{}", R::srun(async { 60000 }));
+    println!("{}", block_on(mk()));
+    println!("{}", block_on(A.m()));
+    let b: Pin<Box<dyn Future<Output = u8>>> = Box::pin(async { 250 });
+    println!("{}", block_on(b));
+}

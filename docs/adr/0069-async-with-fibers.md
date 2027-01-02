@@ -196,7 +196,8 @@ kernel writes into freed memory.
   - The layout gate: sema's and mono's engines size `AsyncBlock<F>` from its declared fields, codegen
     with the frame; for a future only codegen's answer is checked against `llvm::DataLayout`.
   - Not done yet (R3 follow-ups): an enum or union holding a future by value (`Option<F>` of an async
-    block's future) is refused — codegen lays enums out before it can generate async bodies; every local
+    block's future) is refused — codegen lays enums out before it can generate async bodies (an enum
+    is laid out after them since series async-tails; a union is still refused); every local
     is in the frame, not only those live across an await point, and states do not share storage (rustc
     overlaps them); an async fn's pattern parameters and a by-value `self` are not moved into the body
     whole; a future's size in a const context (sema's and mono's engines) does not count its frame, and
@@ -627,3 +628,43 @@ kernel writes into freed memory.
     async_stash_closed_fd, async_pool_inbox_full, closure_wild_params, large_return_indirect;
     async_frame_stack's leaf now wakes its waker. The epoll engine's fixes were checked with the
     rounds' probes on both engines (the suite runs io_uring).
+- Tails, series async-tails (2027-01-02): what the adversarial series left, taken up.
+  - An enum holding an async body's future by value (`Option<F>`, a `MaybeDone<F>`, `Vec<F>::pop`,
+    nested, through structs and tuples, an async body's local) is no longer refused (R3's follow-up):
+    codegen finds such enums after its first fixpoint (their payload met a frame not laid out yet, or
+    an enum so deferred), leaves their LLVM body unset, and sizes each once the futures' frames are
+    laid out: after pass 1a, or at the first question asked about it after the functions are
+    declared (the futures' bodies generated on demand, the enums it holds first). Before then an
+    answer is a lower bound, as a struct's is; the layout gate leaves these enums, and what holds
+    them, to codegen's answer as it does futures. A union holding a future stays refused.
+  - `let r; r = f();` with `f` returning an opaque type (every async fn's future) was an ICE: the
+    inference variable's solution, sema's opaque type, reached codegen unrevealed; mono now reveals
+    it like any opaque type written in the body.
+  - An async block's output is inferred from what its future is expected to be, as rustc's: a
+    formal `F: Future<Output = T>` of a function, a method or an associated function, an `impl
+    Future<Output = T>` return (a trait method's too). The block's closure takes T as its return
+    type's expectation (literals took `i32`; `Vec::new()` and `None` were E0282).
+  - The Send analysis: a `!Send` local moved out before an await and assigned after it is not held
+    across it (rustc agrees). A binding's reads and whole assignments are noted in lowering order;
+    one is live across an await point when a read follows it before an assignment that every path
+    from the await point runs (one in a frame the await point stands in). An assignment in a branch
+    kills nothing: the old value is read on the other path.
+  - Not async, found by round 3: a type parameter in scope shadows a type of its name in a
+    projection (`fn call<F: Tr>(f: F) -> F::Out` beside a `struct F` read the struct's impl); `ref
+    x: T` as a parameter is a pattern (x is `&T`, the caller passes a `T`), no longer the `&self`
+    shorthand's node typed `&<error>` (the grammar's separate alternative removed).
+  - The `sleep` ambiguity (logos.std.time and logos.std.io.aio both imported) is rustc's E0659 for
+    two glob imports, and stays an error; it now names both packages, and the call in error no longer
+    cascades (its `.await`'s E0790 and E0282: a body that already has an error leaves its open
+    inference variables unreported, rustc's tainted-by-errors rule).
+  - Still open, all false rejections (the safe direction): an awaited result is tied to every
+    argument's borrow, and a generic executor instantiated at a future whose output is a reference
+    is refused inside it. Both need the borrow checker to see the regions an opaque future's
+    `Output` names through its type (a future's type carries none today, and a local carries one set
+    of loans), which is work of its own. A send whose cancellation the kernel completed anyway has
+    sent its bytes (a retry sends them again), as with any completion-based I/O; a descriptor closed
+    behind the API while an operation on it is in flight is not covered by the close count.
+  - Tests: let_deferred_init_opaque, param_ref_binding, tparam_shadows_struct_projection,
+    async_block_output_expected, async_send_reassigned, async_option_future, async_future_in_enum
+    (was fail/async_future_in_enum_refused); fail async_send_reassigned_branch_refused,
+    ambiguous_glob_call_named.

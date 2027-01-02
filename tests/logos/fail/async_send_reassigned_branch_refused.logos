@@ -1,0 +1,13 @@
+// ADR 0069 R6: an assignment after the await point on one path only leaves the old value read on
+// the other: it is held across the await, and `*const i32` is not Send.
+package async_send_reassigned_branch_refused;
+async fn tick() {}
+fn need_send<T: Send>(_t: &T) {}
+async fn ptr_cond(c: bool) -> i32 {
+    let x = 5; let y = 6;
+    let mut q = &x as *const i32;
+    tick().await;
+    if c { q = &y as *const i32; }
+    unsafe { *q }
+}
+fn main() -> i32 { need_send(&ptr_cond(true)); 0 }

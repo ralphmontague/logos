@@ -1825,7 +1825,22 @@ private:
     bool coro_size_deferred_ = false;  // size_const's layout met a frame not laid out yet
 
     // Resolve a tagged enum name from the expression type (handles generic enums).
-    const TaggedEnumInfo* resolve_tagged_enum(const std::string& name, TypeRef type);
+    const TaggedEnumInfo* resolve_tagged_enum(const std::string& name, TypeRef type) {
+        const TaggedEnumInfo* te = resolve_tagged_enum_raw_(name, type);
+        if (te && !coro_enums_pending_.empty() && coro_enums_pending_.count(te->name))
+            finalize_coro_enum_(*const_cast<TaggedEnumInfo*>(te));
+        return te;
+    }
+    const TaggedEnumInfo* resolve_tagged_enum_raw_(const std::string& name, TypeRef type);
+    // ADR 0069: a tagged enum holding an async body's future by value (`Option<F>`, through
+    // structs, tuples and other enums too) is sized once the future's frame is laid out: its
+    // payload and its LLVM body wait for pass 1a, or for the first question asked after it.
+    std::unordered_set<std::string> coro_enums_pending_;
+    std::unordered_set<std::string> coro_enums_busy_;
+    std::unordered_map<std::string, lir_view::EnumView> coro_enum_decls_;
+    std::unordered_set<std::string> coro_enum_keys_;   // every enum deferred so: codegen alone sizes it (the layout gate)
+    void finalize_coro_enum_(TaggedEnumInfo& info);
+    void set_tagged_enum_body_(TaggedEnumInfo& info);
 
     // Build the LLVM struct type for a variant's payload, using the INLINE
     // aggregate type (not the collapsed `ptr`) for struct/tuple payload fields.

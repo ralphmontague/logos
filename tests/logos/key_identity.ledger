@@ -831,7 +831,11 @@ sema_impl.hpp	tait_defs_	D	1	std::string(ret.struct_name())
 sema_decl.cpp	tait_rec_	D	1	std::string(tait_uses[0].struct_name())
 #, ADR 0058 R2: tait_reveal_ reads the hidden type of an alias the item defines by the same key.
 sema_impl.hpp	tait_rec_	D	1	std::string(t.struct_name())
-sema_impl.hpp	current_type_bounds_	D	2	std::string(TypeRef(t).type_var_name())
+# async-tails (ADR 0069): future_output_of_expected_ reads an expected type variable's bounds (a
+#   parameter, or an opaque type's unique name) for an async block's output; resolve_assoc's
+#   substitution lets a type parameter in scope shadow a type of its name (current_type_params_).
+sema_impl.hpp	current_type_bounds_	D	3	std::string(TypeRef(t).type_var_name())
+sema.cpp	current_type_params_	D	1	std::string(TypeRef(subbed_base).type_var_name())
 #, ADR 0052 R5b: 2 -> 1, `fn_bound_fits_` (a closure against a `dyn Fn*` by the bound set) deleted with the
 # erased-closure model; the remaining read is typevar_only_fn_once's.
 #: 1 -> 0, op_output_type_ keys through where_subject_key_ (a parameter's name, or a where subject's

@@ -1078,7 +1078,16 @@ DeclBuilder SemaChecker::lower_fn(TinyMapView node, std::string_view struct_ctx,
         if (fi_ptr->rpit_written && (tait_written_ret_(fi_ptr->ret_type, tait_active_, uses), !uses.empty()))
             own_opaque_prefix_ = tait_active_[0].substr(0, tait_active_[0].rfind('#') + 1);
     }
-    TypeRef ret_type = mint_ret_ ? mint_ret_ : subst_type_sema(fi_ptr->rpit_written ? fi_ptr->rpit_written : fi_ptr->ret_type, {});
+    TypeRef ret_type = mint_ret_;
+    if (!ret_type) {
+        // The fn's own type parameters shadow the types of their names in its return type
+        // (`-> F::Out` beside a `struct F`) before they are pushed below.
+        std::vector<std::string> added;
+        for (auto& tp : fi_ptr->type_params)
+            if (current_type_params_.try_emplace(tp.name, make_typevar(tp.name)).second) added.push_back(tp.name);
+        ret_type = subst_type_sema(fi_ptr->rpit_written ? fi_ptr->rpit_written : fi_ptr->ret_type, {});
+        for (auto& n : added) current_type_params_.erase(n);
+    }
     ret_type_      = ret_type;
     ret_shape_ = ret_shape_of_ = nullptr;
     // Working param list: built incrementally (self detection, variadic, tuple/
@@ -1251,6 +1260,7 @@ DeclBuilder SemaChecker::lower_fn(TinyMapView node, std::string_view struct_ctx,
     flag_clear_log_.clear();
     decl_uninit_vars_.clear();  // B8: reset declared-uninit tracking per fn
     infer_solved_.clear();      // local type inference is per function body
+    infer_err_mark_ = std::ranges::count_if(result_.diags, [](const Diag& d) { return d.level == Diag::Level::Error; });
     infer_node_vars_.clear();
     infer_origin_.clear();
 

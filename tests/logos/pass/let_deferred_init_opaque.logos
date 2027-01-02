@@ -1,0 +1,28 @@
+// A binding declared without a value (`let r;`) and initialized by the value of a function returning
+// an opaque type (`impl Trait`, every async fn's future): its type is the inference variable's
+// solution, revealed to the hidden type for codegen like any opaque type written in the body. It was
+// left opaque, and codegen dropped the binding (an internal error).
+package let_deferred_init_opaque;
+use logos.std.fmt;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.pin.Pin;
+use logos.lang.future.Future;
+
+fn block<F: Future>(f: F) -> F::Output {
+    let mut f = f; let w = Waker::noop(); let mut cx = Context::from_waker(&w);
+    loop { match unsafe { Pin::new_unchecked(&mut f) }.poll(&mut cx) { Poll::Ready(v) => { return v; } Poll::Pending => {} } }
+}
+fn evens() -> impl Iterator<Item = i64> { (1..7i64).filter(|x| x % 2 == 0) }
+async fn add(x: i64) -> i64 { x + 1 }
+fn main() {
+    let r;
+    r = evens();
+    let mut r = r;
+    println!("{:?} {:?}", r.next(), r.next());
+    let f;
+    f = add(5);
+    println!("{}", block(f));
+    let g;
+    if true { g = add(10); } else { g = add(20); }
+    println!("{}", block(g));
+}
