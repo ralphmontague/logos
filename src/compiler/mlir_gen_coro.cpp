@@ -90,6 +90,7 @@ void MLIRGenImpl::coro_recursion_(TypeRef closure_t) {
 
 bool MLIRGenImpl::coro_begin_(TypeRef closure_t) {
     if (!coro_active_.insert(type_symbol_code(closure_t)).second) {
+        if (coro_size_probe_) { coro_size_deferred_ = true; return false; }
         coro_recursion_(closure_t);
         return false;
     }
@@ -102,6 +103,7 @@ bool MLIRGenImpl::coro_ensure_(TypeRef closure_t) {
     auto frame = coro_frame_type_(closure_t);
     if (frame.isInitialized()) return true;
     if (coro_active_.count(type_symbol_code(closure_t))) {
+        if (coro_size_probe_) { coro_size_deferred_ = true; return false; }   // size_const: left to LLVM
         coro_recursion_(closure_t);
         return false;
     }
@@ -233,12 +235,15 @@ bool MLIRGenImpl::coro_transform_(mlir::LLVM::LLVMFuncOp fn, TypeRef closure_t,
     });
 
     // R6b: a slot that holds a future of an async body (a recursive call's on its way into a box, or
-    // any other) stays on the stack if no await point lies between two of its uses: in the frame it
-    // could make the frame contain itself, directly or through another body's frame (mutual recursion
-    // boxed on one side), whichever body is laid out first. A held future is dropped after the await
-    // point, a use, so a future anything still refers to is never taken for one that is done with.
-    // A slot live across an await point whose type holds this body's own frame, through the frames
-    // laid out so far, means the future does contain itself (E0733).
+    // any other) stays on the stack if it is not live across an await point: in the frame it could
+    // make the frame contain itself, directly or through another body's frame (mutual recursion
+    // boxed on one side), whichever body is laid out first. Live means: from the await point a use
+    // of the slot is reachable before a store of a whole new value into it (a loop's next pass
+    // stores its temporary afresh). What refers into the slot is seen by its drop, a use after the
+    // await point, for a future has drop glue; a future held through `#[no_auto_drop]`
+    // (`ManuallyDrop`) has none, so such a wrapper does not make a slot eligible. A slot in the
+    // frame whose type holds the body's own frame, through the frames laid out so far, means the
+    // future does contain itself (E0733).
     std::vector<L::AllocaOp> stack_allocas;
     {
         const llvm::StringRef frame_pfx = "logos.coro.frame$";
@@ -249,6 +254,10 @@ bool MLIRGenImpl::coro_transform_(mlir::LLVM::LLVMFuncOp fn, TypeRef closure_t,
                 if (st.isIdentified()) {
                     if (!own && st.getName().starts_with(frame_pfx)) return true;
                     if (!st.isInitialized() || !seen.insert(t).second) return false;
+                    if (!own) {
+                        auto it = all_struct_defs_.find(st.getName().str());
+                        if (it != all_struct_defs_.end() && it->second.no_auto_drop()) return false;
+                    }
                 }
                 for (auto e : st.getBody())
                     if (holds(e, own, seen)) return true;
@@ -257,46 +266,63 @@ bool MLIRGenImpl::coro_transform_(mlir::LLVM::LLVMFuncOp fn, TypeRef closure_t,
             if (auto at = mlir::dyn_cast<L::LLVMArrayType>(t)) return holds(at.getElementType(), own, seen);
             return false;
         };
-        // Blocks reachable from a block over one edge or more.
-        std::unordered_map<mlir::Block*, llvm::SmallPtrSet<mlir::Block*, 16>> reach_memo;
-        auto reach = [&](mlir::Block* from, mlir::Block* to) {
-            auto [it, fresh] = reach_memo.try_emplace(from);
-            if (fresh) {
-                std::vector<mlir::Block*> work(from->getSuccessors().begin(), from->getSuccessors().end());
-                while (!work.empty()) {
-                    mlir::Block* x = work.back();
-                    work.pop_back();
-                    if (!it->second.insert(x).second) continue;
-                    for (auto* sx : x->getSuccessors()) work.push_back(sx);
-                }
-            }
-            return it->second.contains(to);
-        };
         std::vector<L::AllocaOp> kept;
         for (auto a : allocas) {
             llvm::SmallPtrSet<mlir::Type, 8> seen;
-            if (suspends.empty() || !holds(a.getElemType(), /*own=*/false, seen)) { kept.push_back(a); continue; }
-            // Its uses, through the addresses computed from it.
-            std::vector<mlir::Operation*> uses;
-            std::vector<mlir::Value> work{a.getResult()};
-            while (!work.empty()) {
-                mlir::Value v = work.back();
-                work.pop_back();
-                for (auto* u : v.getUsers()) {
-                    if (auto g = mlir::dyn_cast<L::GEPOp>(u); g && g.getBase() == v) work.push_back(g.getResult());
-                    else if (auto* top = region.findAncestorOpInRegion(*u)) uses.push_back(top);
+            const bool eligible = !suspends.empty() && holds(a.getElemType(), /*own=*/false, seen);
+            bool across = true;
+            if (eligible) {
+                // Its uses, through the addresses computed from it; a whole store into it is a kill.
+                mlir::Value slot = a.getResult();
+                llvm::SmallPtrSet<mlir::Operation*, 16> uses, kills;
+                std::vector<mlir::Value> work{slot};
+                while (!work.empty()) {
+                    mlir::Value v = work.back();
+                    work.pop_back();
+                    for (auto* u : v.getUsers()) {
+                        if (auto g = mlir::dyn_cast<L::GEPOp>(u); g && g.getBase() == v) { work.push_back(g.getResult()); continue; }
+                        auto* top = region.findAncestorOpInRegion(*u);
+                        if (!top) continue;
+                        if (v == slot) {
+                            if (auto st = mlir::dyn_cast<L::StoreOp>(u); st && st.getAddr() == slot &&
+                                                                          st.getValue().getType() == a.getElemType()) {
+                                kills.insert(top); continue;
+                            }
+                            if (auto mc = mlir::dyn_cast<L::MemcpyOp>(u); mc && mc.getDst() == slot && mc.getSrc() != slot) {
+                                kills.insert(top); continue;
+                            }
+                        }
+                        uses.insert(top);
+                    }
                 }
-            }
-            bool across = false;
-            for (auto m : suspends) {
-                mlir::Block* bm = m->getBlock();
-                bool before = false, after = false;
-                for (auto* u : uses) {
-                    mlir::Block* bu = u->getBlock();
-                    if ((bu == bm && u->isBeforeInBlock(m)) || reach(bu, bm)) before = true;
-                    if ((bu == bm && m->isBeforeInBlock(u)) || reach(bm, bu)) after = true;
+                // The first event (use or kill) of each block, and after a point in it.
+                auto first_event = [&](mlir::Block* blk, mlir::Block::iterator from) -> int {
+                    for (auto it = from; it != blk->end(); ++it) {
+                        if (uses.contains(&*it)) return 1;
+                        if (kills.contains(&*it)) return 2;
+                    }
+                    return 0;
+                };
+                std::unordered_map<mlir::Block*, int> first;
+                for (auto& blk : region) first[&blk] = first_event(&blk, blk.begin());
+                std::unordered_map<mlir::Block*, bool> live_in;
+                for (auto& blk : region) live_in[&blk] = first[&blk] == 1;
+                auto live_out = [&](mlir::Block* blk) {
+                    for (auto* sx : blk->getSuccessors())
+                        if (live_in[sx]) return true;
+                    return false;
+                };
+                for (bool changed = true; changed;) {
+                    changed = false;
+                    for (auto& blk : region)
+                        if (!live_in[&blk] && first[&blk] == 0 && live_out(&blk)) { live_in[&blk] = true; changed = true; }
                 }
-                if (before && after) { across = true; break; }
+                across = false;
+                for (auto m : suspends) {
+                    mlir::Block* bm = m->getBlock();
+                    const int ev = first_event(bm, std::next(mlir::Block::iterator(m.getOperation())));
+                    if (ev == 1 || (ev == 0 && live_out(bm))) { across = true; break; }
+                }
             }
             if (!across) { stack_allocas.push_back(a); continue; }
             llvm::SmallPtrSet<mlir::Type, 8> seen_own;
@@ -310,8 +336,10 @@ bool MLIRGenImpl::coro_transform_(mlir::LLVM::LLVMFuncOp fn, TypeRef closure_t,
         allocas = std::move(kept);
     }
 
-    // The state word follows the env (the future is `{ env, u32, frame }`).
-    const uint64_t state_off = layout_align_up(mlir_abi_size(env_ty), 4);
+    // The state word follows the env (the future is `{ env, u32, frame }`). Addressed through the
+    // type, not a byte offset: the env may hold the future of a body whose frame is not laid out
+    // yet (an inner block capturing its enclosing recursive body's future), sized only by LLVM.
+    auto head_ty = L::LLVMStructType::getLiteral(b.getContext(), {env_ty, i32});
 
     // A new entry block takes the function's arguments.
     auto* entry = new mlir::Block();
@@ -332,9 +360,8 @@ bool MLIRGenImpl::coro_transform_(mlir::LLVM::LLVMFuncOp fn, TypeRef closure_t,
         a.getArraySizeMutable().assign(nc->getResult(0));
         b.setInsertionPointAfter(a);
     }
-    auto i8 = b.getI8Type();
-    mlir::Value state_p = b.create<L::GEPOp>(loc, ptr, i8, self,
-                                             llvm::ArrayRef<L::GEPArg>{L::GEPArg(int32_t(state_off))});
+    mlir::Value state_p = b.create<L::GEPOp>(loc, ptr, head_ty, self,
+                                             llvm::ArrayRef<L::GEPArg>{int32_t(0), int32_t(1)});
     auto store_state = [&](int32_t st) {
         auto c = b.create<L::ConstantOp>(loc, i32, b.getI32IntegerAttr(st));
         b.create<L::StoreOp>(loc, c, state_p);

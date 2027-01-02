@@ -1,0 +1,8 @@
+sleep off any fiber with no reactor: 0
+burst 3000, wake from another thread after it: true
+busy root: the task's timer fired true
+nested block_on in a task: sum 6
+reactor made again: wakes true true
+200 threads exited: fds given back true
+scheduler installed: block_on 11
+scheduler installed: task 12

@@ -140,12 +140,24 @@ AnyVal Lowering::lower_body(AnyVal node, bool stmt, bool fragment, bool async_fn
             writ::ArrayView items(pl.get(la::ITEMS.code), nullptr);
             for (uint64_t i = 0; i < items.size(); ++i) {
                 TinyMapView p = map_of(items.get(i));
+                if (!p.is_null() && p.has_key(la::PAT) && p.get(la::PAT.code).is_pointer()) {
+                    // sema names the argument `__async_arg_i` (sema_decl): moved in whole, then bound.
+                    pattern_arg_moves(moves, p.get(la::PAT.code), std::format("__async_arg_{}", i), at,
+                                      Origin::AsyncFn);
+                    continue;
+                }
                 if (p.is_null() || !p.has_key(la::NAME) || p.has_key(la::IS_REF) || p.has_key(la::IS_VARIADIC) ||
                     p.has_key(la::IMPLIED_SELF))
                     continue;
                 AnyVal nm = p.get(la::NAME.code);
                 const std::string_view pn = text_of(p, la::NAME.code);
-                if (!nm.is_pointer() || pn.empty() || pn == "self" || pn == "_") continue;
+                if (pn == "_") {   // sema names it `__async_arg_i` (sema_decl): held to the end
+                    AnyVal an = str(std::format("__async_arg_{}", i));
+                    moves.push_back(this->node(la::LET.code, at, Origin::AsyncFn,
+                        {{la::NAME.code, an}, {la::VALUE.code, this->node(la::VAR_REF.code, at, Origin::AsyncFn, {{la::NAME.code, an}})}}));
+                    continue;
+                }
+                if (!nm.is_pointer() || pn.empty() || pn == "self") continue;
                 AnyVal val = this->node(la::VAR_REF.code, at, Origin::AsyncFn, {{la::NAME.code, nm}});
                 moves.push_back(p.has_key(la::IS_MUT)
                     ? this->node(la::LET.code, at, Origin::AsyncFn,
@@ -163,6 +175,24 @@ AnyVal Lowering::lower_body(AnyVal node, bool stmt, bool fragment, bool async_fn
         node = block({this->node(la::TAIL_EXPR.code, at, Origin::AsyncFn, {{la::VALUE.code, ab}})}, at, Origin::AsyncFn);
     }
     return lower(node, stmt ? Ctx::Stmt : Ctx::Expr);
+}
+
+// An async fn's or async closure's pattern parameter `PAT: T`, passed as `arg`: the future's body
+// opens with `let mut arg = arg; let PAT = arg;` (rustc's `__argN`), so it owns the argument whole.
+// Mutable: the pattern binds from it as from its parameter (`ref mut x` needs no `mut` written).
+void Lowering::pattern_arg_moves(std::vector<AnyVal>& moves, AnyVal pat_v, const std::string& arg,
+                                 TinyMapView at, Origin o) {
+    AnyVal inner = pat_v;
+    if (TinyMapView pat = map_of(pat_v); code_of(pat) == la::PAT_OR.code && pat.has_key(la::ITEMS)) {
+        writ::ArrayView alts(pat.get(la::ITEMS.code), nullptr);
+        if (alts.size() == 1) inner = alts.get(0);
+    }
+    AnyVal nm = str(arg);
+    moves.push_back(node(la::LET.code, at, o,
+                         {{la::NAME.code, nm}, {la::VALUE.code, node(la::VAR_REF.code, at, o, {{la::NAME.code, nm}})},
+                          {la::IS_MUT.code, AnyVal::from_value(true)}}));
+    moves.push_back(node(la::LET_PAT.code, at, o,
+                         {{la::PAT.code, inner}, {la::VALUE.code, node(la::VAR_REF.code, at, o, {{la::NAME.code, nm}})}}));
 }
 
 void Lowering::collect_binders(AnyVal v) {
@@ -779,11 +809,37 @@ AnyVal Lowering::async_block(TinyMapView n) {
 AnyVal Lowering::async_closure(TinyMapView n, AnyVal v) {
     const Origin o = Origin::AsyncClosure;
     std::vector<AnyVal> moves;
+    // A pattern parameter is passed as `__async_arg_i` and bound in the future's body (as an async
+    // fn's): the closure's parameters, rewritten when there is one.
+    std::vector<AnyVal> new_params;
+    bool params_rewritten = false;
     if (n.has_key(la::PARAMS))
         if (TinyMapView pl = map_of(n.get(la::PARAMS.code)); !pl.is_null() && pl.has_key(la::ITEMS)) {
             writ::ArrayView items(pl.get(la::ITEMS.code), nullptr);
             for (uint64_t i = 0; i < items.size(); ++i) {
                 TinyMapView p = map_of(items.get(i));
+                if (!p.is_null() && p.has_key(la::PAT) && p.get(la::PAT.code).is_pointer()) {
+                    const std::string arg = std::format("__async_arg_{}", i);
+                    new_params.push_back(p.has_key(la::TYPE)
+                        ? node(la::PARAM.code, n, o, {{la::NAME.code, str(arg)}, {la::TYPE.code, p.get(la::TYPE.code)}})
+                        : node(la::PARAM.code, n, o, {{la::NAME.code, str(arg)}}));
+                    pattern_arg_moves(moves, p.get(la::PAT.code), arg, n, o);
+                    params_rewritten = true;
+                    continue;
+                }
+                if (!p.is_null() && p.has_key(la::NAME) && !p.has_key(la::IS_REF) && text_of(p, la::NAME.code) == "_") {
+                    // `_: T`: held by the future to its end, as rustc's (and an async fn's).
+                    const std::string arg = std::format("__async_arg_{}", i);
+                    AnyVal an = str(arg);
+                    new_params.push_back(p.has_key(la::TYPE)
+                        ? node(la::PARAM.code, n, o, {{la::NAME.code, an}, {la::TYPE.code, p.get(la::TYPE.code)}})
+                        : node(la::PARAM.code, n, o, {{la::NAME.code, an}}));
+                    moves.push_back(node(la::LET.code, n, o,
+                        {{la::NAME.code, an}, {la::VALUE.code, node(la::VAR_REF.code, n, o, {{la::NAME.code, an}})}}));
+                    params_rewritten = true;
+                    continue;
+                }
+                new_params.push_back(items.get(i));
                 if (p.is_null() || p.has_key(la::PAT) || !p.has_key(la::NAME) || p.has_key(la::IS_REF)) continue;
                 AnyVal nm = p.get(la::NAME.code);
                 const std::string_view pn = text_of(p, la::NAME.code);
@@ -806,8 +862,10 @@ AnyVal Lowering::async_closure(TinyMapView n, AnyVal v) {
     auto& ar = doc_.arena();
     const uint64_t bits = n.bitmap();
     for (uint8_t k = 0; k < writ::TinyObjectMap::MAX_KEYS; ++k)
-        if ((bits & (1ull << k)) && k != la::BODY.code && k != la::VALUE.code && k != la::RET_TYPE.code)
+        if ((bits & (1ull << k)) && k != la::BODY.code && k != la::VALUE.code && k != la::RET_TYPE.code &&
+            !(params_rewritten && k == la::PARAMS.code))
             m->put(k, n.get(k), ar).get();
+    if (params_rewritten) m->put(la::PARAMS.code, list_map(new_params), ar).get();
     m->put(la::BODY.code, block({node(la::TAIL_EXPR.code, n, o, {{la::VALUE.code, fut}})}, n, o), ar).get();
     m->put(la::ORIGIN.code, AnyVal::from_value<int64_t>(int64_t(o)), ar).get();   // lowered: not again
     m->set_schema_type_code(n.schema_type_code());

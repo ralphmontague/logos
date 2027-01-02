@@ -1,0 +1,104 @@
+// ADR 0069, adversarial series: a thread pool's shutdown and its workers' inboxes.
+// - A task waiting on a future that another worker completes after `thread_pool_signal_done`
+//   keeps its worker: the worker left under it, and the later wake went to a freed Thread.
+// - A worker's inbox is drained while its fibers stay ready: a fiber looping on `yield_fiber`
+//   until a job sets a flag never saw the job run.
+// - The workers' eventfds are closed once, by thread_pool_free: closed at the worker's exit too,
+//   the second close took descriptors the program had opened since.
+package async_pool_shutdown;
+use logos.std.fmt;
+use logos.lang.atomic;
+use logos.lang.pin;
+use logos.lang.task;
+use logos.lang.future;
+use logos.std.rt.fiber;
+use logos.lcm.fiber;
+
+extern fn usleep(us: u32) -> i32;
+extern fn pipe(fds: *mut i32) -> i32;
+extern fn fcntl(fd: i32, cmd: i32) -> i32;
+extern fn close(fd: i32) -> i32;
+extern fn logos_atomic_fetch_add64(ptr: *mut i64, v: i64) -> i64;
+extern fn logos_atomic_store64(ptr: *mut i64, val: i64);
+
+struct Cell { state: AtomicI32, value: i64, waker: Option<Waker> }
+struct WaitCell { c: *mut Cell }
+impl Future for WaitCell {
+    type Output = i64;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<i64> {
+        let c: *mut Cell = self.get_mut().c;
+        let st: i32 = unsafe { c.state.load() };
+        if st == 2i32 { return Poll::Ready(unsafe { c.value }); }
+        if st == 1i32 { return Poll::Pending; }
+        unsafe { c.waker = Option::Some(cx.waker().clone()); }
+        if unsafe { c.state.compare_exchange(0i32, 1i32) } { return Poll::Pending; }
+        unsafe { c.waker = Option::None; }
+        Poll::Ready(unsafe { c.value })
+    }
+}
+static mut DONE: i64 = 0;
+fn late_producer(arg: i64) {
+    unsafe { usleep(50000); }
+    let c: *mut Cell = arg as *mut Cell;
+    unsafe { c.value = 7; }
+    if unsafe { c.state.swap(2i32) } == 1i32 {
+        unsafe { match c.waker.take() { Option::Some(w) => { w.wake(); } Option::None => {} } }
+    }
+}
+fn consumer(arg: i64) {
+    let c: *mut Cell = arg as *mut Cell;
+    let h = spawn_task(async move { WaitCell { c: c }.await + 1 });
+    println!("the task's value {}", h.get());
+    unsafe { DONE = 1; }
+}
+
+static mut FLAG: i64 = 0;
+static mut POOL: *mut ThreadPool = 0 as *mut ThreadPool;
+fn spinner(a: i64) {
+    let mut n: i64 = 0;
+    while unsafe { logos_atomic_fetch_add64(&mut FLAG as *mut i64, 0) } == 0 && n < 50000000 {
+        yield_fiber();
+        n = n + 1;
+    }
+    println!("the spinning fiber saw the job's flag: {}", unsafe { FLAG } == 1);
+    unsafe { thread_pool_signal_done(POOL); }
+}
+fn setter(a: i64) { unsafe { logos_atomic_store64(&mut FLAG as *mut i64, 1); } }
+fn nop(a: i64) {}
+
+fn main() -> i32 { unsafe {
+    let pool: *mut ThreadPool = thread_pool_new(2);
+    thread_pool_start(pool);
+    let mut cell: Cell = Cell { state: atomic_i32_new(0), value: 0, waker: Option::None };
+    let cp: i64 = &mut cell as *mut Cell as i64;
+    thread_submit(pool, 0, consumer, cp);
+    usleep(10000);
+    thread_submit(pool, 1, late_producer, cp);
+    thread_pool_signal_done(pool);
+    thread_pool_join(pool);
+    thread_pool_free(pool);
+    println!("joined after the task: {}", DONE == 1);
+
+    POOL = thread_pool_new(1);
+    thread_pool_start(POOL);
+    thread_submit(POOL, 0, spinner, 0);
+    usleep(5000);
+    thread_submit(POOL, 0, setter, 0);
+    thread_pool_join(POOL);
+    thread_pool_free(POOL);
+
+    let pool2: *mut ThreadPool = thread_pool_new(2);
+    thread_pool_start(pool2);
+    thread_submit(pool2, 0, nop, 0);
+    thread_pool_signal_done(pool2);
+    thread_pool_join(pool2);
+    let mut fds: [i32; 4] = [0; 4];
+    let _ = pipe(&mut fds[0] as *mut i32);
+    let _ = pipe(&mut fds[2] as *mut i32);
+    thread_pool_free(pool2);
+    let mut open: i64 = 0;
+    let mut k: usize = 0;
+    while k < 4 { if fcntl(fds[k], 1) >= 0 { open = open + 1; } close(fds[k]); k = k + 1; }
+    println!("descriptors opened after the join still open after free: {} of 4", open);
+    return 0;
+} }

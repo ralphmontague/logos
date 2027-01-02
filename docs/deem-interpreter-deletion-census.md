@@ -7898,8 +7898,9 @@ GONE-FILE  stdlib/lcm/deem/facthistory.logos  deleted at P5: FactHistory, the ep
 #                ALL 14851 -> 14858 (+7), NOIMPORTED 10291 -> 10298 (+7), TIERCOMMIT 180 -> 180 — series async-send: pass async_send, fail async_send_rc_read_after, async_send_rc_dropped_after, async_send_awaited_future, async_send_ptr_in_loop, async_send_trait_future, async_send_generic_instance.
 #                ALL 14858 -> 14862 (+4), NOIMPORTED 10298 -> 10302 (+4), TIERCOMMIT 180 -> 180 — series async-frames: pass async_frame_stack, async_recursion_boxed; fail async_recursion_held, async_recursion_mutual.
 #                ALL 14862 -> 14864 (+2), NOIMPORTED 10302 -> 10304 (+2), TIERCOMMIT 180 -> 180 — series async-loop: pass async_block_on, async_block_on_tcp.
-REGISTRY-ALL         14864
-REGISTRY-NOIMPORTED  10304
+#                ALL 14864 -> 14879 (+15), NOIMPORTED 10304 -> 10319 (+15), TIERCOMMIT 180 -> 180 — series async-adv: pass async_recursion_moves, async_frame_stack_runs, async_block_on_adversarial, async_recv_cancel_keeps, async_pattern_params, compound_assign_rhs_first, async_pool_wakes, async_pool_shutdown, async_io_cancel_keeps, async_large_frame, async_frame_stack_cancel, async_stash_closed_fd, async_pool_inbox_full, closure_wild_params, large_return_indirect.
+REGISTRY-ALL         14879
+REGISTRY-NOIMPORTED  10319
 REGISTRY-TIERCOMMIT  180
 RENAMED-FIXTURE  tests/imported/fail/regions/regions-creating-enums.logos  tests/imported/pass/regions/regions-creating-enums.logos  `&Ast::Num(3i64)` (no Box in the imported shape) is a promoted constant once const promotion takes enum values; rustc 1.98.1 compiles it, exit 0
 RENAMED-FIXTURE  tests/imported/admit/regions/outlives-with-missing.logos  tests/imported/fail/regions/outlives-with-missing.logos  2026-09-13f: the bc_admits row it carried (lifereg.R17) was CLOSED, so the program leaves the admit shelf and becomes an ordinary fail fixture pinning the undeclared where SUBJECT refused as an unknown type

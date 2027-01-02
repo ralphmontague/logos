@@ -620,6 +620,188 @@ void publish_fn_attrs(llvm::Module& m) {
 }
 } // namespace
 
+// A function returning an aggregate of over 1 KiB by value returns it through an explicit `sret`
+// pointer instead. LLVM demotes such a return to a hidden sret argument anyway (the same register,
+// so a caller in another module still calling the by-value form is compatible), but it lowers the
+// `ret` of a loaded value as a load and a store per element: a future holding a 100 KB array
+// (`AsyncBlock::new` returns it) crashed SelectionDAG, whenever FastISel gave the function up. With
+// the pointer explicit, the return is a memcpy, and a call writes the aggregate into a temporary of
+// its caller's, whose copy onward the pass below makes a memcpy.
+static void demote_large_returns(llvm::Module& m) {
+    const llvm::DataLayout& dl = m.getDataLayout();
+    llvm::SmallVector<llvm::Function*, 8> todo;
+    for (auto& f : m) {
+        if (f.isDeclaration() || f.isVarArg() || f.hasFnAttribute(llvm::Attribute::Naked)) continue;
+        llvm::Type* rt = f.getReturnType();
+        if (!rt->isAggregateType() || dl.getTypeStoreSize(rt).getFixedValue() <= 1024) continue;
+        bool ok = true;
+        for (auto& u : f.uses())
+            if (auto* cb = llvm::dyn_cast<llvm::CallBase>(u.getUser()))
+                if (cb->isCallee(&u) && (!llvm::isa<llvm::CallInst>(cb) || cb->isMustTailCall())) { ok = false; break; }
+        if (ok) todo.push_back(&f);
+    }
+    for (auto* f : todo) {
+        llvm::Type* rt = f->getReturnType();
+        const uint64_t size = dl.getTypeStoreSize(rt).getFixedValue();
+        const llvm::Align al = dl.getABITypeAlign(rt);
+        llvm::SmallVector<llvm::Type*, 8> ps{llvm::PointerType::get(m.getContext(), 0)};
+        for (auto& a : f->args()) ps.push_back(a.getType());
+        auto* nty = llvm::FunctionType::get(llvm::Type::getVoidTy(m.getContext()), ps, false);
+        auto* nf = llvm::Function::Create(nty, f->getLinkage(), f->getAddressSpace(), "", &m);
+        nf->copyAttributesFrom(f);
+        // Attributes: the function's own, none on the return, each parameter's shifted by one.
+        llvm::AttributeList old = f->getAttributes();
+        llvm::SmallVector<llvm::AttributeSet, 8> pas{llvm::AttributeSet::get(m.getContext(),
+            llvm::ArrayRef<llvm::Attribute>{llvm::Attribute::getWithStructRetType(m.getContext(), rt),
+                                            llvm::Attribute::get(m.getContext(), llvm::Attribute::NoAlias)})};
+        for (unsigned i = 0; i < f->arg_size(); ++i) pas.push_back(old.getParamAttrs(i));
+        nf->setAttributes(llvm::AttributeList::get(m.getContext(), old.getFnAttrs(), llvm::AttributeSet(), pas));
+        nf->setComdat(f->getComdat());
+        nf->setSubprogram(f->getSubprogram());
+        nf->splice(nf->begin(), f);
+        llvm::Argument* out = nf->getArg(0);
+        for (unsigned i = 0; i < f->arg_size(); ++i) {
+            f->getArg(i)->replaceAllUsesWith(nf->getArg(i + 1));
+            nf->getArg(i + 1)->takeName(f->getArg(i));
+        }
+        llvm::SmallVector<llvm::ReturnInst*, 4> rets;
+        for (auto& bb : *nf)
+            if (auto* r = llvm::dyn_cast<llvm::ReturnInst>(bb.getTerminator())) rets.push_back(r);
+        for (auto* r : rets) {
+            llvm::IRBuilder<> b(r);
+            llvm::Value* v = r->getReturnValue();
+            auto* ld = llvm::dyn_cast<llvm::LoadInst>(v);
+            if (ld && ld->isSimple() && ld->hasOneUse() && ld->getParent() == r->getParent()) {
+                b.CreateMemCpy(out, al, ld->getPointerOperand(), ld->getAlign(), size);
+                b.CreateRetVoid();
+                r->eraseFromParent();
+                ld->eraseFromParent();
+            } else {
+                b.CreateAlignedStore(v, out, al);
+                b.CreateRetVoid();
+                r->eraseFromParent();
+            }
+        }
+        // The calls: into a temporary of the caller's, read back where the value is used (a store of
+        // it, the common case, becomes a memcpy in the copy pass).
+        llvm::SmallVector<llvm::CallInst*, 8> calls;
+        for (auto& u : f->uses())   // the calls of it (not a call passing its address: that is a use of the value)
+            if (auto* c = llvm::dyn_cast<llvm::CallInst>(u.getUser()); c && c->isCallee(&u)) calls.push_back(c);
+        for (auto* c : calls) {
+            llvm::Function* caller = c->getFunction();
+            llvm::IRBuilder<> eb(&*caller->getEntryBlock().getFirstInsertionPt());
+            auto* tmp = eb.CreateAlloca(rt);
+            tmp->setAlignment(al);
+            llvm::IRBuilder<> b(c);
+            llvm::SmallVector<llvm::Value*, 8> args{tmp};
+            for (auto& a : c->args()) args.push_back(a.get());
+            auto* nc = b.CreateCall(nty, nf, args);
+            nc->setCallingConv(c->getCallingConv());
+            nc->setDebugLoc(c->getDebugLoc());
+            llvm::AttributeList ca = c->getAttributes();
+            llvm::SmallVector<llvm::AttributeSet, 8> cpas{nf->getAttributes().getParamAttrs(0)};
+            for (unsigned i = 0; i < c->arg_size(); ++i) cpas.push_back(ca.getParamAttrs(i));
+            nc->setAttributes(llvm::AttributeList::get(m.getContext(), ca.getFnAttrs(), llvm::AttributeSet(), cpas));
+            if (!c->use_empty()) {
+                auto* back = b.CreateAlignedLoad(rt, tmp, al);
+                c->replaceAllUsesWith(back);
+            }
+            c->eraseFromParent();
+        }
+        nf->takeName(f);
+        f->replaceAllUsesWith(nf);   // the address taken (a table of functions): ABI-compatible, as above
+        f->eraseFromParent();
+    }
+    // Every other call returning such an aggregate (through a pointer, a vtable, or to a function of
+    // another module) takes the same form at its site: the callee, demoted or not, receives the
+    // hidden pointer in the same register either way.
+    llvm::SmallVector<llvm::CallInst*, 8> sites;
+    for (auto& f : m)
+        for (auto& bb : f)
+            for (auto& i : bb)
+                if (auto* c = llvm::dyn_cast<llvm::CallInst>(&i)) {
+                    llvm::Type* rt = c->getType();
+                    if (!rt->isAggregateType() || dl.getTypeStoreSize(rt).getFixedValue() <= 1024) continue;
+                    if (c->isInlineAsm() || c->isMustTailCall() || c->getFunctionType()->isVarArg()) continue;
+                    if (auto* cf = c->getCalledFunction(); cf && cf->isIntrinsic()) continue;
+                    sites.push_back(c);
+                }
+    for (auto* c : sites) {
+        llvm::Type* rt = c->getType();
+        const llvm::Align al = dl.getABITypeAlign(rt);
+        llvm::Function* caller = c->getFunction();
+        llvm::IRBuilder<> eb(&*caller->getEntryBlock().getFirstInsertionPt());
+        auto* tmp = eb.CreateAlloca(rt);
+        tmp->setAlignment(al);
+        llvm::FunctionType* oty = c->getFunctionType();
+        llvm::SmallVector<llvm::Type*, 8> ps{llvm::PointerType::get(m.getContext(), 0)};
+        for (auto* t : oty->params()) ps.push_back(t);
+        auto* nty = llvm::FunctionType::get(llvm::Type::getVoidTy(m.getContext()), ps, false);
+        llvm::IRBuilder<> b(c);
+        llvm::SmallVector<llvm::Value*, 8> args{tmp};
+        for (auto& a : c->args()) args.push_back(a.get());
+        auto* nc = b.CreateCall(nty, c->getCalledOperand(), args);
+        nc->setCallingConv(c->getCallingConv());
+        nc->setDebugLoc(c->getDebugLoc());
+        llvm::AttributeList ca = c->getAttributes();
+        llvm::SmallVector<llvm::AttributeSet, 8> cpas{llvm::AttributeSet::get(m.getContext(),
+            llvm::ArrayRef<llvm::Attribute>{llvm::Attribute::getWithStructRetType(m.getContext(), rt),
+                                            llvm::Attribute::get(m.getContext(), llvm::Attribute::NoAlias)})};
+        for (unsigned i = 0; i < c->arg_size(); ++i) cpas.push_back(ca.getParamAttrs(i));
+        nc->setAttributes(llvm::AttributeList::get(m.getContext(), ca.getFnAttrs(), llvm::AttributeSet(), cpas));
+        if (!c->use_empty()) c->replaceAllUsesWith(b.CreateAlignedLoad(rt, tmp, al));
+        c->eraseFromParent();
+    }
+}
+
+// A large aggregate moved by a first-class `load` and a `store` of the loaded value (a generic
+// `T` moved by value: `AsyncBlock::new(body)` moving an async body's env, or a future whose frame
+// holds an array) is a `memcpy`. At -O0 nothing else rewrites it, and SelectionDAG splits the pair
+// into a load and a store per element: a 20 KB array in an async body took minutes to compile
+// (ADR 0069, adversarial round), 100 KB crashed the DAG. The pair must be in one block with nothing
+// that may write memory between the two.
+static void large_aggregate_copies_to_memcpy(llvm::Module& m) {
+    const llvm::DataLayout& dl = m.getDataLayout();
+    llvm::SmallVector<llvm::LoadInst*, 8> loads;
+    for (auto& f : m)
+        for (auto& bb : f)
+            for (auto& i : bb)
+                if (auto* ld = llvm::dyn_cast<llvm::LoadInst>(&i))
+                    if (ld->isSimple() && ld->getType()->isAggregateType() &&
+                        dl.getTypeStoreSize(ld->getType()).getFixedValue() > 256)
+                        loads.push_back(ld);
+    for (auto* ld : loads) {
+        llvm::SmallVector<llvm::StoreInst*, 2> stores;
+        bool ok = !ld->use_empty();
+        for (auto* u : ld->users()) {
+            auto* st = llvm::dyn_cast<llvm::StoreInst>(u);
+            if (!st || !st->isSimple() || st->getValueOperand() != ld || st->getParent() != ld->getParent()) {
+                ok = false;
+                break;
+            }
+            stores.push_back(st);
+        }
+        if (!ok) continue;
+        for (auto* st : stores) {
+            // Nothing between the load and the store may write memory.
+            bool clean = true, found = false;
+            for (auto it = std::next(ld->getIterator()); it != ld->getParent()->end(); ++it) {
+                if (&*it == st) { found = true; break; }
+                if (it->mayWriteToMemory()) { clean = false; break; }
+            }
+            if (!found || !clean) { ok = false; break; }
+        }
+        if (!ok) continue;
+        const uint64_t size = dl.getTypeStoreSize(ld->getType()).getFixedValue();
+        for (auto* st : stores) {
+            llvm::IRBuilder<> b(st);
+            b.CreateMemCpy(st->getPointerOperand(), st->getAlign(), ld->getPointerOperand(), ld->getAlign(), size);
+            st->eraseFromParent();
+        }
+        ld->eraseFromParent();
+    }
+}
+
 enum class OptStage { PerModule, ThinPreLink, ThinBackend };
 
 // The LLVM pipeline at opts.opt_level. ThinPreLink also returns the module's summary;
@@ -648,6 +830,8 @@ std::unique_ptr<llvm::ModuleSummaryIndex> optimise(llvm::Module& m, llvm::Target
     pb.registerPeepholeEPCallback([](llvm::FunctionPassManager& fpm, llvm::OptimizationLevel) {
         fpm.addPass(SplitScalarAggregatePhis());
     });
+    demote_large_returns(m);
+    large_aggregate_copies_to_memcpy(m);
     pb.registerModuleAnalyses(mam);
     pb.registerCGSCCAnalyses(cgam);
     pb.registerFunctionAnalyses(fam);
@@ -891,6 +1075,10 @@ int lower_and_emit_object(lir::LProgram& prog,
 
     auto target_machine = make_target_machine(*llvm_module, opts);
     if (!target_machine) return 1;
+    if (opts.opt_level == 0) {   // optimise() does both above 0
+        demote_large_returns(*llvm_module);
+        large_aggregate_copies_to_memcpy(*llvm_module);
+    }
     if (opts.opt_level > 0) {
         if (opts.internalize_program && llvm_module->getFunction("main") &&
             !llvm_module->getFunction("main")->isDeclaration())

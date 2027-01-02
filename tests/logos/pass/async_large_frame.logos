@@ -1,0 +1,38 @@
+// ADR 0069, adversarial round: an async body holding a 100 KB array across an await. Its future is
+// moved by value (`AsyncBlock::new`, the caller's binding); at -O0 each such move was a load and a
+// store of the whole aggregate, which SelectionDAG split per element (minutes for 20 KB, a crash for
+// 100 KB): it is a memcpy now.
+package async_large_frame;
+use logos.std.fmt;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.pin.Pin;
+use logos.lang.future.Future;
+
+struct Yield { left: u32 }
+impl Future for Yield {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this: &mut Yield = unsafe { self.get_unchecked_mut() };
+        if this.left == 0 { Poll::Ready(()) } else { this.left = this.left - 1; cx.waker().wake_by_ref(); Poll::Pending }
+    }
+}
+fn block<F: Future>(f: F) -> F::Output {
+    let mut f = f;
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(&w);
+    loop {
+        match unsafe { Pin::new_unchecked(&mut f) }.poll(&mut cx) { Poll::Ready(v) => { return v; } Poll::Pending => {} }
+    }
+}
+async fn big(n: u32) -> u64 {
+    let mut a: [u8; 100000] = [0u8; 100000];
+    a[0] = n as u8;
+    a[99999] = 2;
+    Yield { left: 1 }.await;
+    a[0] as u64 + a[99999] as u64
+}
+async fn outer() -> u64 { big(5).await + big(6).await }
+fn main() -> i32 {
+    println!("large frame {}", block(outer()));
+    0
+}

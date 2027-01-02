@@ -13,8 +13,9 @@
 // per operation (D4: the operation is the stdlib's site that would park; the user's call site would
 // need `#[track_caller]`, which Logos does not have yet).
 //
-// Per thread, made by the first `block_on` and kept for the thread's life as the loop executor is:
-// the driver (the eventfd), and the reactor if the thread had none.
+// Per thread, made by the first `block_on` and given back when the thread exits: the driver (the
+// eventfd), the reactor if the thread had none, and the loop executor, unless tasks are left on it
+// (their wakers may still come).
 
 package logos.std.rt.fiber;
 
@@ -27,10 +28,35 @@ use logos.lcm.fiber;
 
 // The loop's side of a thread: how a wake from another thread reaches it while it waits.
 struct LoopDriver {
+    refs:      AtomicI64,    // the thread's, and each RootWake's (a waker may outlive the thread)
     notify_fd: i32,          // eventfd; written by a wake from another thread while `waiting`
-    armed:     *mut Reactor, // the reactor its multishot poll is armed on (0: none yet)
     waiting:   AtomicI32,    // 1 while the loop waits, or is about to
     depth:     u32,          // block_on calls running on this thread
+    own:       *mut Reactor, // the reactor `driver_here` made (0: the thread had one)
+    warned:    bool,         // no reactor could be made: said once
+}
+
+extern fn logos_thread_at_exit(f: *const u8, arg: *mut u8) -> i32;
+extern fn logos_sched_get() -> *mut u8;
+
+fn driver_release(d: *mut LoopDriver) {
+    if unsafe { d.refs.fetch_sub(1) } == 1 {
+        let _: i32 = unsafe { close(d.notify_fd) };
+        unsafe { dealloc(d as *mut u8, Layout::new::<LoopDriver>()); }
+    }
+}
+
+// At the thread's exit: the loop executor, the reactor `driver_here` made and the thread's count of
+// the driver, unless tasks are left (their wakers may still call the driver's unpark hook).
+fn loop_thread_exit(arg: *mut u8) {
+    let d: *mut LoopDriver = arg as *mut LoopDriver;
+    if !loop_executor_release() { return; }
+    let r: *mut Reactor = unsafe { d.own };
+    if r != 0 as *mut Reactor && !unsafe { reactor_has_parked(r as *const Reactor) } {
+        if reactor_current() == r { unsafe { reactor_set_current(0 as *mut Reactor); } }
+        unsafe { reactor_free(r); }
+    }
+    driver_release(d);
 }
 
 // A root future's wake state: on the heap, counted, as a waker may outlive the call.
@@ -65,7 +91,9 @@ unsafe fn root_wake_by_ref(p: *const u8) {
 unsafe fn root_wake_drop(p: *const u8) {
     let w: *mut RootWake = p as *mut RootWake;
     if unsafe { w.refs.fetch_sub(1) } == 1 {
+        let d: *mut LoopDriver = unsafe { w.driver };
         unsafe { dealloc(p as *mut u8, Layout::new::<RootWake>()); }
+        driver_release(d);
     }
 }
 
@@ -86,34 +114,43 @@ fn driver_here(e: *mut Executor) -> *mut LoopDriver {
         if fd < 0 { logos.lang.panic::panic("block_on: eventfd failed"); }
         d = unsafe { alloc(Layout::new::<LoopDriver>()) } as *mut LoopDriver;
         unsafe {
-            logos.lang.ptr::write(d, LoopDriver { notify_fd: fd, armed: 0 as *mut Reactor,
-                                                  waiting: atomic_i32_new(0), depth: 0 });
+            logos.lang.ptr::write(d, LoopDriver { refs: atomic_i64_new(1), notify_fd: fd,
+                                                  waiting: atomic_i32_new(0), depth: 0,
+                                                  own: 0 as *mut Reactor, warned: false });
         }
         loop_set_unpark(e, loop_unpark_hook as i64, d as i64);
+        let _: i32 = unsafe { logos_thread_at_exit(loop_thread_exit as *const u8, d as *mut u8) };
     }
     let mut r: *mut Reactor = reactor_current();
     if r == 0 as *mut Reactor {
         r = unsafe { reactor_new(REACTOR_URING_ENTRIES) };
-        if r != 0 as *mut Reactor { unsafe { reactor_set_current(r); } }
-    }
-    if r != 0 as *mut Reactor && unsafe { d.armed } != r {
-        unsafe {
-            let sqe: *mut u8 = reactor_get_sqe(r);
-            if sqe != 0 as *mut u8 {
-                logos_io_uring_prep_poll_multishot(sqe, d.notify_fd, POLLIN as i32);
-                logos_uring_sqe_set_data64(sqe, 0 as i64);
-                let _: i32 = logos_io_uring_submit_and_wait(r.ring, 0);
-                d.armed = r;
-            }
+        if r != 0 as *mut Reactor {
+            unsafe { reactor_set_current(r); d.own = r; }
+        } else if !unsafe { d.warned } {
+            unsafe { d.warned = true; }
+            reactor_unavailable_warn();
         }
     }
     d
 }
 
+// No reactor could be made (io_uring unavailable or the fds exhausted): `block_on` still runs
+// futures, waiting on its eventfd, but async I/O will find no reactor. Said once per thread.
+fn reactor_unavailable_warn() {
+    write_err("logos: warning: block_on: no reactor could be made on this thread (io_uring_setup ");
+    write_err("failed: io_uring disabled, or out of file descriptors); futures run, async I/O here panics\n");
+}
+
 // Waits for a completion or a wake from another thread.
 fn driver_wait(d: *mut LoopDriver) {
     let r: *mut Reactor = reactor_current();
-    if r != 0 as *mut Reactor && unsafe { d.armed } == r {
+    if r != 0 as *mut Reactor {
+        // The eventfd's poll re-armed if the kernel ended it (a CQ overflow) or this reactor is not
+        // the one it was armed on; with no free SQE, the completions are taken first.
+        if !unsafe { reactor_arm_notify(r, d.notify_fd) } {
+            let _: i32 = unsafe { reactor_poll(r, false) };
+            let _: bool = unsafe { reactor_arm_notify(r, d.notify_fd) };
+        }
         let _: i32 = unsafe { reactor_poll(r, true) };
     } else {
         wait_eventfd(unsafe { d.notify_fd });
@@ -127,6 +164,9 @@ fn driver_wait(d: *mut LoopDriver) {
 /// `block_on` on the thread it blocks the outer one's loop, with D4's warning.
 pub fn block_on<F: Future>(f: F) -> F::Output {
     if current_fiber() != 0 as i64 { return fiber_get(f); }
+    // A fiber scheduler installed on the thread (before its `sched_run`): `spawn_task` puts tasks
+    // on its executor, so its ready fibers run in this loop too.
+    let sp: *mut Scheduler = unsafe { logos_sched_get() } as *mut Scheduler;
     let e: *mut Executor = loop_executor();
     let d: *mut LoopDriver = driver_here(e);
     if unsafe { d.depth } > 0 { warn_blocking_off_fiber("block_on inside block_on"); }
@@ -134,11 +174,17 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
     let w: *mut RootWake = unsafe { alloc(Layout::new::<RootWake>()) } as *mut RootWake;
     unsafe {
         logos.lang.ptr::write(w, RootWake { refs: atomic_i64_new(1), woken: atomic_i32_new(1), driver: d });
+        d.refs.fetch_add(1);
     }
     let waker: Waker = unsafe { Waker::from_raw(RawWaker::new(w as *const u8, &ROOT_WAKER_VTABLE)) };
     let mut cx: Context<'_> = Context::from_waker(&waker);
     let mut f: F = f;
+    let mut busy: i64 = 0;
     loop {
+        // While something is always ready (a future or task that wakes itself), the reactor is
+        // still polled now and then, so the I/O others wait on completes (the schedulers' tick).
+        busy = busy + 1;
+        if busy % 61 == 0 { sched_io_tick(); }
         if unsafe { w.woken.swap(0i32) } == 1i32 {
             // `f` stays in this frame until it is dropped: pinned.
             let p: Pin<&mut F> = unsafe { Pin::new_unchecked(&mut f) };
@@ -151,6 +197,10 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
             }
         }
         if loop_run_round(e) { continue; }
+        if sp != 0 as *mut Scheduler && !unsafe { sched_empty(sp as *const Scheduler) } {
+            unsafe { sched_run(sp); }
+            continue;
+        }
         // Nothing ready: wait. A wake from another thread that comes after `waiting` is set
         // writes the eventfd; one before it is seen by the checks that follow.
         unsafe { d.waiting.store(1i32); }

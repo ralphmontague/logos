@@ -168,6 +168,8 @@ stdlib/lang/writ/objdata.logos	WritImage	-
 stdlib/lang/writ/objdata.logos	WritObjectData	-
 stdlib/lang/writ/row.logos	RowBuf	-
 stdlib/lcm/canon/idl.logos	Served	-
+stdlib/lcm/rt/fiber/fiber.logos	Scheduler	-
+stdlib/lcm/rt/fiber/future.logos	FutureSlot	-
 stdlib/lcm/rt/fiber/get.logos	FiberWake	-
 stdlib/lcm/rt/fiber/task.logos	Executor	-
 stdlib/lcm/rt/fiber/task.logos	TaskCell	-
@@ -179,6 +181,8 @@ stdlib/mem/bt/memstore.logos	SnapDesc	-
 stdlib/mem/bt/version/reference.logos	RefStore	-
 stdlib/mem/bt/version/reference.logos	RefWs	-
 stdlib/mem/core/any/anybox.logos	AnyBox	axis_anybox
+stdlib/mem/core/frames/frames.logos	RunShared	-
+stdlib/mem/core/frames/frames.logos	WakeCell	-
 stdlib/mem/core/sync/arc.logos	ArcInner	-
 stdlib/mem/core/writ/datatype.logos	Datatype	-
 stdlib/mem/wql/deem/tpl.logos	Tpl	-
@@ -202,6 +206,8 @@ stdlib/std/io/aio/aio.logos	Timeout	-
 stdlib/std/io/aio/aio.logos	WriteAtOp	-
 stdlib/std/io/aio/aio.logos	WriteVectoredOp	-
 stdlib/std/io/bytes/bytes.logos	BytesInner	-
+stdlib/std/rt/fiber/block_on.logos	LoopDriver	-
+stdlib/std/rt/fiber/block_on.logos	RootWake	-
 stdlib/std/rt/fiber/reactor.logos	IoOp	-
 stdlib/std/rt/fiber/thread.logos	SpscRing	-
 stdlib/std/rt/fiber/thread.logos	Thread	-
@@ -235,6 +241,14 @@ stdlib/std/rt/fiber/thread.logos	Thread	-
 # atomics: two threads write them (the producer `tail`, the consumer `head`, the
 # worker and its wakers `sleeping`), and as plain fields the cross-thread wake was
 # lost (a Dekker pair without ordering). Reached through raw pointers only. No axis.
+#
+# — `Scheduler`, `FutureSlot` (logos.lcm.fiber), `RunShared`, `WakeCell` (logos.mem.frames),
+# `LoopDriver`, `RootWake` (std.rt.fiber.block_on) APPEAR here (series async-adv, ADR 0069).
+# REVIEWED and intended. Each holds an atomic written from other threads by design: the
+# scheduler's count of fibers waiting in `get()`, the future slot's handshake word, a frame-stack
+# run's reference count, lock and queue and a call cell's count and queued flag, the loop
+# driver's and the root waker's reference counts. Reached through raw pointers only (wakers'
+# data, `*mut` fields); no `&` parameter of these types exists. No axis.
 #
 # — `Served<H>` (logos.lcm.canon.idl, ADR 0064 I5) APPEARS here.
 # REVIEWED and intended. It is the object a container handle is served as: an
@@ -379,5 +393,11 @@ stdlib/std/io/http/parse.logos	1
 stdlib/std/io/http/serialize.logos	1
 stdlib/std/io/http/types.logos	5
 stdlib/std/os/unix/signal/signal.logos	2
+# — `stdlib/std/rt/fiber/block_on.logos` 1 and `stdlib/std/rt/fiber/reactor.logos` 1 (series
+# async-adv): not launderings. The pattern spans two arguments of one call, as the thread.logos
+# line's `pthread_create(.., 0 as *const u8, fp, t as *mut u8)`: `logos_thread_at_exit(f as
+# *const u8, d as *mut u8)` and `nanosleep(&ts as *const KernelTimespec as *const u8, 0 as *mut u8)`.
+stdlib/std/rt/fiber/block_on.logos	1
+stdlib/std/rt/fiber/reactor.logos	1
 stdlib/std/rt/fiber/thread.logos	1
 stdlib/std/time/time.logos	1

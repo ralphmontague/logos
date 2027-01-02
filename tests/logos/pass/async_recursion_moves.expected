@@ -1,0 +1,7 @@
+tree 32
+binary 1024, used 0
+via local 10
+via block 10
+via env 11
+awaits in env 101
+pinned in place 42

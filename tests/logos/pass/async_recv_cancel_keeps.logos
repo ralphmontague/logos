@@ -1,0 +1,62 @@
+// ADR 0069 D5, adversarial round: a receive cancelled as the kernel completes it (a 1 ms `timeout`
+// around `recv`, the byte arriving about then) keeps its bytes for the socket's next receive. On
+// io_uring the completion, not the readiness, is delivered: before, about one byte in 200 was lost.
+package async_recv_cancel_keeps;
+use logos.std.fmt;
+use logos.std.time;
+use logos.std.rt.fiber;
+use logos.std.io.net;
+use logos.std.io.aio;
+use logos.lcm.fiber;
+use logos.lang.atomic;
+
+let PORT: u16 = 23482;
+let ROUNDS: i64 = 200;
+extern fn usleep(us: u32) -> i32;
+static mut READY: i64 = 0;
+extern fn logos_atomic_fetch_add64(ptr: *mut i64, v: i64) -> i64;
+extern fn logos_atomic_store64(ptr: *mut i64, val: i64);
+
+fn sender(arg: *mut u8) -> *mut u8 {
+    unsafe { usleep(20000); }
+    let s: TcpStream = block_on(async { connect(ip4(127, 0, 0, 1), PORT).await.ok().unwrap() });
+    let mut i: i64 = 0;
+    let b: [u8; 1] = [7u8; 1];
+    while i < ROUNDS {
+        while unsafe { logos_atomic_fetch_add64(&mut READY as *mut i64, 0) } <= i {}
+        unsafe { usleep((900 + (i * 37) % 200) as u32); }   // around the 1 ms timeout
+        let _ = block_on(async { send(&s, &b).await });
+        i = i + 1;
+    }
+    0 as *mut u8
+}
+
+fn main() -> i32 {
+    let l: TcpListener = tcp_listen(ip4(127, 0, 0, 1), PORT, 4);
+    let _t = unsafe { logos.std.thread::thread_spawn(sender as *const u8, 0 as *mut u8) };
+    let (got, timeouts): (i64, i64) = block_on(async move {
+        let s: TcpStream = accept(&l).await.ok().unwrap();
+        let mut got: i64 = 0;
+        let mut tos: i64 = 0;
+        let mut buf: [u8; 16] = [0u8; 16];
+        let mut round: i64 = 0;
+        while round < ROUNDS {
+            unsafe { logos_atomic_store64(&mut READY as *mut i64, round + 1); }
+            // wait for this round's byte: timeouts of 1 ms, retried up to 200 times
+            let mut tries: i64 = 0;
+            let mut have: bool = false;
+            while !have && tries < 200 {
+                match timeout(duration_from_millis(1), recv(&s, &mut buf)).await {
+                    Result::Ok(Result::Ok(n)) => { got = got + n as i64; have = true; }
+                    Result::Ok(Result::Err(_)) => { tries = 1000; }
+                    Result::Err(_) => { tos = tos + 1; tries = tries + 1; }
+                }
+            }
+            round = round + 1;
+        }
+        (got, tos)
+    });
+    let _ = timeouts;
+    println!("rounds {} bytes received {}", ROUNDS, got);
+    0
+}

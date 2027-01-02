@@ -435,6 +435,7 @@ kernel writes into freed memory.
     callee's future in a frame of a `FrameStack`; awaited under `fs.run(root)`, the call goes on the
     run stack instead of being polled, the caller returns Pending, and the driver polls the topmost
     call alone; when it completes the driver pops it and resumes its caller, which takes the output.
+    (Series async-adv replaced this driver: each call is polled with a waker of its own, below.)
     The thread's stack stays flat at any depth (100000 levels in 40 MB of frames, 0.03 s at -O2), and
     a wake polls only the frame that waits. Frames are cut from 64 KiB blocks by a moving top (a
     segmented stack; a larger frame gets a block of its own; an emptied block is kept as the one spare),
@@ -442,7 +443,8 @@ kernel writes into freed memory.
     to it). Past the byte limit (64 MiB by default) `call` gives `AllocError`, and so does every later
     one until `clear_exhausted`. Dropping a run drops the calls' futures from the top, each drop
     shallow. Awaited outside a run, a call is polled in place, as a box. Calls on one stack run one at a
-    time, the later one first. `FrameStack` is also an `Allocator`, for `Box::try_new_in(f, &fs)`.
+    time, the later one first (series async-adv: runs interleave). `FrameStack` is also an
+    `Allocator`, for `Box::try_new_in(f, &fs)`.
   - Tests: async_frame_stack, async_recursion_boxed; fail/async_recursion_held, async_recursion_mutual.
 - R7, series async-loop (2027-01-02): an executor without fibers, driven from a plain loop.
   - The executor of R4 gets a second mode: a thread with no fiber scheduler has a loop executor (the
@@ -456,7 +458,8 @@ kernel writes into freed memory.
     executor's tasks, and while none is ready it waits on the thread's reactor (made if the thread has
     none), where an eventfd of the thread is polled too: a wake from another thread that finds the
     loop waiting writes it. So timers, sockets and files work off fibers as on them. The driver, the
-    eventfd and a reactor it made last for the thread, as the loop executor does. On a fiber
+    eventfd and a reactor it made last for the thread, as the loop executor does (series async-adv:
+    given back when the thread exits). On a fiber
     `block_on(f)` is `f.get()`: it parks the fiber, not the thread.
   - D4: a fiber-blocking call off any fiber blocks the thread, with a warning on stderr once per
     operation. The reactor's park (`reactor_submit_and_park`, under the TCP calls and `fiber_sleep_*`)
@@ -470,3 +473,157 @@ kernel writes into freed memory.
   - Tests: async_block_on (timers, `timeout`, tasks, a wake from another OS thread for the root and
     for a task, D4's blocking sleep and nested `block_on`), async_block_on_tcp (aio_tcp's echo server
     with no fiber anywhere).
+- Adversarial testing, series async-adv (2027-01-02): five rounds of red-team programs against R1 to
+  R7, each round's findings fixed before the next.
+  - Round 1 (R6b, the stack-slot rule and the frame stack).
+    - A future with no drop glue (`ManuallyDrop`), pinned in place across an await, was put on the
+      stack: the rule saw no use of its slot after the await, as `Pin::new_unchecked(&mut m.value)`
+      took its address into a frame slot. A slot whose type is `#[no_auto_drop]` is not looked into
+      for an async body's future.
+    - False E0733, and the liveness behind it: reachability went round a loop's back edge (boxed
+      recursion in a `while`: the temp of the next iteration counted as live across this one's
+      await). Liveness is now per block, with kills (a store of the whole slot, a copy into it): a
+      slot is across an await point when its next event after it is a use, or it is live out.
+    - False E0733 for the recursive future moved through a second local, a block's value or an async
+      block's env before the box: each asked the size of the body's own future while the body was
+      generated (its frame not laid out). `size_const` now leaves such a size to LLVM
+      (`ptrtoint(gep null, 1)` over the type by value); the `__awaitee` binding copied by the LLVM
+      type's size, 4 of a future's 48 bytes, now by the Logos layout; the state word is addressed
+      through `{ env, u32 }`, not a byte offset computed from a frameless env.
+    - The frame stack's driver polled the topmost call alone, with the run's waker: two runs of one
+      stack interleaved crashed, a nested run's drop unwound the other's calls, a select or timeout
+      around a call never saw its other branch, a join whose later call waited on the earlier one
+      hung, and an executor nested in a call hung. Now each run has its own state, and each pushed
+      call a cell whose waker queues it on its run and wakes the run's task; a completed call wakes
+      its caller's waker; a dropped call leaves its run from the middle; a call awaited again before
+      the driver polled it (a nested executor) is polled in place from then on. A future that
+      returns Pending without arranging a wake is not polled again, as under any executor.
+    - Frames over 16-aligned were aligned to the block, not to the address; an oversized frame asked
+      the allocator for its block before the limit refused it. Both fixed.
+    - Left as they are: a call still held when its run is dropped has its future dropped with the
+      run's (awaiting it panics); `let mut v = Vec::new(); v.push(x)` with `x` of an opaque type
+      (any `impl Trait`, not only futures) and the element type inferred from the push is an ICE in
+      mono (a general ADR 0041 gap; through a generic function it works).
+  - Round 2 (R7, block_on and the loop executor).
+    - A CQ overflow ends a multishot poll (a CQE without F_MORE): the eventfd's poll was never
+      re-armed, so a wake from another thread no longer reached a waiting `block_on` (or a pool
+      worker). The reactor now owns the poll (`reactor_arm_notify`) and sees its end; it is re-armed
+      before each blocking wait. The driver's "armed on" pointer could also match a new reactor made
+      at a freed one's address (ABA): gone with it. A cancellation's own completion, which shared
+      user_data 0 with the poll, has its own.
+    - Something always ready (a future or task waking itself) kept the reactor from being polled:
+      `block_on` and the fiber scheduler (`sched_run`) now take the ready completions every 61
+      rounds (Tokio's interval), through a hook the reactor installs in lcm.
+    - A `block_on` nested in a task broke the outer round, which ran "up to the last task queued"
+      and never met it again once the inner loop had run it: a round runs as many tasks as were
+      queued at its start.
+    - A thread's driver, eventfd, reactor and loop executor leaked when it exited (two descriptors
+      per thread). They are given back at the thread's exit (a pthread key's destructor,
+      `logos_thread_at_exit` in the C runtime), the executor only if no task is left on it; the
+      driver is counted, as a root waker may outlive the thread. A thread where no reactor can be
+      made says so once, instead of the misleading D5 panic later.
+    - `block_on` off any fiber on a thread with a fiber scheduler installed (before its `sched_run`)
+      hung on a task spawned there (it goes to the scheduler's executor): `block_on` now runs the
+      scheduler's ready fibers in its loop.
+    - A receive cancelled as the kernel completes it lost its bytes on io_uring (a `timeout` around
+      `recv`; the epoll engine delivers readiness and lost nothing). The bytes are kept for the
+      socket and its next receive returns them first (`recv`, `recv_vectored`, the blocking `Read`);
+      closing the stream drops them. (Round 4 extended it to accepted connections and datagrams.)
+    - D4 with no reactor: `fiber_sleep_*` off any fiber blocks the thread (it returned -22).
+  - Round 3 (the compiler: drops, borrows, captures, inference, Send).
+    - An async fn's pattern parameters (`(a, _): T`, `S { x, .. }: S`, `_: T`) were bound by the
+      wrapper, so a part the pattern did not bind, or a binding the body read only through a Copy
+      field, was dropped when the future was made (a guard released before the body ran); a by-value
+      `self` read through a Copy field the same. The async fn's body now captures every argument
+      whole (rustc's `let p = p;`), and a pattern parameter is passed as `__async_arg_i` and bound in
+      the body (`let mut __async_arg_i = __async_arg_i; let PAT = __async_arg_i;`); an async
+      closure's pattern parameter the same. Drop order is rustc's.
+    - `x op= e` over primitives read `x` before evaluating `e` (`x += { x = 100; 1 }` gave 6, rustc
+      101; so did `x += f(&mut x).await`): an operand that is not a literal or a variable is taken
+      into a temporary first. (Not async-specific.)
+    - Left as they are (false rejections, on the safe side): an awaited result is tied to every
+      argument's borrow (`m.get(&k).await` keeps `k` borrowed: the borrow checker reads the
+      opaque future's `Output` through `poll`'s signature, not the regions the output names), and a
+      generic executor instantiated at a future whose output is a reference is refused inside it
+      (the elided reference in `Poll<F::Output>` is taken to borrow `cx`); an async block's output
+      is not inferred from an expected `Future<Output = T>` bound (literals fall back to `i32`); a
+      deferred `let r; r = f();` of an RPIT value (every async fn's) is an ICE in codegen; a local
+      moved out and assigned again after an await is still seen as held across it by the Send
+      analysis. Found along the way and not async: a generic parameter named like a struct in scope
+      resolves its projection to the struct; a `ref` parameter is typed `&<error>`.
+  - Round 4 (the runtime: pool, tasks, cancellation, engines).
+    - A worker's inbox was single-producer, but every thread that wakes a fiber of the worker pushes
+      to it: concurrent wakes overwrote each other and fibers hung. Producers now take turns.
+    - A pool worker exited at shutdown under a task or a `get()` still waiting for a wake from another
+      thread (the wake then reached a freed `Thread`): a worker stays while fibers wait in `get()` or
+      its executor has live tasks, so `thread_pool_join` waits for them.
+    - A worker's inbox was drained only when no fiber was ready: a fiber yielding in a loop kept jobs
+      and cross-thread wakes out. The scheduler's I/O tick drains it.
+    - `thread_pool_free` closed each worker's eventfd a second time (the worker had at its exit),
+      taking descriptors opened since. Only `thread_pool_free` closes it.
+    - A `get()` on the scheduler of a thread outside any pool, woken from another thread, resumed its
+      fiber on the waking thread; it now panics, as `schedule()` does (no inbox can reach the fiber).
+    - The lcm `FutureSlot` paired two plain fields across threads (the round 1 `sleeping` bug): one
+      atomic state word now (nothing, value in, consumer parked).
+    - An accept or a `recv_from` cancelled as io_uring completed it closed the connection or lost the
+      datagram: both are kept for the listener's or the socket's next accept or receive (with the
+      sender's address), the fiber API and the blocking calls included; closing drops them. The
+      fiber API's `async_recv` now reads the kept bytes first too. A send completed while cancelled
+      still reports nothing (a retry sends the bytes twice): nothing can take them back.
+    - The epoll engine: reads, writes, vectored ones and accept after readiness could block the thread
+      (another reader took what was ready; a large `writev`); they are done non-blocking now
+      (MSG_DONTWAIT on a socket, O_NONBLOCK around the call otherwise). `connect` is started
+      non-blocking and parked until writable, so a timeout around it fires (it blocked for the whole
+      handshake, minutes for an unreachable host); the socket's flags are put back after. `send`
+      and `sendmsg` pass MSG_NOSIGNAL. Timeouts are in a heap by deadline and a table by user_data:
+      100k concurrent timeouts took 10 s (each poll scanned them all, each cancel searched them),
+      now 0.5 s.
+    - A write to a peer that closed killed the process with SIGPIPE (`writev` on both engines,
+      `send` on epoll): making a ring sets SIGPIPE to ignored when it is at its default, as Rust's
+      runtime does for every program.
+  - Round 5 (the fixes of rounds 1 to 4, attacked again).
+    - A closure with two `_` parameters bound both to one slot: the second argument was dropped twice
+      and the first leaked (a double free for a `Box`; older than this series). Each `_` has a slot
+      of its own now, and an async closure's `_: T` is held by its future to the end of its body,
+      as an async fn's.
+    - A select or a timeout dropping a pending chain of frame-stack calls dropped each call's callee
+      in turn, one level of the thread's stack each (a segfault past some 10000 levels at -O0): a
+      call dropped while pushed drops the calls pushed under it first, newest first, each shallow
+      (a call notes the call the driver was polling when it was pushed).
+    - A `block_on` nested in a call's body, awaiting a call of the same stack, hung: the call went
+      to the outer run, which nothing drove meanwhile. A call is pushed only when the driver's own
+      poll reaches it (its waker is the cell's the driver polls with; a combinator passing the
+      context on keeps it); otherwise it is polled in place.
+    - The `sret` rewrite covered only direct calls: a call through a pointer or a vtable still
+      crashed SelectionDAG at 100 KB. Every call site returning over 1 KiB now takes the pointer
+      explicitly. Widening the rewrite once made a call that passed such a function as an argument
+      into a call of it: that is excluded, and a test holds it.
+    - A stream closed while a receive on it was in flight, its number taken by a new connection,
+      then the receive dropped: io_uring had completed it on the old socket, and its bytes went to
+      the number's stash, so the new connection read the old one's. An operation notes its
+      descriptor's close count when submitted (`stash_epoch`, counted by the API's `close`), and
+      what it got while cancelled is kept only if the number was not closed since. A descriptor
+      closed behind the API (libc's `close`) while an operation on it is in flight is not covered.
+    - epoll: a timeout of `i64::MAX` ns overflowed to a negative deadline, read as no deadline, and
+      every timer of the thread stopped (the deadline saturates now, the wait is capped at
+      `INT32_MAX` ms); a descriptor closed with an operation parked and its number opened again
+      kept the stale registration (the new socket's operations never woke, or `epoll_ctl` failed
+      with ENOENT): an operation parking on a number whose file changed (`fstat`) completes the
+      old operations with -EBADF and registers anew.
+    - A worker that found an inbox full spun forever: two workers filling each other's, or one
+      its own. It drains its own inbox while it waits.
+    - A fiber waiting in `get()` on a future that returned Pending and kept no waker kept its
+      worker, and `thread_pool_join`, waiting forever: `get()` panics then (nothing can wake it).
+    - Left as they are: the `sleep` of logos.std.io.aio and libc's `sleep` are ambiguous when both
+      are in scope (write the path).
+  - Also fixed: a large aggregate moved by a first-class load and store (a generic `T` moved by
+    value: `AsyncBlock::new` moving an env holding a 20 KB array) is now a `memcpy` at every level,
+    and a function returning an aggregate over 1 KiB returns it through an explicit `sret` pointer
+    (the calls given a temporary of the caller's): at -O0 SelectionDAG split such a load, store or
+    return per element and took minutes (20 KB), or crashed (100 KB).
+  - Tests: async_recursion_moves, async_frame_stack_runs, async_block_on_adversarial,
+    async_recv_cancel_keeps, async_pattern_params, compound_assign_rhs_first, async_pool_wakes,
+    async_pool_shutdown, async_io_cancel_keeps, async_large_frame, async_frame_stack_cancel,
+    async_stash_closed_fd, async_pool_inbox_full, closure_wild_params, large_return_indirect;
+    async_frame_stack's leaf now wakes its waker. The epoll engine's fixes were checked with the
+    rounds' probes on both engines (the suite runs io_uring).

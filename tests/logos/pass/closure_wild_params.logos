@@ -1,0 +1,33 @@
+// Each `_` parameter of a closure is a slot of its own: with two, the second argument was dropped
+// twice and the first leaked (a double free for a `Box`). An async closure's `_: T` is held by
+// its future until the body ends, as rustc's (and as an async fn's).
+package closure_wild_params;
+use logos.std.fmt;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.pin.Pin;
+use logos.lang.future.Future;
+use logos.mem.boxed;
+
+struct N { id: i64 }
+impl Drop for N { fn drop(&mut self) { println!("drop {}", self.id); } }
+fn block<F: Future>(f: F) -> F::Output {
+    let mut f = f;
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(&w);
+    loop { match unsafe { Pin::new_unchecked(&mut f) }.poll(&mut cx) { Poll::Ready(v) => { return v; } Poll::Pending => {} } }
+}
+fn main() -> i32 {
+    let c = |_: N, _: N| -> i64 { println!("sync body"); 1 };
+    println!("-> {}", c(N { id: 1 }, N { id: 2 }));
+    let cb = |_: Box<N>, x: i64, _: Box<N>| -> i64 { println!("boxed body"); x };
+    println!("-> {}", cb(Box::new(N { id: 3 }), 7, Box::new(N { id: 4 })));
+    let ac = async |_: Box<N>, _: Box<N>| -> i64 { println!("async body"); 1 };
+    let f = ac(Box::new(N { id: 5 }), Box::new(N { id: 6 }));
+    println!("future made");
+    println!("-> {}", block(f));
+    let one = async |_: N| -> i64 { println!("one body"); 2 };
+    let f1 = one(N { id: 7 });
+    println!("future made");
+    println!("-> {}", block(f1));
+    0
+}

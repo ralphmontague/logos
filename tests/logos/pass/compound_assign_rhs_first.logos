@@ -1,0 +1,39 @@
+// A primitive `x op= e` evaluates `e` before it reads `x` (rustc's order for primitive operands):
+// `x += { x = 100; 1 }` is 101, and an awaited operand that writes `x` is seen the same way.
+package compound_assign_rhs_first;
+use logos.std.fmt;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.pin.Pin;
+use logos.lang.future.Future;
+
+fn block_on<F: Future>(f: F) -> F::Output {
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(&w);
+    let mut f: F = f;
+    loop {
+        let p = unsafe { Pin::new_unchecked(&mut f) };
+        match p.poll(&mut cx) { Poll::Ready(v) => return v, Poll::Pending => {} }
+    }
+}
+fn set(p: &mut i64, v: i64) -> i64 { *p = v; 1 }
+async fn set_later(p: &mut i64, v: i64) -> i64 { *p = v; 2 }
+async fn run() -> i64 {
+    let mut x = 5i64;
+    x += set_later(&mut x, 200).await;
+    x
+}
+fn main() {
+    let mut x = 5i64;
+    x += { x = 100; 1 };
+    println!("block {}", x);
+    let mut y = 5i64;
+    y *= set(&mut y, 7);
+    println!("call {}", y);
+    let mut z = 10u32;
+    z -= { z = 50; 8 };
+    println!("u32 {}", z);
+    let mut f = 1.5f64;
+    f += { f = 10.0; 0.5 };
+    println!("f64 {}", f);
+    println!("await {}", block_on(run()));
+}

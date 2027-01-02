@@ -1,0 +1,100 @@
+// ADR 0069, adversarial series: a pool worker's inbox takes wakes from many threads at once.
+// Fibers on worker 0 wait in `get()` on cells that workers 1..4 complete concurrently (a lost
+// inbox entry hung the pool, an overwritten one resumed the wrong fiber); and the lcm FutureSlot
+// handshake between two workers (the value and the waiter were plain fields on both sides).
+package async_pool_wakes;
+use logos.std.fmt;
+use logos.lang.atomic;
+use logos.lang.alloc;
+use logos.lang.pin;
+use logos.lang.task;
+use logos.lang.future;
+use logos.std.rt.fiber;
+use logos.lcm.fiber;
+
+extern fn logos_atomic_fetch_add64(ptr: *mut i64, v: i64) -> i64;
+
+struct Cell { state: AtomicI32, value: i64, waker: Option<Waker> }
+struct WaitCell { c: *mut Cell }
+impl Future for WaitCell {
+    type Output = i64;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<i64> {
+        let c: *mut Cell = self.get_mut().c;
+        let st: i32 = unsafe { c.state.load() };
+        if st == 2i32 { return Poll::Ready(unsafe { c.value }); }
+        if st == 1i32 { return Poll::Pending; }
+        unsafe { c.waker = Option::Some(cx.waker().clone()); }
+        if unsafe { c.state.compare_exchange(0i32, 1i32) } { return Poll::Pending; }
+        unsafe { c.waker = Option::None; }
+        Poll::Ready(unsafe { c.value })
+    }
+}
+fn producer(arg: i64) {
+    let c: *mut Cell = arg as *mut Cell;
+    unsafe { c.value = 1 + c.value; }
+    if unsafe { c.state.swap(2i32) } == 1i32 {
+        unsafe { match c.waker.take() { Option::Some(w) => { w.wake(); } Option::None => {} } }
+    }
+}
+
+let M: i64 = 32;
+let R: i64 = 400;
+let P: i32 = 4;
+static mut POOL: *mut ThreadPool = 0 as *mut ThreadPool;
+static mut SUM: i64 = 0;
+static mut LEFT: i64 = 0;
+
+fn waiter(arg: i64) {
+    let mut s: i64 = 0;
+    let mut i: i64 = 0;
+    while i < R {
+        let mut cell: Cell = Cell { state: atomic_i32_new(0), value: i, waker: Option::None };
+        let tgt: i32 = 1 + ((arg + i) % (P as i64)) as i32;
+        unsafe { thread_submit(POOL, tgt, producer, &mut cell as *mut Cell as i64) };
+        s = s + WaitCell { c: &mut cell as *mut Cell }.get();
+        i = i + 1;
+    }
+    unsafe { let _ = logos_atomic_fetch_add64(&mut SUM as *mut i64, s); }
+    unsafe { if logos_atomic_fetch_add64(&mut LEFT as *mut i64, 0 - 1) == 1 { thread_pool_signal_done(POOL); } }
+}
+fn starter(arg: i64) {
+    let mut k: i64 = 0;
+    while k < M { spawn(waiter, k); k = k + 1; }
+}
+
+let SLOTS: i64 = 20000;
+static mut SLOT_SUM: i64 = 0;
+fn slot_producer(arg: i64) {
+    let s: *mut FutureSlot<i64> = arg as *mut FutureSlot<i64>;
+    unsafe { future_complete(s, 1); }
+}
+fn slot_consumer(arg: i64) {
+    let mut i: i64 = 0;
+    let mut sum: i64 = 0;
+    while i < SLOTS {
+        let s: *mut FutureSlot<i64> = future_slot_new::<i64>();
+        unsafe { thread_submit(POOL, 0, slot_producer, s as i64); }
+        sum = sum + unsafe { future_get(s) };
+        unsafe { dealloc(s as *mut u8, Layout::new::<FutureSlot<i64>>()); }
+        i = i + 1;
+    }
+    unsafe { SLOT_SUM = sum; thread_pool_signal_done(POOL); }
+}
+
+fn main() -> i32 { unsafe {
+    POOL = thread_pool_new(P + 1);
+    LEFT = M;
+    thread_pool_start(POOL);
+    thread_submit(POOL, 0, starter, 0);
+    thread_pool_join(POOL);
+    thread_pool_free(POOL);
+    println!("wakes from {} threads: sum {} expected {}", P, SUM, M * (R * (R + 1) / 2));
+
+    POOL = thread_pool_new(2);
+    thread_pool_start(POOL);
+    thread_submit(POOL, 1, slot_consumer, 0);
+    thread_pool_join(POOL);
+    thread_pool_free(POOL);
+    println!("future slots across workers: {} of {}", SLOT_SUM, SLOTS);
+    return 0;
+} }

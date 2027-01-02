@@ -39,6 +39,7 @@ extern fn logos_io_uring_peek_cqe2(ring: *mut u8, cqe_out: *mut *mut u8) -> i32;
 extern fn logos_io_uring_cqe_result(cqe: *mut u8)                     -> i32;
 extern fn logos_io_uring_cqe_advance(ring: *mut u8, cqe: *mut u8);
 extern fn logos_io_uring_cqe_user_data(cqe: *mut u8)                  -> i64;
+extern fn logos_io_uring_cqe_flags(cqe: *mut u8)                      -> u32;
 extern fn logos_uring_sqe_set_data64(sqe: *mut u8, data: i64);
 extern fn logos_io_uring_prep_cancel64(sqe: *mut u8, user_data: i64, flags: i32);
 
@@ -52,6 +53,8 @@ extern fn logos_reactor_set(ptr: *mut u8);
 pub struct Reactor {
     ring:         *mut u8,   // io_uring struct (size = logos_io_uring_sizeof())
     parked_count: i64,       // number of fibers awaiting CQEs
+    notify_fd:    i32,       // the eventfd polled on the ring (user_data 0), -1 none
+    notify_armed: bool,      // its multishot poll is armed (the kernel ends it on a CQ overflow)
 }
 
 /// Allocates and initialises a new reactor with `entries` SQ/CQ slots.
@@ -68,6 +71,10 @@ pub unsafe fn reactor_new(entries: i32) -> *mut Reactor {
     let r: *mut Reactor = alloc(Layout::new::<Reactor>()) as *mut Reactor;
     r.ring = ring;
     r.parked_count = 0;
+    r.notify_fd = -1;
+    r.notify_armed = false;
+    // The schedulers of the thread poll it now and then while fibers stay ready.
+    sched_set_io_hook(reactor_io_tick as i64);
     return r;
 }
 
@@ -77,6 +84,31 @@ pub unsafe fn reactor_free(r: *mut Reactor) {
     logos_io_uring_exit(r.ring);
     dealloc(r.ring, Layout::from_size_align_unchecked(logos_io_uring_sizeof() as usize, 16));
     dealloc(r as *mut u8, Layout::new::<Reactor>());
+}
+
+/// Polls eventfd `fd` on `r`'s ring (a multishot poll, user_data 0), so a blocking `reactor_poll`
+/// wakes when it is written; re-arms it if the kernel ended it (a CQ overflow ends a multishot
+/// request). False if the ring had no free SQE.
+pub unsafe fn reactor_arm_notify(r: *mut Reactor, fd: i32) -> bool {
+    if r.notify_armed && r.notify_fd == fd { return true; }
+    let sqe: *mut u8 = reactor_get_sqe(r);
+    if sqe == 0 as *mut u8 { return false; }
+    logos_io_uring_prep_poll_multishot(sqe, fd, POLLIN as i32);
+    logos_uring_sqe_set_data64(sqe, 0 as i64);
+    let _: i32 = logos_io_uring_submit_and_wait(r.ring, 0);
+    r.notify_fd = fd;
+    r.notify_armed = true;
+    return true;
+}
+
+// The schedulers' I/O tick: the completions ready now, without waiting.
+fn reactor_io_tick() {
+    let r: *mut Reactor = reactor_current();
+    if r != 0 as *mut Reactor { let _: i32 = unsafe { reactor_poll(r, false) }; }
+    // A pool worker's inbox too (thread.logos): jobs and cross-thread wakes would otherwise wait
+    // until no fiber of the worker is ready, which a fiber looping on `yield_fiber` never allows.
+    let t: *mut Thread = unsafe { logos_thread_get() } as *mut Thread;
+    if t != 0 as *mut Thread { let _: bool = drain_inbox(t); }
 }
 
 /// Installs `r` as the current thread's reactor (asm TLS slot).
@@ -174,6 +206,14 @@ fn write_err(s: &str) {
 /// Writes D4's warning for a fiber-blocking call made off any fiber, once per operation (`site`:
 /// the operation's own string literal, which also names it in the message).
 pub fn warn_blocking_off_fiber(site: &str) {
+    if !first_time_at(site) { return; }
+    write_err("logos: warning: ");
+    write_err(site);
+    write_err(" blocks the thread: it waits off any fiber (ADR 0069 D4); shown once per operation\n");
+}
+
+// True the first time it is asked with this literal (its address is the key).
+fn first_time_at(site: &str) -> bool {
     let key: i64 = site.as_ptr() as i64;
     let mut first: bool = true;
     unsafe {
@@ -194,10 +234,7 @@ pub fn warn_blocking_off_fiber(site: &str) {
         }
         logos_atomic_store64(lock, 0);
     }
-    if !first { return; }
-    write_err("logos: warning: ");
-    write_err(site);
-    write_err(" blocks the thread: it waits off any fiber (ADR 0069 D4); shown once per operation\n");
+    first
 }
 
 /// Drains completions from the ring, re-enqueuing each CQE's fiber with the result in its FLS[0].
@@ -255,18 +292,25 @@ struct KernelTimespec {
 extern fn logos_io_uring_prep_timeout(sqe: *mut u8, ts: *const u8,
                                        count: i32, flags: i32);
 
+extern fn nanosleep(req: *const u8, rem: *mut u8) -> i32;
+
 /// Sleeps the current fiber for `ns` nanoseconds via `IORING_OP_TIMEOUT`, on a thread with a
-/// reactor installed; off any fiber it blocks the thread, with D4's warning.
-/// Returns 0 on success (kernel `-ETIME` normalised); -22 for no reactor or
+/// reactor installed; off any fiber it blocks the thread, with D4's warning, reactor or not.
+/// Returns 0 on success (kernel `-ETIME` normalised); -22 for no reactor on a fiber or
 /// negative `ns`, -12 when the SQ is full.
 pub fn fiber_sleep_ns(ns: i64) -> i32 {
-    let r: *mut Reactor = reactor_current();
-    if r == 0 as *mut Reactor { return 0 - 22; }
     if ns < 0 as i64 { return 0 - 22; }
     let ts: KernelTimespec = KernelTimespec {
         tv_sec:  ns / 1000000000 as i64,
         tv_nsec: ns % 1000000000 as i64,
     };
+    let r: *mut Reactor = reactor_current();
+    if r == 0 as *mut Reactor {
+        if current_fiber() != 0 as i64 { return 0 - 22; }
+        warn_blocking_off_fiber("fiber_sleep_ns");
+        let _: i32 = unsafe { nanosleep(&ts as *const KernelTimespec as *const u8, 0 as *mut u8) };
+        return 0;
+    }
     unsafe {
         let sqe: *mut u8 = reactor_get_sqe(r);
         if sqe == 0 as *mut u8 { return 0 - 12; }
@@ -286,6 +330,10 @@ pub fn fiber_sleep_ms(ms: i64) -> i32 {
     return fiber_sleep_ns(ms * 1000000 as i64);
 }
 
+// The user_data of a request whose completion nobody waits for (a cancellation): even, as a fiber
+// pointer is, but no fiber's; 0 is the notify eventfd's poll, whose end must be seen.
+const UD_IGNORED: i64 = 2;
+
 // Hand a single CQE to its waiting fiber: write the result into the
 // fiber's FLS[0] and enqueue it back onto the scheduler's run queue.
 unsafe fn reactor_dispatch_cqe(r: *mut Reactor, cqe: *mut u8) {
@@ -299,12 +347,211 @@ unsafe fn reactor_dispatch_cqe(r: *mut Reactor, cqe: *mut u8) {
         op.state.store(OP_DONE);
         r.parked_count = r.parked_count - 1 as i64;
         match w { Some(w) => { w.wake(); } None => {} }
-    } else if ud != 0 as i64 {
+    } else if ud == 0 as i64 {
+        // The notify eventfd's multishot poll: with no F_MORE the kernel ended it (a CQ overflow).
+        if (logos_io_uring_cqe_flags(cqe) & 2u32) == 0u32 { r.notify_armed = false; }
+    } else if ud == UD_IGNORED {
+        // A cancellation's own completion.
+    } else {
         // FLS slot 0 receives the CQE result. Fiber.fls is private to the lcm
         // fiber core now, so go through its exported helper.
         fiber_store_cqe_result(ud, res as i64);
         unpark_fiber(ud);
         r.parked_count = r.parked_count - 1 as i64;
+    }
+}
+
+// ── Bytes of a cancelled receive (ADR 0069 D5) ─────────────────────────────
+//
+// A receive cancelled as the kernel completes it (a `timeout` firing as the bytes arrive) got bytes
+// its future can no longer return: io_uring delivers the completion, not the readiness. They are
+// kept for the socket, and its next receive returns them first; closing the socket drops them (its
+// descriptor may be reused). Process-wide, as descriptors are, behind a spin lock; empty, a receive
+// pays one atomic load.
+
+extern fn logos_atomic_load64(ptr: *mut i64) -> i64;
+extern fn logos_atomic_fetch_add64(ptr: *mut i64, v: i64) -> i64;
+
+// kind: STASH_BYTES (a stream's bytes, read on in order), STASH_CONN (an accepted socket's fd, in
+// `data`'s 4 bytes), STASH_DGRAM (a datagram: its sender's 16-byte address, then the payload).
+struct RecvStash { fd: i32, kind: i32, data: *mut u8, len: usize, off: usize, next: *mut RecvStash }
+const STASH_BYTES: i32 = 0;
+const STASH_CONN:  i32 = 1;
+const STASH_DGRAM: i32 = 2;
+static mut STASH_LOCK: i64 = 0;
+static mut STASH_HEAD: i64 = 0;   // *mut RecvStash, oldest first
+static mut STASH_N: i64 = 0;      // entries
+
+// Per descriptor number (modulo 1024), a count of its closes through the API (recv_stash_drop): an
+// operation notes it at its submission, and what it got while being cancelled is kept only if the
+// number was not closed since (else the bytes or the connection are another file's, and a socket
+// now at that number would receive them). Heap, made at the first use.
+static mut STASH_EPOCHS: i64 = 0;
+const STASH_EPOCH_N: i64 = 1024;
+
+fn stash_epoch_slot(fd: i32) -> *mut i64 {
+    unsafe {
+        if STASH_EPOCHS == 0 {
+            let p: *mut u8 = alloc_zeroed(Layout::from_size_align_unchecked(8 * STASH_EPOCH_N as usize, 8));
+            if !logos_atomic_cas64(&mut STASH_EPOCHS as *mut i64, 0, p as i64) {
+                dealloc(p, Layout::from_size_align_unchecked(8 * STASH_EPOCH_N as usize, 8));
+            }
+        }
+        return (STASH_EPOCHS + 8 * ((fd as i64) & (STASH_EPOCH_N - 1))) as *mut i64;
+    }
+}
+
+/// The close count of descriptor number `fd`, for an operation on it to note at its submission.
+pub fn stash_epoch(fd: i32) -> i64 { return unsafe { logos_atomic_load64(stash_epoch_slot(fd)) }; }
+
+fn stash_lock() { unsafe { while !logos_atomic_cas64(&mut STASH_LOCK as *mut i64, 0, 1) {} } }
+fn stash_unlock() { unsafe { logos_atomic_store64(&mut STASH_LOCK as *mut i64, 0); } }
+
+/// Keeps `n` bytes at `src` that a cancelled receive on `fd` got, for its next receive.
+pub fn recv_stash_put(fd: i32, src: *const u8, n: usize) { stash_put(fd, STASH_BYTES, src, n); }
+
+/// As `recv_stash_put`, for a receive submitted when `fd`'s close count was `epoch`: dropped if the
+/// descriptor was closed since.
+pub fn recv_stash_put_since(fd: i32, epoch: i64, src: *const u8, n: usize) {
+    if stash_epoch(fd) == epoch { stash_put(fd, STASH_BYTES, src, n); }
+}
+
+fn stash_put(fd: i32, kind: i32, src: *const u8, n: usize) {
+    if n == 0 { return; }
+    unsafe {
+        let data: *mut u8 = alloc(Layout::from_size_align_unchecked(n, 1));
+        let e: *mut RecvStash = alloc(Layout::new::<RecvStash>()) as *mut RecvStash;
+        if data == 0 as *mut u8 || e == 0 as *mut RecvStash { return; }
+        logos.lang.ptr::copy_nonoverlapping(src, data, n);
+        *e = RecvStash { fd: fd, kind: kind, data: data, len: n, off: 0, next: 0 as *mut RecvStash };
+        stash_lock();
+        let mut at: *mut i64 = &mut STASH_HEAD as *mut i64;
+        while *at != 0 { at = &mut (*(*at as *mut RecvStash)).next as *mut *mut RecvStash as *mut i64; }
+        *at = e as i64;
+        logos_atomic_store64(&mut STASH_N as *mut i64, STASH_N + 1);
+        stash_unlock();
+    }
+}
+
+/// Copies into `dst` (up to `cap` bytes) what is kept for `fd`; the count, or -1 if nothing is.
+pub fn recv_stash_take(fd: i32, dst: *mut u8, cap: usize) -> i64 {
+    unsafe {
+        if logos_atomic_load64(&mut STASH_N as *mut i64) == 0 { return 0 - 1; }
+        stash_lock();
+        let mut at: *mut i64 = &mut STASH_HEAD as *mut i64;
+        while *at != 0 && ((*(*at as *mut RecvStash)).fd != fd || (*(*at as *mut RecvStash)).kind != STASH_BYTES) {
+            at = &mut (*(*at as *mut RecvStash)).next as *mut *mut RecvStash as *mut i64;
+        }
+        if *at == 0 { stash_unlock(); return 0 - 1; }
+        let e: *mut RecvStash = *at as *mut RecvStash;
+        let left: usize = (*e).len - (*e).off;
+        let n: usize = if left < cap { left } else { cap };
+        logos.lang.ptr::copy_nonoverlapping(((*e).data as usize + (*e).off) as *const u8, dst, n);
+        (*e).off = (*e).off + n;
+        if (*e).off == (*e).len {
+            *at = (*e).next as i64;
+            logos_atomic_store64(&mut STASH_N as *mut i64, STASH_N - 1);
+            dealloc((*e).data, Layout::from_size_align_unchecked((*e).len, 1));
+            dealloc(e as *mut u8, Layout::new::<RecvStash>());
+        }
+        stash_unlock();
+        return n as i64;
+    }
+}
+
+// Takes the oldest whole entry of `kind` kept for `fd`, or null; the caller frees it (stash_free).
+fn stash_take_entry(fd: i32, kind: i32) -> *mut RecvStash {
+    unsafe {
+        if logos_atomic_load64(&mut STASH_N as *mut i64) == 0 { return 0 as *mut RecvStash; }
+        stash_lock();
+        let mut at: *mut i64 = &mut STASH_HEAD as *mut i64;
+        while *at != 0 && ((*(*at as *mut RecvStash)).fd != fd || (*(*at as *mut RecvStash)).kind != kind) {
+            at = &mut (*(*at as *mut RecvStash)).next as *mut *mut RecvStash as *mut i64;
+        }
+        let e: *mut RecvStash = *at as *mut RecvStash;
+        if e != 0 as *mut RecvStash {
+            *at = (*e).next as i64;
+            logos_atomic_store64(&mut STASH_N as *mut i64, STASH_N - 1);
+        }
+        stash_unlock();
+        return e;
+    }
+}
+
+fn stash_free(e: *mut RecvStash) {
+    unsafe {
+        dealloc((*e).data, Layout::from_size_align_unchecked((*e).len, 1));
+        dealloc(e as *mut u8, Layout::new::<RecvStash>());
+    }
+}
+
+/// Keeps a connection a cancelled accept on `listener` took (its socket `fd`), for the next accept,
+/// if `listener` was not closed since the accept's submission (its close count `epoch`): else the
+/// connection is closed.
+pub fn accept_stash_put(listener: i32, epoch: i64, fd: i32) {
+    if stash_epoch(listener) != epoch { let _: i32 = unsafe { close(fd) }; return; }
+    let v: i32 = fd;
+    stash_put(listener, STASH_CONN, &v as *const i32 as *const u8, 4);
+}
+
+/// A connection kept for `listener` (its socket's fd, now the caller's), or -1.
+pub fn accept_stash_take(listener: i32) -> i32 {
+    let e: *mut RecvStash = stash_take_entry(listener, STASH_CONN);
+    if e == 0 as *mut RecvStash { return 0 - 1; }
+    let fd: i32 = unsafe { *((*e).data as *const i32) };
+    stash_free(e);
+    return fd;
+}
+
+/// Keeps a datagram a cancelled receive on `sock` got: its sender's address (16 bytes at `addr`)
+/// and its `n` bytes at `src`, for the next receive.
+pub fn dgram_stash_put(sock: i32, epoch: i64, addr: *const u8, src: *const u8, n: usize) {
+    if stash_epoch(sock) != epoch { return; }
+    unsafe {
+        let buf: *mut u8 = alloc(Layout::from_size_align_unchecked(n + 16, 1));
+        if buf == 0 as *mut u8 { return; }
+        logos.lang.ptr::copy_nonoverlapping(addr, buf, 16);
+        if n > 0 { logos.lang.ptr::copy_nonoverlapping(src, (buf as usize + 16) as *mut u8, n); }
+        stash_put(sock, STASH_DGRAM, buf as *const u8, n + 16);
+        dealloc(buf, Layout::from_size_align_unchecked(n + 16, 1));
+    }
+}
+
+/// The oldest datagram kept for `sock`: its sender's address into `addr` (16 bytes), up to `cap` of
+/// its bytes into `dst` (the rest is dropped, as recvfrom's); the count, or -1 if none is kept.
+pub fn dgram_stash_take(sock: i32, addr: *mut u8, dst: *mut u8, cap: usize) -> i64 {
+    let e: *mut RecvStash = stash_take_entry(sock, STASH_DGRAM);
+    if e == 0 as *mut RecvStash { return 0 - 1; }
+    unsafe {
+        let len: usize = (*e).len - 16;
+        let n: usize = if len < cap { len } else { cap };
+        logos.lang.ptr::copy_nonoverlapping((*e).data as *const u8, addr, 16);
+        if n > 0 { logos.lang.ptr::copy_nonoverlapping(((*e).data as usize + 16) as *const u8, dst, n); }
+        stash_free(e);
+        return n as i64;
+    }
+}
+
+/// Drops what is kept for `fd`, as it is closed (a kept connection is closed), and counts the close.
+pub fn recv_stash_drop(fd: i32) {
+    unsafe { let _: i64 = logos_atomic_fetch_add64(stash_epoch_slot(fd), 1); }
+    unsafe {
+        if logos_atomic_load64(&mut STASH_N as *mut i64) == 0 { return; }
+        stash_lock();
+        let mut at: *mut i64 = &mut STASH_HEAD as *mut i64;
+        while *at != 0 {
+            let e: *mut RecvStash = *at as *mut RecvStash;
+            if (*e).fd == fd {
+                *at = (*e).next as i64;
+                logos_atomic_store64(&mut STASH_N as *mut i64, STASH_N - 1);
+                if (*e).kind == STASH_CONN { let _: i32 = close(*((*e).data as *const i32)); }
+                dealloc((*e).data, Layout::from_size_align_unchecked((*e).len, 1));
+                dealloc(e as *mut u8, Layout::new::<RecvStash>());
+            } else {
+                at = &mut (*e).next as *mut *mut RecvStash as *mut i64;
+            }
+        }
+        stash_unlock();
     }
 }
 
@@ -334,13 +581,14 @@ pub struct IoOp {
     res:     i32,
     reactor: *mut Reactor,   // where it was submitted (cancellation goes there)
     waker:   Option<Waker>,
+    tag:     i64,            // the future's (set_tag)
     _pin:    PhantomPinned,
 }
 
 /// A record with no operation submitted.
 pub fn io_op() -> IoOp {
     return IoOp { state: atomic_i32_new(OP_IDLE), res: 0, reactor: 0 as *mut Reactor,
-                  waker: None, _pin: PhantomPinned {} };
+                  waker: None, tag: 0, _pin: PhantomPinned {} };
 }
 
 // A free SQE, submitting what is queued once if the ring is full; 0 if none.
@@ -374,7 +622,7 @@ impl IoOp {
         }
         let r: *mut Reactor = reactor_current();
         if r == 0 as *mut Reactor {
-            logos.lang.panic::panic("async I/O with no reactor on this thread (ADR 0069 D5)");
+            logos.lang.panic::panic("async I/O with no reactor on this thread: none installed, or none could be made (io_uring unavailable, or out of file descriptors) (ADR 0069 D5)");
         }
         let sqe: *mut u8 = reactor_sqe_or_flush(r);
         if sqe == 0 as *mut u8 {
@@ -413,7 +661,7 @@ impl IoOp {
             let sqe: *mut u8 = reactor_sqe_or_flush(r);
             if sqe != 0 as *mut u8 {
                 logos_io_uring_prep_cancel64(sqe, (me as i64) | 1 as i64, 0);
-                logos_uring_sqe_set_data64(sqe, 0 as i64);   // its own completion is ignored
+                logos_uring_sqe_set_data64(sqe, UD_IGNORED);   // its own completion is ignored
                 let _: i32 = logos_io_uring_submit_and_wait(r.ring, 0);
             }
             while self.state.load() == OP_INFLIGHT {
@@ -424,6 +672,14 @@ impl IoOp {
             }
         }
     }
+
+    /// Not submitted yet.
+    pub fn is_idle(&self) -> bool { return self.state.load() == OP_IDLE; }
+    /// A value its future notes before submitting (the descriptor's close count: `stash_epoch`).
+    pub fn set_tag(&mut self, t: i64) { self.tag = t; }
+    pub fn tag(&self) -> i64 { return self.tag; }
+    /// Marks an operation not submitted as completed (its future answered without the kernel).
+    pub fn finish(&mut self) { self.state.store(OP_FINISHED); }
 
     /// Takes the result of an operation that completed but was not returned by
     /// `poll_op` (it completed while its future was dropped): the caller

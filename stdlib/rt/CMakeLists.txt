@@ -29,7 +29,7 @@ set_target_properties(logos_fibers PROPERTIES
     ARCHIVE_OUTPUT_DIRECTORY ${STDLIB_BIN_DIR}
     OUTPUT_NAME lstdlib_fibers)
 
-add_library(logos_rt STATIC atomic_ops.S thread_uring.c env.c metaprog_stubs.c fs_meta.c fmt_native.c test_recovery.c fiber_stack.c clock.c bitops.c rtti.c)
+add_library(logos_rt STATIC atomic_ops.S thread_uring.c env.c metaprog_stubs.c fs_meta.c fmt_native.c test_recovery.c fiber_stack.c clock.c bitops.c rtti.c thread_exit.c)
 target_include_directories(logos_rt PRIVATE /usr/include)
 # Position-independent: these objects are loaded into the metaprog ORC JIT,
 # which may map them anywhere in the address space. Non-PIC codegen emits
@@ -78,7 +78,7 @@ endif()
 # interface over epoll) in place of thread_uring.c: Android does not give
 # applications io_uring. liblstdlib_fibers.a: the architecture's fiber_ctx file
 # and fiber_tls.c in place of fiber_ctx.S.
-set(LOGOS_RT_PORTABLE env metaprog_stubs fs_meta fmt_native test_recovery fiber_stack clock bitops rtti
+set(LOGOS_RT_PORTABLE env metaprog_stubs fs_meta fmt_native test_recovery fiber_stack clock bitops rtti thread_exit
     atomic_ops.c thread_epoll.c android_compat.c)
 function(logos_target_archive t name)          # ARGN: source files
     logos_target_sysroot(sysroot ${t})

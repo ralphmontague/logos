@@ -1,0 +1,19 @@
+interleaved: first false
+  g2 open false
+  g1 open 101 102
+  used 0
+nested: ra first false
+  rb first false
+  rb dropped: drops 1
+  ra Some(1)
+moved run: first false
+  outer first false
+  outer Some(1103)
+select: first false
+  fast open Some(8), drops 2, used 0
+join: Some(3)
+nested executor: Some(6)
+wake: levels polled 1001, spurious poll adds 0 0
+  chain Some(1000), levels resumed 1000
+aligned true, used 0
+oversized refused true, exhausted true, peak 0

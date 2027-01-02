@@ -1,0 +1,231 @@
+// ADR 0069 R6b, adversarial round: the frame stack's driver polls each call with a waker of its
+// own, and each run drives its own calls. Two runs of one stack interleaved, a run dropped inside
+// another, a select over a call (its caller polled for the other branch, the call's future dropped),
+// a join whose later call waits on the earlier one, an executor nested in a call; a wake polls only
+// what it was meant for. Frames keep any alignment; an oversized frame is refused by the limit
+// before a block is asked for.
+package async_frame_stack_runs;
+use logos.std.fmt;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.pin.Pin;
+use logos.lang.future.Future;
+use logos.lang.alloc;
+use logos.lang.ptr;
+use logos.mem.boxed;
+use logos.mem.frames;
+
+// A gate a test opens by hand; waiting on it keeps the waker it was polled with.
+struct Gate { open: bool, waker: Option<Waker>, polls: u32 }
+fn gate() -> *mut Gate { Box::into_raw(Box::new(Gate { open: false, waker: Option::None, polls: 0 })) }
+fn open(g: *mut Gate) {
+    unsafe {
+        (*g).open = true;
+        match (*g).waker.take() { Option::Some(w) => { w.wake(); } Option::None => {} }
+    }
+}
+fn shut(g: *mut Gate) { unsafe { logos.lang.ptr::drop_in_place(g); dealloc(g as *mut u8, Layout::new::<Gate>()); } }
+struct Wait { g: *mut Gate }
+impl Future for Wait {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let g: *mut Gate = self.g;
+        unsafe {
+            (*g).polls = (*g).polls + 1;
+            if (*g).open { return Poll::Ready(()); }
+            (*g).waker = Option::Some(cx.waker().clone());
+        }
+        Poll::Pending
+    }
+}
+fn wait(g: *mut Gate) -> Wait { Wait { g: g } }
+
+struct Yield { left: u32 }
+impl Future for Yield {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this: &mut Yield = unsafe { self.get_unchecked_mut() };
+        if this.left == 0 { Poll::Ready(()) } else { this.left = this.left - 1; cx.waker().wake_by_ref(); Poll::Pending }
+    }
+}
+
+// Both to completion, polled in turn.
+struct Join2<A: Future, B: Future> { a: A, b: B, ra: Option<A::Output>, rb: Option<B::Output> }
+impl<A: Future, B: Future> Future for Join2<A, B> {
+    type Output = (A::Output, B::Output);
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<(A::Output, B::Output)> {
+        let me: &mut Join2<A, B> = unsafe { self.get_unchecked_mut() };
+        if me.ra.is_none() {
+            match unsafe { Pin::new_unchecked(&mut me.a) }.poll(cx) { Poll::Ready(v) => { me.ra = Option::Some(v); } Poll::Pending => {} }
+        }
+        if me.rb.is_none() {
+            match unsafe { Pin::new_unchecked(&mut me.b) }.poll(cx) { Poll::Ready(v) => { me.rb = Option::Some(v); } Poll::Pending => {} }
+        }
+        if me.ra.is_some() && me.rb.is_some() { return Poll::Ready((me.ra.take().unwrap(), me.rb.take().unwrap())); }
+        Poll::Pending
+    }
+}
+fn join2<A: Future, B: Future>(a: A, b: B) -> Join2<A, B> { Join2 { a: a, b: b, ra: Option::None, rb: Option::None } }
+
+// The first to complete; the other is dropped with the select.
+struct Select2<A: Future<Output = u32>, B: Future<Output = u32>> { a: A, b: B }
+impl<A: Future<Output = u32>, B: Future<Output = u32>> Future for Select2<A, B> {
+    type Output = u32;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u32> {
+        let me: &mut Select2<A, B> = unsafe { self.get_unchecked_mut() };
+        match unsafe { Pin::new_unchecked(&mut me.a) }.poll(cx) { Poll::Ready(v) => { return Poll::Ready(v); } Poll::Pending => {} }
+        match unsafe { Pin::new_unchecked(&mut me.b) }.poll(cx) { Poll::Ready(v) => { return Poll::Ready(v); } Poll::Pending => {} }
+        Poll::Pending
+    }
+}
+
+static mut DROPS: u32 = 0;
+struct Noisy { id: u32 }
+impl Drop for Noisy { fn drop(&mut self) { unsafe { DROPS = DROPS + 1; } } }
+
+fn poll_once<F: Future>(f: Pin<&mut F>) -> Option<F::Output> {
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(&w);
+    match f.poll(&mut cx) { Poll::Ready(v) => Option::Some(v), Poll::Pending => Option::None }
+}
+// A busy-polling executor, as a nested one would be.
+fn block<F: Future>(f: F) -> F::Output {
+    let mut f = f;
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(&w);
+    loop {
+        match unsafe { Pin::new_unchecked(&mut f) }.poll(&mut cx) { Poll::Ready(v) => { return v; } Poll::Pending => {} }
+    }
+}
+
+async fn at_gate(g: *mut Gate, v: u32) -> u32 { let _n = Noisy { id: v }; wait(g).await; v }
+async fn via(fs: &FrameStack, g: *mut Gate, v: u32) -> u32 { fs.call(at_gate(g, v)).unwrap().await + 100 }
+// `n` levels down to a gate; `*polls` counts the polls of the levels above the leaf.
+async fn chain(fs: &FrameStack, g: *mut Gate, n: u32, polls: *mut u32) -> u32 {
+    unsafe { *polls = *polls + 1; }
+    if n == 0 { wait(g).await; return 0; }
+    let v: u32 = fs.call(chain(fs, g, n - 1, polls)).unwrap().await;
+    unsafe { *polls = *polls + 1; }
+    v + 1
+}
+static mut FLAG: bool = false;
+async fn setter() -> u32 { Yield { left: 1 }.await; unsafe { FLAG = true; } 1 }
+struct WaitFlag {}
+impl Future for WaitFlag {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if unsafe { FLAG } { Poll::Ready(()) } else { cx.waker().wake_by_ref(); Poll::Pending }
+    }
+}
+async fn waiter() -> u32 { WaitFlag {}.await; 2 }
+
+fn main() -> i32 {
+    let fs = FrameStack::new();
+
+    // Two runs of one stack, interleaved: each drives its own call.
+    {
+        let (g1, g2) = (gate(), gate());
+        let mut j = join2(fs.run(via(&fs, g1, 1)), fs.run(via(&fs, g2, 2)));
+        let mut jp = unsafe { Pin::new_unchecked(&mut j) };
+        println!("interleaved: first {}", poll_once(jp.as_mut()).is_some());
+        open(g2);
+        println!("  g2 open {}", poll_once(jp.as_mut()).is_some());
+        open(g1);
+        match poll_once(jp.as_mut()) { Option::Some((a, b)) => println!("  g1 open {} {}", a, b), Option::None => println!("  g1 open: pending") }
+        shut(g1); shut(g2);
+    }
+    println!("  used {}", fs.used());
+
+    // A run with a nested run of the same stack, dropped midway, leaves another run's call alone.
+    {
+        let (ga, gb) = (gate(), gate());
+        unsafe { DROPS = 0; }
+        let mut ra = fs.run(async { fs.call(at_gate(ga, 1)).unwrap().await });
+        println!("nested: ra first {}", poll_once(unsafe { Pin::new_unchecked(&mut ra) }).is_some());
+        {
+            let mut rb = fs.run(async { fs.run(async { fs.call(at_gate(gb, 2)).unwrap().await }).await });
+            println!("  rb first {}", poll_once(unsafe { Pin::new_unchecked(&mut rb) }).is_some());
+        }
+        println!("  rb dropped: drops {}", unsafe { DROPS });
+        open(ga);
+        println!("  ra {:?}", poll_once(unsafe { Pin::new_unchecked(&mut ra) }));
+        shut(ga); shut(gb);
+    }
+    // A run polled on its own, then awaited inside another run of the same stack.
+    {
+        let g = gate();
+        let mut inner = Box::pin(fs.run(via(&fs, g, 3)));
+        println!("moved run: first {}", poll_once(inner.as_mut()).is_some());
+        let mut outer = fs.run(async move { inner.await + 1000 });
+        println!("  outer first {}", poll_once(unsafe { Pin::new_unchecked(&mut outer) }).is_some());
+        open(g);
+        println!("  outer {:?}", poll_once(unsafe { Pin::new_unchecked(&mut outer) }));
+        shut(g);
+    }
+
+    // A select over a call: the caller sees the other branch, the call's future is dropped.
+    {
+        let (slow, fast) = (gate(), gate());
+        unsafe { DROPS = 0; }
+        let mut r = fs.run(async { Select2 { a: fs.call(at_gate(slow, 7)).unwrap(), b: at_gate(fast, 8) }.await });
+        println!("select: first {}", poll_once(unsafe { Pin::new_unchecked(&mut r) }).is_some());
+        open(fast);
+        println!("  fast open {:?}, drops {}, used {}", poll_once(unsafe { Pin::new_unchecked(&mut r) }), unsafe { DROPS }, fs.used());
+        shut(slow); shut(fast);
+    }
+
+    // A join of two calls, the later waiting on the earlier.
+    {
+        let mut r = fs.run(async {
+            let j = join2(fs.call(setter()).unwrap(), fs.call(waiter()).unwrap());
+            let (a, b) = j.await;
+            a + b
+        });
+        println!("join: {:?}", poll_once(unsafe { Pin::new_unchecked(&mut r) }));
+    }
+
+    // An executor nested in a call, busy-polling a call of its own.
+    {
+        let mut r = fs.run(async {
+            fs.call(async { block(async { fs.call(async { Yield { left: 3 }.await; 5 }).unwrap().await }) + 1 }).unwrap().await
+        });
+        println!("nested executor: {:?}", poll_once(unsafe { Pin::new_unchecked(&mut r) }));
+    }
+
+    // A wake polls the waiting leaf, not the levels above it.
+    {
+        let g = gate();
+        let mut polls: u32 = 0;
+        let pp: *mut u32 = &mut polls as *mut u32;
+        let mut r = fs.run(chain(&fs, g, 1000, pp));
+        let _ = poll_once(unsafe { Pin::new_unchecked(&mut r) });
+        let before: u32 = polls;
+        let leaf_before: u32 = unsafe { (*g).polls };
+        // A spurious poll of the run polls nothing.
+        let _ = poll_once(unsafe { Pin::new_unchecked(&mut r) });
+        println!("wake: levels polled {}, spurious poll adds {} {}", before, polls - before, unsafe { (*g).polls } - leaf_before);
+        open(g);
+        println!("  chain {:?}, levels resumed {}", poll_once(unsafe { Pin::new_unchecked(&mut r) }), polls - before);
+        shut(g);
+    }
+
+    // Alignment and the limit.
+    let mut ok: bool = true;
+    let mut i: u32 = 0;
+    while i < 20 {
+        let al: usize = if i % 2 == 0 { 256 } else { 4096 };
+        match fs.allocate(Layout::from_size_align(64, al).unwrap()) {
+            Result::Ok(p) => {
+                let a: *mut u8 = p.as_ptr() as *mut u8;
+                if (a as usize) % al != 0 { ok = false; }
+                unsafe { fs.deallocate(NonNull::new_unchecked(a), Layout::from_size_align(64, al).unwrap()); }
+            }
+            Result::Err(_) => { ok = false; }
+        }
+        i = i + 1;
+    }
+    println!("aligned {}, used {}", ok, fs.used());
+    let small = FrameStack::with_limit(1048576);
+    println!("oversized refused {}, exhausted {}, peak {}",
+             small.allocate(Layout::from_size_align(1usize << 40, 16).unwrap()).is_err(), small.exhausted(), small.peak());
+    0
+}

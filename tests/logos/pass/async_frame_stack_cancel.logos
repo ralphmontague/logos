@@ -1,0 +1,132 @@
+// ADR 0069, adversarial series (round 5): a frame stack's calls under a run.
+// - A select drops a pending chain of 20000 calls when its other branch completes: each call's
+//   drop dropped its callee's call in turn, one level of the thread's stack each (a segfault at
+//   -O0 past some 10000). The calls pushed under a dropped call go first, newest first, shallow.
+// - A `block_on` nested in a call's body, awaiting a call of the same stack: the call went to the
+//   outer run, which could not drive it meanwhile (a hang). A call is pushed only when the
+//   driver's own poll reaches it; under a nested executor it is polled in place.
+package async_frame_stack_cancel;
+use logos.std.fmt;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.pin.Pin;
+use logos.lang.future.Future;
+use logos.lang.alloc;
+use logos.lang.ptr;
+use logos.mem.boxed;
+use logos.mem.frames;
+use logos.std.rt.fiber;
+
+// A gate a test opens by hand; waiting on it keeps the waker it was polled with.
+struct Gate { open: bool, waker: Option<Waker>, polls: u32 }
+fn gate() -> *mut Gate { Box::into_raw(Box::new(Gate { open: false, waker: Option::None, polls: 0 })) }
+fn open(g: *mut Gate) {
+    unsafe {
+        (*g).open = true;
+        match (*g).waker.take() { Option::Some(w) => { w.wake(); } Option::None => {} }
+    }
+}
+fn shut(g: *mut Gate) { unsafe { logos.lang.ptr::drop_in_place(g); dealloc(g as *mut u8, Layout::new::<Gate>()); } }
+struct Wait { g: *mut Gate }
+impl Future for Wait {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let g: *mut Gate = self.g;
+        unsafe {
+            (*g).polls = (*g).polls + 1;
+            if (*g).open { return Poll::Ready(()); }
+            (*g).waker = Option::Some(cx.waker().clone());
+        }
+        Poll::Pending
+    }
+}
+fn wait(g: *mut Gate) -> Wait { Wait { g: g } }
+
+struct Yield { left: u32 }
+impl Future for Yield {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this: &mut Yield = unsafe { self.get_unchecked_mut() };
+        if this.left == 0 { Poll::Ready(()) } else { this.left = this.left - 1; cx.waker().wake_by_ref(); Poll::Pending }
+    }
+}
+
+// Both to completion, polled in turn.
+struct Join2<A: Future, B: Future> { a: A, b: B, ra: Option<A::Output>, rb: Option<B::Output> }
+impl<A: Future, B: Future> Future for Join2<A, B> {
+    type Output = (A::Output, B::Output);
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<(A::Output, B::Output)> {
+        let me: &mut Join2<A, B> = unsafe { self.get_unchecked_mut() };
+        if me.ra.is_none() {
+            match unsafe { Pin::new_unchecked(&mut me.a) }.poll(cx) { Poll::Ready(v) => { me.ra = Option::Some(v); } Poll::Pending => {} }
+        }
+        if me.rb.is_none() {
+            match unsafe { Pin::new_unchecked(&mut me.b) }.poll(cx) { Poll::Ready(v) => { me.rb = Option::Some(v); } Poll::Pending => {} }
+        }
+        if me.ra.is_some() && me.rb.is_some() { return Poll::Ready((me.ra.take().unwrap(), me.rb.take().unwrap())); }
+        Poll::Pending
+    }
+}
+fn join2<A: Future, B: Future>(a: A, b: B) -> Join2<A, B> { Join2 { a: a, b: b, ra: Option::None, rb: Option::None } }
+
+// The first to complete; the other is dropped with the select.
+struct Select2<A: Future<Output = u32>, B: Future<Output = u32>> { a: A, b: B }
+impl<A: Future<Output = u32>, B: Future<Output = u32>> Future for Select2<A, B> {
+    type Output = u32;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u32> {
+        let me: &mut Select2<A, B> = unsafe { self.get_unchecked_mut() };
+        match unsafe { Pin::new_unchecked(&mut me.a) }.poll(cx) { Poll::Ready(v) => { return Poll::Ready(v); } Poll::Pending => {} }
+        match unsafe { Pin::new_unchecked(&mut me.b) }.poll(cx) { Poll::Ready(v) => { return Poll::Ready(v); } Poll::Pending => {} }
+        Poll::Pending
+    }
+}
+
+static mut DROPS: u32 = 0;
+struct Noisy { id: u32 }
+impl Drop for Noisy { fn drop(&mut self) { unsafe { DROPS = DROPS + 1; } } }
+
+fn poll_once<F: Future>(f: Pin<&mut F>) -> Option<F::Output> {
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(&w);
+    match f.poll(&mut cx) { Poll::Ready(v) => Option::Some(v), Poll::Pending => Option::None }
+}
+// A busy-polling executor, as a nested one would be.
+fn block<F: Future>(f: F) -> F::Output {
+    let mut f = f;
+    let w = Waker::noop();
+    let mut cx = Context::from_waker(&w);
+    loop {
+        match unsafe { Pin::new_unchecked(&mut f) }.poll(&mut cx) { Poll::Ready(v) => { return v; } Poll::Pending => {} }
+    }
+}
+
+async fn at_gate(g: *mut Gate, v: u32) -> u32 { let _n = Noisy { id: v }; wait(g).await; v }
+async fn deep(fs: &FrameStack, g: *mut Gate, n: u32) -> u32 {
+    if n == 0 { wait(g).await; return 0; }
+    fs.call(deep(fs, g, n - 1)).unwrap().await + 1
+}
+async fn leaf() -> u32 { Yield { left: 2 }.await; 5 }
+async fn mid(fs: &FrameStack) -> u32 {
+    let v: u32 = block_on(async { fs.call(leaf()).unwrap().await });
+    v + 1
+}
+fn main() -> i32 {
+    let fs = FrameStack::with_limit(0);
+    let g = gate();
+    let fast = gate();
+    let n: u32 = 20000;
+    {
+        let mut r = fs.run(async { Select2 { a: fs.call(deep(&fs, g, n)).unwrap(), b: at_gate(fast, 8) }.await });
+        println!("first poll done {}", poll_once(unsafe { Pin::new_unchecked(&mut r) }).is_some());
+        println!("frames in use {}", fs.used() > 0);
+        open(fast);
+        println!("the other branch {:?}", poll_once(unsafe { Pin::new_unchecked(&mut r) }));
+        println!("frames in use after the select {}", fs.used());
+    }
+    println!("drops {}", unsafe { DROPS });
+    shut(g);
+    shut(fast);
+    let fs2 = FrameStack::new();
+    let r2 = block_on(fs2.run(async { fs2.call(mid(&fs2)).unwrap().await }));
+    println!("block_on nested in a call: {}", r2);
+    0
+}

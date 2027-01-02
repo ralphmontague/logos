@@ -1,0 +1,205 @@
+// ADR 0069 R7, adversarial round: block_on and the loop executor under pressure.
+// - A burst of 3000 timer completions overflows the CQ, which ends the eventfd's multishot poll; a
+//   wake from another thread afterwards still arrives (the poll is re-armed).
+// - A root that wakes itself forever does not starve the reactor: a task's timer still fires.
+// - A block_on nested in a task does not keep the outer loop's round from ending.
+// - A reactor freed and made again at the same address gets the eventfd's poll again.
+// - A fiber scheduler installed before its sched_run: block_on runs its ready fibers, so a task
+//   spawned there completes.
+// - A thread's driver, reactor and loop executor are given back when it exits.
+// - A fiber-blocking sleep off any fiber with no reactor blocks the thread (D4).
+package async_block_on_adversarial;
+use logos.std.fmt;
+use logos.std.time;
+use logos.std.rt.fiber;
+use logos.std.io.aio;
+use logos.lcm.fiber;
+use logos.lang.atomic;
+use logos.lang.alloc;
+use logos.lang.task.{Context, Poll, Waker};
+use logos.lang.pin.Pin;
+use logos.lang.future.Future;
+
+extern fn usleep(us: u32) -> i32;
+extern fn open(path: *const u8, flags: i32, mode: i32) -> i32;
+extern fn close(fd: i32) -> i32;
+
+// A future woken once from another thread.
+struct Shared { done: AtomicI32, lock: AtomicI32, stop: AtomicI32, waker: Option<Waker> }
+fn new_shared() -> *mut Shared {
+    let sh: *mut Shared = unsafe { alloc(Layout::new::<Shared>()) } as *mut Shared;
+    unsafe { logos.lang.ptr::write(sh, Shared { done: atomic_i32_new(0), lock: atomic_i32_new(0), stop: atomic_i32_new(0), waker: Option::None }); }
+    sh
+}
+fn free_shared(sh: *mut Shared) {
+    unsafe { logos.lang.ptr::drop_in_place(sh); dealloc(sh as *mut u8, Layout::new::<Shared>()); }
+}
+fn set_waker(s: *mut Shared, w: &Waker) {
+    unsafe {
+        while !s.lock.compare_exchange(0i32, 1i32) {}
+        s.waker = Option::Some(w.clone());
+        s.lock.store(0i32);
+    }
+}
+struct Signal { s: *mut Shared }
+impl Future for Signal {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        set_waker(self.s, cx.waker());
+        if unsafe { self.s.done.load() } == 1i32 { return Poll::Ready(()); }
+        Poll::Pending
+    }
+}
+// Leaves the root's waker with a hammering thread.
+struct Register { s: *mut Shared }
+impl Future for Register {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> { set_waker(self.s, cx.waker()); Poll::Ready(()) }
+}
+fn hammer(arg: *mut u8) -> *mut u8 {
+    let s: *mut Shared = arg as *mut Shared;
+    while unsafe { s.stop.load() } == 0i32 {
+        unsafe {
+            while !s.lock.compare_exchange(0i32, 1i32) {}
+            match &s.waker { Option::Some(w) => { w.wake_by_ref(); } Option::None => {} }
+            s.lock.store(0i32);
+        }
+    }
+    0 as *mut u8
+}
+fn completer(arg: *mut u8) -> *mut u8 {
+    let s: *mut Shared = arg as *mut Shared;
+    unsafe { usleep(30000); }
+    unsafe {
+        s.done.store(1i32);
+        while !s.lock.compare_exchange(0i32, 1i32) {}
+        let w: Option<Waker> = s.waker.take();
+        s.lock.store(0i32);
+        match w { Option::Some(w) => { w.wake(); } Option::None => {} }
+    }
+    0 as *mut u8
+}
+// block_on of a future woken from another thread.
+fn xwake() -> bool {
+    let sh: *mut Shared = new_shared();
+    let mut th = unsafe { logos.std.thread::thread_spawn(completer as *const u8, sh as *mut u8) };
+    block_on(Signal { s: sh });
+    let _ = th.join();
+    free_shared(sh);
+    true
+}
+
+struct YieldNow { done: bool }
+impl Future for YieldNow {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let me: &mut YieldNow = unsafe { self.get_unchecked_mut() };
+        if me.done { return Poll::Ready(()); }
+        me.done = true;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }
+}
+fn yield_now() -> YieldNow { YieldNow { done: false } }
+
+async fn nap(ms: i64, tag: i64) -> i64 { sleep_ms(ms).await; tag }
+static mut FLAG: bool = false;
+
+fn no_reactor_sleep(arg: *mut u8) -> *mut u8 {
+    let rc: i32 = fiber_sleep_ms(5);
+    println!("sleep off any fiber with no reactor: {}", rc);
+    0 as *mut u8
+}
+fn one_block_on(arg: *mut u8) -> *mut u8 {
+    if block_on(nap(0, 1)) != 1 { println!("bad"); }
+    0 as *mut u8
+}
+fn next_fd() -> i32 {
+    let fd: i32 = unsafe { open("/dev/null\0".as_ptr(), 0, 0) };
+    unsafe { close(fd); }
+    fd
+}
+
+fn main() -> i32 {
+    {
+        let mut t = unsafe { logos.std.thread::thread_spawn(no_reactor_sleep as *const u8, 0 as *mut u8) };
+        let _ = t.join();
+    }
+
+    // CQ overflow, then a wake from another thread.
+    {
+        let hs: *mut Shared = new_shared();
+        let mut th = unsafe { logos.std.thread::thread_spawn(hammer as *const u8, hs as *mut u8) };
+        let n: i64 = block_on(async move {
+            let mut v: Vec<JoinHandle<i64>> = Vec::new();
+            let mut i: i64 = 0;
+            while i < 3000 { v.push(spawn_task(nap(5 + i % 3, 1))); i = i + 1; }
+            Register { s: hs }.await;
+            let mut t: i64 = 0;
+            while v.len() > 0 { t = t + v.pop().unwrap().await; }
+            t
+        });
+        unsafe { hs.stop.store(1i32); }
+        let _ = th.join();
+        free_shared(hs);
+        println!("burst {}, wake from another thread after it: {}", n, xwake());
+    }
+
+    // A root that always wakes itself, and a task's timer.
+    {
+        let s: JoinHandle<i64> = spawn_task(nap(10, 1));
+        let spins: i64 = block_on(async move {
+            let mut n: i64 = 0;
+            while !s.is_finished() { n = n + 1; yield_now().await; }
+            n
+        });
+        println!("busy root: the task's timer fired {}", spins > 0);
+    }
+
+    // A block_on nested in a task.
+    {
+        let n: JoinHandle<i64> = spawn_task(async { block_on(async { yield_now().await; 1 }) });
+        let z: JoinHandle<i64> = spawn_task(async { while !unsafe { FLAG } { yield_now().await; } 2 });
+        let y: JoinHandle<i64> = spawn_task(async { 3 });
+        let v: i64 = block_on(async move { yield_now().await; unsafe { FLAG = true; } n.await + z.await + y.await });
+        println!("nested block_on in a task: sum {}", v);
+    }
+
+    // A reactor freed and made again (at the same address, as a rule).
+    {
+        let r0: *mut Reactor = reactor_current();
+        unsafe { reactor_set_current(0 as *mut Reactor); }
+        let r1: *mut Reactor = unsafe { reactor_new(64) };
+        unsafe { reactor_set_current(r1); }
+        let a: bool = xwake();
+        unsafe { reactor_set_current(0 as *mut Reactor); reactor_free(r1); }
+        let r2: *mut Reactor = unsafe { reactor_new(64) };
+        unsafe { reactor_set_current(r2); }
+        let b: bool = xwake();
+        unsafe { reactor_set_current(0 as *mut Reactor); reactor_free(r2); reactor_set_current(r0); }
+        println!("reactor made again: wakes {} {}", a, b);
+    }
+
+    // Threads that block_on once and exit.
+    {
+        let before: i32 = next_fd();
+        let mut k: i64 = 0;
+        while k < 200 {
+            let mut t = unsafe { logos.std.thread::thread_spawn(one_block_on as *const u8, 0 as *mut u8) };
+            let _ = t.join();
+            k = k + 1;
+        }
+        println!("200 threads exited: fds given back {}", next_fd() == before);
+    }
+
+    // A fiber scheduler installed, not running yet.
+    {
+        let s: *mut Scheduler = sched_new();
+        unsafe { sched_set_current(s); }
+        println!("scheduler installed: block_on {}", block_on(nap(2, 11)));
+        let h: JoinHandle<i64> = spawn_task(nap(2, 12));
+        println!("scheduler installed: task {}", block_on(h));
+        unsafe { sched_run(s); sched_set_current(0 as *mut Scheduler); }
+    }
+    0
+}

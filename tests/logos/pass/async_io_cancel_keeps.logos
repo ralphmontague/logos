@@ -1,0 +1,111 @@
+// ADR 0069, adversarial series: an accept or a datagram receive cancelled (by `timeout`) as its
+// completion arrives. The io_uring operation may have taken the connection or the datagram
+// already: it is kept for the next accept or receive on the listener or socket (a closed
+// connection, a lost datagram before). The clients pace themselves to land in the window.
+package async_io_cancel_keeps;
+use logos.std.fmt;
+use logos.std.time;
+use logos.std.rt.fiber;
+use logos.std.io.net;
+use logos.std.io.aio;
+use logos.lcm.fiber;
+use logos.lcm.io.read;
+
+let TCP_PORT: u16 = 23491;
+let UDP_PORT: u16 = 23493;
+let ROUNDS: i64 = 150;
+extern fn usleep(us: u32) -> i32;
+extern fn logos_atomic_fetch_add64(ptr: *mut i64, v: i64) -> i64;
+extern fn logos_atomic_store64(ptr: *mut i64, val: i64);
+static mut READY: i64 = 0;
+static mut DROPPED: i64 = 0;
+
+fn client(arg: *mut u8) -> *mut u8 {
+    let mut i: i64 = 0;
+    while i < ROUNDS {
+        while unsafe { logos_atomic_fetch_add64(&mut READY as *mut i64, 0) } <= i {}
+        unsafe { usleep((900 + (i * 37) % 200) as u32); }
+        let mut s: TcpStream = tcp_connect(ip4(127, 0, 0, 1), TCP_PORT);
+        let mut b: [u8; 1] = [0u8; 1];
+        let n: i64 = s.read(&mut b);
+        if n != 1 { unsafe { DROPPED = DROPPED + 1; } }
+        s.close();
+        i = i + 1;
+    }
+    0 as *mut u8
+}
+
+fn sender(arg: *mut u8) -> *mut u8 {
+    let s: UdpSocket = udp_bind(ip4(127, 0, 0, 1), UDP_PORT + 1u16);
+    let mut i: i64 = 0;
+    let mut b: [u8; 8] = [0u8; 8];
+    let to: SockAddr4 = sockaddr4(ip4(127, 0, 0, 1), UDP_PORT);
+    while i < ROUNDS {
+        while unsafe { logos_atomic_fetch_add64(&mut READY as *mut i64, 0) } <= i {}
+        unsafe { usleep((900 + (i * 37) % 200) as u32); }
+        b[0] = (i % 256) as u8;
+        let _ = unsafe { s.send_to(&b[0] as *const u8, 8, &to) };
+        i = i + 1;
+    }
+    0 as *mut u8
+}
+
+fn main() -> i32 {
+    let l: TcpListener = tcp_listen(ip4(127, 0, 0, 1), TCP_PORT, 64);
+    let mut t = unsafe { logos.std.thread::thread_spawn(client as *const u8, 0 as *mut u8) };
+    let served: i64 = block_on(async move {
+        let mut served: i64 = 0;
+        let mut round: i64 = 0;
+        while round < ROUNDS {
+            unsafe { logos_atomic_store64(&mut READY as *mut i64, round + 1); }
+            let mut have: bool = false;
+            let mut tries: i64 = 0;
+            while !have && tries < 1000 {
+                match timeout(duration_from_millis(1), accept(&l)).await {
+                    Result::Ok(Result::Ok(s)) => {
+                        let one: [u8; 1] = [1u8; 1];
+                        let _ = send(&s, &one).await;
+                        let mut s2: TcpStream = s; s2.close();
+                        served = served + 1; have = true;
+                    }
+                    Result::Ok(Result::Err(_)) => { tries = 100000; }
+                    Result::Err(_) => { tries = tries + 1; }
+                }
+            }
+            round = round + 1;
+        }
+        served
+    });
+    let _ = t.join();
+    println!("connections served {} of {}, dropped under a client {}", served, ROUNDS, unsafe { DROPPED });
+
+    unsafe { logos_atomic_store64(&mut READY as *mut i64, 0); }
+    let s: UdpSocket = udp_bind(ip4(127, 0, 0, 1), UDP_PORT);
+    let mut t2 = unsafe { logos.std.thread::thread_spawn(sender as *const u8, 0 as *mut u8) };
+    let (got, wrong): (i64, i64) = block_on(async move {
+        let mut got: i64 = 0;
+        let mut wrong: i64 = 0;
+        let mut buf: [u8; 16] = [0u8; 16];
+        let mut round: i64 = 0;
+        while round < ROUNDS {
+            unsafe { logos_atomic_store64(&mut READY as *mut i64, round + 1); }
+            let mut tries: i64 = 0;
+            let mut have: bool = false;
+            while !have && tries < 1000 {
+                match timeout(duration_from_millis(1), recv_from(&s, &mut buf)).await {
+                    Result::Ok(Result::Ok((n, from))) => {
+                        got = got + 1; have = true;
+                        if n != 8 || buf[0] != (round % 256) as u8 || from.port() != UDP_PORT + 1u16 { wrong = wrong + 1; }
+                    }
+                    Result::Ok(Result::Err(_)) => { tries = 100000; }
+                    Result::Err(_) => { tries = tries + 1; }
+                }
+            }
+            round = round + 1;
+        }
+        (got, wrong)
+    });
+    let _ = t2.join();
+    println!("datagrams received {} of {}, out of order or misaddressed {}", got, ROUNDS, wrong);
+    0
+}

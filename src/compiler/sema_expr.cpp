@@ -23694,6 +23694,10 @@ lir::LExprPtr SemaChecker::lower_closure_expr(TinyMapView node) {
     // closure of its future (origin AsyncClosure).
     const bool is_async_closure = node.has_key(la::IS_ASYNC) && !node.get(la::IS_ASYNC.code).is_null();
     const bool is_async_closure_body = !is_async_closure && hir_origin_(node) == hir::Origin::AsyncClosure;
+    // An async fn's body (ADR 0069 R3): the future owns each argument whole, as rustc's `let p = p;`
+    // moves it in: a body that reads one field of an argument (or none) does not leave the rest of it
+    // to be dropped by the caller when the future is made.
+    const bool whole_captures = hir_origin_(node) == hir::Origin::AsyncFn;
 
     // Parse parameters. C5-cl-03: `|ref x: T|` binds x: &T. The param
     // itself takes T by value under a synth name; a body prologue let
@@ -23869,6 +23873,10 @@ lir::LExprPtr SemaChecker::lower_closure_expr(TinyMapView node) {
                         mut_binds.push_back({pname, synth, ptype});
                         mut_synth_names.insert(synth);
                         params.push_back({synth, ptype});
+                    } else if (pname == "_") {
+                        // Each `_` parameter is a slot of its own (two shared one: the second
+                        // argument dropped twice, the first leaked).
+                        params.push_back({std::format("__wild_param_{}__{}", closure_id, i), ptype});
                     } else {
                         params.push_back({pname, ptype});
                     }
@@ -24412,7 +24420,8 @@ lir::LExprPtr SemaChecker::lower_closure_expr(TinyMapView node) {
     // per place, as rustc's min-captures: a place under a captured one is
     // covered by it; a place over captured ones replaces them. One root's
     // places stay together, at the root's first mention.
-    auto add_capture_path = [&](const std::string& root, const std::string& path_in) {
+    auto add_capture_path = [&](const std::string& root, const std::string& path_arg) {
+        const std::string& path_in = whole_captures ? root : path_arg;
         if (param_names.count(root)) return;
         if (is_body_local(root)) return;   // #444
         // A package-level `let` / static is no binding of a frame: it is named,
